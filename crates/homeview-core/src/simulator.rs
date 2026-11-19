@@ -307,11 +307,17 @@ pub fn spawn_simulator(
         let mut track_idx: usize = 0;
         let mut active_doorbell: Option<DoorbellAlert> = None;
         let mut frame_seq: u64 = 0;
+        // Preview frames cost real CPU, so they are only drawn while a camera is on screen.
+        let mut camera_preview = false;
 
         bus.publish_event(HomeEvent::SnapshotReady(Box::new(state.clone())));
 
         let mut video_tick = tokio::time::interval(Duration::from_millis(100));
         let mut second_tick = tokio::time::interval(Duration::from_secs(1));
+        // After a pause (camera preview off, or a busy moment) carry on from now. The default
+        // would fire every missed tick at once and flood the event channel.
+        video_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        second_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
             tokio::select! {
@@ -328,9 +334,10 @@ pub fn spawn_simulator(
                         &lan_ip,
                         &pairing,
                         &portal_active_tx,
+                        &mut camera_preview,
                     );
                 }
-                _ = video_tick.tick() => {
+                _ = video_tick.tick(), if camera_preview || active_doorbell.is_some() => {
                     frame_seq = frame_seq.wrapping_add(1);
                     let visitor_present = active_doorbell.is_some();
                     for (idx, cam) in state.cameras.iter().enumerate() {
@@ -402,6 +409,7 @@ fn handle_command(
     lan_ip: &str,
     pairing: &SharedPairing,
     portal_active: &tokio::sync::watch::Sender<bool>,
+    camera_preview: &mut bool,
 ) {
     match cmd {
         HomeCommand::ToggleLight { id } => {
@@ -523,6 +531,13 @@ fn handle_command(
             }
         }
         HomeCommand::SelectActiveCamera { .. } => {}
+        HomeCommand::SetCameraPreview(on) => *camera_preview = on,
+        HomeCommand::RequestSnapshot => {
+            bus.publish_event(HomeEvent::SnapshotReady(Box::new(state.clone())));
+            bus.publish_event(HomeEvent::DoorbellUpdated(active_doorbell.clone()));
+            let store = accounts.lock().expect("account store poisoned").clone();
+            bus.publish_event(HomeEvent::AccountsUpdated(store));
+        }
         HomeCommand::TriggerMockDoorbell => {
             let doorbell_cam = state
                 .cameras

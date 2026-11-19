@@ -50,8 +50,6 @@ impl<'a, Message> PillSlider<'a, Message> {
             on_change: Box::new(on_change),
         }
     }
-
-    #[allow(dead_code)]
     pub fn scrubber(
         value: f32,
         min: f32,

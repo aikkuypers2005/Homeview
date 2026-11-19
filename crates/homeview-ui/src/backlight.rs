@@ -60,6 +60,11 @@ impl BacklightController {
         self.is_dimmed
     }
 
+    /// True when a backlight device is present and can actually be driven.
+    pub fn has_hardware(&self) -> bool {
+        cfg!(target_os = "linux") && self.sysfs_path.exists()
+    }
+
     pub fn is_dimmed(&self) -> bool {
         self.is_dimmed
     }

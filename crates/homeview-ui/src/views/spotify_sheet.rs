@@ -1,13 +1,12 @@
 use homeview_core::accounts::IntegrationApp;
 use homeview_core::models::{SonosState, SpotifyCatalog, TransportAction, TransportState};
-use iced::widget::{
-    button, canvas, column, container, image, row, scrollable, text, text_input, Space,
-};
+use iced::widget::{button, canvas, column, container, image, row, scrollable, text, Space};
 use iced::{Alignment, Color, ContentFit, Element, Length};
 
 use crate::app::Message;
 use crate::theme::{self, UiAccessSettings};
-use crate::views::modal_sheet_frame;
+use crate::views::keyboard::KeyboardTarget;
+use crate::views::{modal_sheet_frame, search_field};
 use crate::widgets::icon::{icon, icon_badge, IconKind};
 use crate::widgets::pill_slider::PillSlider;
 
@@ -171,11 +170,17 @@ pub fn view<'a>(
     .padding([14, 18])
     .style(theme::elevated_subcard(access.high_contrast));
 
-    let search = text_input("Search Spotify songs, artists, or albums", search_query)
-        .on_input(Message::SpotifySearchChanged)
-        .padding([13, 18])
-        .size(access.px(16.0))
-        .style(theme::glass_search_input);
+    let search = search_field(
+        "Search songs, artists or albums",
+        search_query,
+        KeyboardTarget::SpotifySearch,
+        access.keyboard,
+        Message::SpotifySearchChanged,
+        access.px(16.0),
+        [13, 18],
+        Length::Fill,
+        theme::glass_search_input,
+    );
 
     let mut playlist_row = row![].spacing(14);
     for pl in &catalog.playlists {

@@ -3,7 +3,7 @@ use homeview_core::accounts::{SystemPreferences, TempUnit};
 use homeview_core::models::{ClimateState, HvacMode, LightDevice, SonosState, TransportState};
 use homeview_core::weather::{SolarEventKind, WeatherCondition, WeatherReport};
 use iced::widget::{button, canvas, column, container, row, stack, text, Space};
-use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
+use iced::{Alignment, Background, Color, Element, Length, Padding};
 
 use crate::app::Message;
 use crate::theme::{self, space, type_scale, UiAccessSettings};

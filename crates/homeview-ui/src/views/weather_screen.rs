@@ -3,9 +3,7 @@ use homeview_core::weather::{
     compass_cardinal_label, uv_level_description, HourlyForecastItem, SavedLocation,
     SolarEventKind, WeatherCondition, WeatherReport,
 };
-use iced::widget::{
-    button, canvas, column, container, row, shader, stack, text, text_input, Space,
-};
+use iced::widget::{button, canvas, column, container, row, shader, stack, text, Space};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 use crate::app::Message;
@@ -142,12 +140,17 @@ fn build_top_nav_bar<'a>(
         );
     }
 
-    let search_box = text_input("Search for a city", city_search_query)
-        .on_input(Message::WeatherCitySearchChanged)
-        .padding([10.0, space::L])
-        .size(access.px(type_scale::FOOTNOTE))
-        .width(Length::Fixed(250.0))
-        .style(theme::weather_search_input);
+    let search_box = crate::views::search_field(
+        "Search for a city",
+        city_search_query,
+        crate::views::keyboard::KeyboardTarget::WeatherCity,
+        access.keyboard,
+        Message::WeatherCitySearchChanged,
+        access.px(type_scale::FOOTNOTE),
+        [10.0, space::L],
+        Length::Fixed(250.0),
+        theme::weather_search_input,
+    );
 
     // Two-segment unit control: the selected unit is the filled segment.
     let mut unit_segments = row![].spacing(2);

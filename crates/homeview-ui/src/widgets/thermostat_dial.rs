@@ -2,8 +2,10 @@ use std::f32::consts::{PI, TAU};
 
 use iced::mouse;
 use iced::touch;
-use iced::widget::canvas::{self, Event, Frame, Geometry, LineCap, Path, Stroke};
+use iced::widget::canvas::{self, Event, Geometry, LineCap, Path, Stroke};
 use iced::{Color, Point, Rectangle, Renderer, Theme};
+
+use crate::widgets::cached::Cached;
 
 /// Apple Home-inspired interactive 270-degree circular Thermostat Arc Dial.
 pub struct ThermostatDial<'a, Message> {
@@ -19,7 +21,11 @@ pub struct ThermostatDial<'a, Message> {
 #[derive(Default)]
 pub struct ThermostatDialState {
     dragging: bool,
+    cache: Cached<DialKey>,
 }
+
+/// Everything the dial's drawing depends on.
+type DialKey = (f32, f32, f32, f32, Color, bool);
 
 impl<'a, Message> ThermostatDial<'a, Message> {
     // 270° horseshoe starting at bottom-left (135° = 0.75 * PI) sweeping clockwise 270° (1.5 * PI)
@@ -160,107 +166,114 @@ impl<'a, Message> canvas::Program<Message> for ThermostatDial<'a, Message> {
 
     fn draw(
         &self,
-        _state: &Self::State,
+        state: &Self::State,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let cx = bounds.width * 0.5;
-        let cy = bounds.height * 0.5;
-        let center = Point::new(cx, cy);
-        let radius = bounds.width.min(bounds.height) * 0.41;
-        let track_w = (radius * 0.15).clamp(14.0, 30.0);
-
-        // Subtle inner dial face disc
-        frame.fill(
-            &Path::circle(center, radius - track_w * 0.85),
-            Color::from_rgba(1.0, 1.0, 1.0, 0.035),
+        let key: DialKey = (
+            self.target_c,
+            self.current_c,
+            self.min_c,
+            self.max_c,
+            self.active_color,
+            self.is_off,
         );
+        vec![state.cache.draw(renderer, bounds.size(), key, |frame| {
+            let cx = bounds.width * 0.5;
+            let cy = bounds.height * 0.5;
+            let center = Point::new(cx, cy);
+            let radius = bounds.width.min(bounds.height) * 0.41;
+            let track_w = (radius * 0.15).clamp(14.0, 30.0);
 
-        // Subtle outer calibration ticks around the 270° arc
-        let ticks = 26;
-        for i in 0..=ticks {
-            let r_frac = i as f32 / ticks as f32;
-            let ang = Self::angle_for_ratio(r_frac);
-            let inner_r = radius + track_w * 0.72;
-            let outer_r = radius + track_w * (if i % 2 == 0 { 1.08 } else { 0.92 });
-            let p1 = Point::new(cx + ang.cos() * inner_r, cy + ang.sin() * inner_r);
-            let p2 = Point::new(cx + ang.cos() * outer_r, cy + ang.sin() * outer_r);
-            frame.stroke(
-                &Path::line(p1, p2),
-                Stroke::default()
-                    .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.18))
-                    .with_width(1.4)
-                    .with_line_cap(LineCap::Round),
+            // Subtle inner dial face disc
+            frame.fill(
+                &Path::circle(center, radius - track_w * 0.85),
+                Color::from_rgba(1.0, 1.0, 1.0, 0.035),
             );
-        }
 
-        // Background 270° recessed horseshoe track
-        let bg_arc = Path::new(|b| {
-            b.arc(canvas::path::Arc {
-                center,
-                radius,
-                start_angle: iced::Radians(Self::START_ANGLE),
-                end_angle: iced::Radians(Self::START_ANGLE + Self::SWEEP_ANGLE),
-            });
-        });
-        frame.stroke(
-            &bg_arc,
-            Stroke::default()
-                .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.10))
-                .with_width(track_w)
-                .with_line_cap(LineCap::Round),
-        );
+            // Subtle outer calibration ticks around the 270° arc
+            let ticks = 26;
+            for i in 0..=ticks {
+                let r_frac = i as f32 / ticks as f32;
+                let ang = Self::angle_for_ratio(r_frac);
+                let inner_r = radius + track_w * 0.72;
+                let outer_r = radius + track_w * (if i % 2 == 0 { 1.08 } else { 0.92 });
+                let p1 = Point::new(cx + ang.cos() * inner_r, cy + ang.sin() * inner_r);
+                let p2 = Point::new(cx + ang.cos() * outer_r, cy + ang.sin() * outer_r);
+                frame.stroke(
+                    &Path::line(p1, p2),
+                    Stroke::default()
+                        .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.18))
+                        .with_width(1.4)
+                        .with_line_cap(LineCap::Round),
+                );
+            }
 
-        let target_ratio = self.ratio_for(self.target_c);
-        let target_ang = Self::angle_for_ratio(target_ratio);
-
-        // Active filled arc from min_c up to target_c
-        if !self.is_off && target_ratio > 0.01 {
-            let active_arc = Path::new(|b| {
+            // Background 270° recessed horseshoe track
+            let bg_arc = Path::new(|b| {
                 b.arc(canvas::path::Arc {
                     center,
                     radius,
                     start_angle: iced::Radians(Self::START_ANGLE),
-                    end_angle: iced::Radians(target_ang),
+                    end_angle: iced::Radians(Self::START_ANGLE + Self::SWEEP_ANGLE),
                 });
             });
             frame.stroke(
-                &active_arc,
+                &bg_arc,
                 Stroke::default()
-                    .with_color(self.active_color)
+                    .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.10))
                     .with_width(track_w)
                     .with_line_cap(LineCap::Round),
             );
-        }
 
-        // Current room temperature indicator dot on the track
-        let curr_ratio = self.ratio_for(self.current_c);
-        let curr_ang = Self::angle_for_ratio(curr_ratio);
-        let curr_pt = Point::new(cx + curr_ang.cos() * radius, cy + curr_ang.sin() * radius);
-        frame.fill(
-            &Path::circle(curr_pt, track_w * 0.24),
-            Color::from_rgba(1.0, 1.0, 1.0, 0.78),
-        );
+            let target_ratio = self.ratio_for(self.target_c);
+            let target_ang = Self::angle_for_ratio(target_ratio);
 
-        // Tactile Apple Home white circular thumb knob at target angle
-        if !self.is_off {
-            let thumb_pt = Point::new(
-                cx + target_ang.cos() * radius,
-                cy + target_ang.sin() * radius,
-            );
-            let knob_r = track_w * 0.68;
+            // Active filled arc from min_c up to target_c
+            if !self.is_off && target_ratio > 0.01 {
+                let active_arc = Path::new(|b| {
+                    b.arc(canvas::path::Arc {
+                        center,
+                        radius,
+                        start_angle: iced::Radians(Self::START_ANGLE),
+                        end_angle: iced::Radians(target_ang),
+                    });
+                });
+                frame.stroke(
+                    &active_arc,
+                    Stroke::default()
+                        .with_color(self.active_color)
+                        .with_width(track_w)
+                        .with_line_cap(LineCap::Round),
+                );
+            }
+
+            // Current room temperature indicator dot on the track
+            let curr_ratio = self.ratio_for(self.current_c);
+            let curr_ang = Self::angle_for_ratio(curr_ratio);
+            let curr_pt = Point::new(cx + curr_ang.cos() * radius, cy + curr_ang.sin() * radius);
             frame.fill(
-                &Path::circle(thumb_pt, knob_r + 2.5),
-                Color::from_rgba(0.0, 0.0, 0.0, 0.35),
+                &Path::circle(curr_pt, track_w * 0.24),
+                Color::from_rgba(1.0, 1.0, 1.0, 0.78),
             );
-            frame.fill(&Path::circle(thumb_pt, knob_r), Color::WHITE);
-            frame.fill(&Path::circle(thumb_pt, knob_r * 0.38), self.active_color);
-        }
 
-        vec![frame.into_geometry()]
+            // Tactile Apple Home white circular thumb knob at target angle
+            if !self.is_off {
+                let thumb_pt = Point::new(
+                    cx + target_ang.cos() * radius,
+                    cy + target_ang.sin() * radius,
+                );
+                let knob_r = track_w * 0.68;
+                frame.fill(
+                    &Path::circle(thumb_pt, knob_r + 2.5),
+                    Color::from_rgba(0.0, 0.0, 0.0, 0.35),
+                );
+                frame.fill(&Path::circle(thumb_pt, knob_r), Color::WHITE);
+                frame.fill(&Path::circle(thumb_pt, knob_r * 0.38), self.active_color);
+            }
+        })]
     }
 
     fn mouse_interaction(

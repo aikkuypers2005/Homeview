@@ -79,17 +79,17 @@ pub const SURFACE_ELEVATED: Color = Color::from_rgb(0.110, 0.110, 0.118);
 /// One step up from `SURFACE_ELEVATED`, for cards inside a sheet (`#2C2C2E`).
 pub const SURFACE_RAISED: Color = Color::from_rgb(0.173, 0.173, 0.180);
 
-pub const PANEL_HEADER_GRAY: Color = Color::from_rgb(0.596, 0.596, 0.624);
-pub const FAV_ACTIVE_TITLE: Color = Color::from_rgb(0.067, 0.067, 0.078);
-pub const FAV_ACTIVE_SUB: Color = Color::from_rgb(0.431, 0.431, 0.451);
-pub const FAV_INACTIVE_TITLE: Color = Color::from_rgb(0.247, 0.353, 0.412);
-pub const FAV_INACTIVE_SUB: Color = Color::from_rgb(0.329, 0.443, 0.506);
-
+/// Presentation context handed to every view: the accessibility settings, plus the transient
+/// UI state that many views need (sheet motion and the on-screen keyboard).
 #[derive(Debug, Clone, Copy)]
 pub struct UiAccessSettings {
     pub reduce_motion: bool,
     pub high_contrast: bool,
     pub large_text: bool,
+    /// 0.0 (closed) to 1.0 (fully open) for the sheet on screen. Set fresh every frame.
+    pub sheet_progress: f32,
+    /// Set fresh every frame.
+    pub keyboard: crate::views::keyboard::KeyboardUi,
 }
 
 impl Default for UiAccessSettings {
@@ -98,12 +98,14 @@ impl Default for UiAccessSettings {
             reduce_motion: false,
             high_contrast: false,
             large_text: false,
+            sheet_progress: 1.0,
+            keyboard: crate::views::keyboard::KeyboardUi::default(),
         }
     }
 }
 
 impl UiAccessSettings {
-    /// Scales typography while respecting Apple HIG tablet floor (>= 13px minimum).
+    /// Scales a text size for Larger Text, never going below the 13px legibility floor.
     pub fn px(self, base: f32) -> f32 {
         let scale = if self.large_text { 1.15 } else { 1.0 };
         (base * scale).round().max(13.0)
@@ -379,53 +381,6 @@ pub fn circular_ghost_button(_theme: &Theme, status: button::Status) -> button::
     }
 }
 
-#[allow(dead_code)]
-/// Top-Center Translucent Frosted Card (Now Playing & Sonos Volume mini-widget).
-pub fn top_events_glass(high_contrast: bool) -> impl Fn(&Theme) -> container::Style {
-    move |_theme: &Theme| container::Style {
-        text_color: Some(Color::WHITE),
-        background: Some(Background::Color(if high_contrast {
-            Color::from_rgb8(28, 36, 46)
-        } else {
-            Color::from_rgba8(44, 68, 88, 0.56)
-        })),
-        border: Border {
-            color: Color::from_rgba(1.0, 1.0, 1.0, 0.14),
-            width: 1.0,
-            radius: 22.0.into(),
-        },
-        shadow: Shadow::default(),
-    }
-}
-
-#[allow(dead_code)]
-/// Top-Right Translucent Sky-Cyan Weather & Climate Card (`69° / 45% Humidity / Partly Cloudy`).
-pub fn top_weather_glass_button(
-    high_contrast: bool,
-) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_theme: &Theme, status: button::Status| {
-        let boost = match status {
-            button::Status::Hovered => 0.06,
-            button::Status::Pressed => -0.04,
-            _ => 0.0,
-        };
-        button::Style {
-            text_color: Color::WHITE,
-            background: Some(Background::Color(if high_contrast {
-                Color::from_rgb8(24, 92, 138)
-            } else {
-                Color::from_rgba(0.46 + boost, 0.78 + boost, 0.97, 0.44)
-            })),
-            border: Border {
-                color: Color::from_rgba(1.0, 1.0, 1.0, 0.24),
-                width: 1.0,
-                radius: 22.0.into(),
-            },
-            shadow: Shadow::default(),
-        }
-    }
-}
-
 /// Deep Matte Charcoal Panel (`Status`, `Favourites`, `Cameras` — `#1C1C1E`).
 pub fn dark_matte_panel(high_contrast: bool) -> impl Fn(&Theme) -> container::Style {
     move |_theme: &Theme| container::Style {
@@ -441,123 +396,6 @@ pub fn dark_matte_panel(high_contrast: bool) -> impl Fn(&Theme) -> container::St
             offset: Vector::new(0.0, 10.0),
             blur_radius: 26.0,
         },
-    }
-}
-
-/// Iconic Apple HomeKit Favourite Tile: Solid Crisp White (`#FFFFFF`) when Active,
-/// Soft Icy Sky-Blue (`#BCE0F2`) when Inactive/Off/Sensor.
-pub fn homekit_favourite_tile(
-    active: bool,
-    high_contrast: bool,
-) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_theme: &Theme, status: button::Status| {
-        let bg = if active {
-            match status {
-                button::Status::Pressed => Color::from_rgb8(236, 239, 244),
-                button::Status::Hovered => Color::from_rgb8(248, 250, 252),
-                _ => Color::WHITE,
-            }
-        } else {
-            match status {
-                button::Status::Pressed => Color::from_rgb8(172, 212, 232),
-                button::Status::Hovered => Color::from_rgb8(199, 231, 246),
-                _ => Color::from_rgb8(188, 224, 242),
-            }
-        };
-
-        button::Style {
-            background: Some(Background::Color(bg)),
-            text_color: if active {
-                FAV_ACTIVE_TITLE
-            } else {
-                FAV_INACTIVE_TITLE
-            },
-            border: Border {
-                color: if high_contrast {
-                    Color::from_rgba(0.0, 0.0, 0.0, 0.35)
-                } else {
-                    Color::TRANSPARENT
-                },
-                width: if high_contrast { 1.5 } else { 0.0 },
-                radius: 16.0.into(),
-            },
-            shadow: if active {
-                Shadow {
-                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.16),
-                    offset: Vector::new(0.0, 4.0),
-                    blur_radius: 10.0,
-                }
-            } else {
-                Shadow::default()
-            },
-        }
-    }
-}
-
-/// Subtle corner tune button on light tiles (adapts foreground for white vs. icy-blue tiles).
-pub fn tile_corner_tune_button(
-    on_white_tile: bool,
-) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_theme: &Theme, status: button::Status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        let bg = if hovered {
-            Color::from_rgba(0.0, 0.0, 0.0, 0.12)
-        } else {
-            Color::from_rgba(0.0, 0.0, 0.0, 0.05)
-        };
-        button::Style {
-            background: Some(Background::Color(bg)),
-            text_color: if on_white_tile {
-                FAV_ACTIVE_SUB
-            } else {
-                FAV_INACTIVE_SUB
-            },
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 999.0.into(),
-            },
-            shadow: Shadow::default(),
-        }
-    }
-}
-
-#[allow(dead_code)]
-/// `Status` Panel Circular Indicator Button (either solid white circle or thin-ring dark circle).
-pub fn status_circle_button(solid_white: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_theme: &Theme, status: button::Status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        if solid_white {
-            button::Style {
-                background: Some(Background::Color(if hovered {
-                    Color::from_rgb8(240, 242, 246)
-                } else {
-                    Color::WHITE
-                })),
-                text_color: FAV_ACTIVE_TITLE,
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius: 999.0.into(),
-                },
-                shadow: Shadow::default(),
-            }
-        } else {
-            button::Style {
-                background: Some(Background::Color(if hovered {
-                    Color::from_rgb8(46, 46, 52)
-                } else {
-                    Color::from_rgb8(34, 34, 38)
-                })),
-                text_color: Color::WHITE,
-                border: Border {
-                    color: Color::from_rgb8(86, 86, 94),
-                    width: 2.0,
-                    radius: 999.0.into(),
-                },
-                shadow: Shadow::default(),
-            }
-        }
     }
 }
 

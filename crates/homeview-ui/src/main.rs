@@ -8,7 +8,7 @@ use homeview_core::config::HomeviewConfig;
 use iced::{window, Size};
 use tracing_subscriber::EnvFilter;
 
-use crate::app::{HomeviewApp, RunFlags, SmokeTestPlan};
+use crate::app::{ActiveScreen, HomeviewApp, RunFlags, SmokeTestPlan};
 
 fn main() -> iced::Result {
     tracing_subscriber::fmt()
@@ -31,9 +31,28 @@ fn main() -> iced::Result {
         }
     }
 
+    let start_screen = args
+        .iter()
+        .position(|a| a == "--start-screen")
+        .and_then(|pos| args.get(pos + 1))
+        .and_then(|name| match name.as_str() {
+            "weather" => Some(ActiveScreen::Weather),
+            "settings" => Some(ActiveScreen::Settings),
+            "home" => Some(ActiveScreen::Home),
+            _ => None,
+        });
+
     let flags = RunFlags {
+        start_screen,
         demo: args.iter().any(|a| a == "--demo"),
         dev: args.iter().any(|a| a == "--dev"),
+        osk: if args.iter().any(|a| a == "--osk") {
+            Some(true)
+        } else if args.iter().any(|a| a == "--no-osk") {
+            Some(false)
+        } else {
+            None
+        },
     };
 
     let win_size = Size::new(cfg.display.width as f32, cfg.display.height as f32);

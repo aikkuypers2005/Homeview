@@ -58,6 +58,10 @@ pub enum HomeCommand {
     SelectActiveCamera {
         camera_id: Option<String>,
     },
+    /// Start or stop producing camera preview frames. Off whenever no camera is on screen.
+    SetCameraPreview(bool),
+    /// Publish the complete current state again, after the UI has missed events.
+    RequestSnapshot,
     TriggerMockDoorbell,
     MuteDoorbellChime,
     DismissDoorbell,
