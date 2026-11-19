@@ -1,0 +1,1018 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use homeview_audio::chime::ChimePlayer;
+use homeview_cameras::eufy_ws::spawn_eufy_ws_listener;
+use homeview_climate::weather_api::WeatherServiceHandle;
+use homeview_core::accounts::{
+    AccountStore, IntegrationApp, PairingSession, SystemPreferences, TempUnit,
+};
+use homeview_core::config::HomeviewConfig;
+use homeview_core::events::{EventBus, HomeCommand, HomeEvent};
+use homeview_core::models::{
+    DoorbellAlert, HomeStateSnapshot, HvacMode, RgbaFrame, TransportAction, TransportState,
+};
+use homeview_core::qr_portal::{
+    build_all_pairing_sessions, detect_lan_ipv4, render_qr_rgba, DEFAULT_PORTAL_PORT,
+};
+use homeview_core::simulator::{build_initial_snapshot, spawn_simulator};
+use homeview_core::weather::{build_simulated_weather, SavedLocation};
+use iced::keyboard;
+use iced::widget::{image, shader, stack};
+use iced::{Element, Length, Subscription, Task, Theme};
+use tokio::sync::broadcast;
+
+use crate::backlight::BacklightController;
+use crate::theme::UiAccessSettings;
+use crate::views;
+use crate::views::settings_screen::SettingsPane;
+use crate::widgets::aura_background::HomePodAura;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveScreen {
+    Home,
+    Weather,
+    Settings,
+}
+
+#[derive(Debug, Clone)]
+pub enum ActiveModal {
+    None,
+    LightsOverview,
+    LightDetail(String),
+    SonosDetail,
+    SpotifyDrawer,
+    CameraFullscreen(String),
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    NoOp,
+    Tick(Instant),
+    EscapePressed,
+
+    // Lighting
+    OpenLightsOverview,
+    ToggleLight(String),
+    SetRoomPower(String, bool),
+    OpenLightModal(String),
+    SetLightBrightness(String, u8),
+    SetLightKelvin(String, u16),
+    SetLightRgb(String, [u8; 3]),
+
+    // Sonos & Spotify
+    OpenSonosModal,
+    SetSonosVolume(u8),
+    ToggleSonosMute(bool),
+    SeekSonos(u32),
+    SonosTransport(TransportAction),
+    OpenSpotifyDrawer,
+    SpotifySearchChanged(String),
+    PlaySpotifyPlaylist(String),
+    PlaySpotifyTrack(String),
+
+    // Cameras & Doorbell
+    OpenCameraFullscreen(String),
+    TriggerMockDoorbell,
+    ToggleHoldDoorbell,
+    MuteDoorbellChime,
+    DismissDoorbell,
+
+    // Climate & Thermostat
+    SetTargetTemp(f32),
+    AdjustTargetTemp(f32),
+    SetHvacMode(HvacMode),
+
+    // Fullscreen 1:1 Apple Weather App
+    OpenWeatherApp,
+    CloseWeatherApp,
+    SelectWeatherCity(SavedLocation),
+    WeatherCitySearchChanged(String),
+
+    // Fullscreen Apple iPadOS Settings & Accounts
+    OpenSettings,
+    OpenAppSettings(IntegrationApp),
+    CloseSettings,
+    SelectSettingsPane(SettingsPane),
+    SettingsSearchChanged(String),
+    RefreshPairingQr(IntegrationApp),
+    SimulateAppLogin(IntegrationApp),
+    RequestSignOut(IntegrationApp),
+    CancelSignOut,
+    ConfirmSignOut(IntegrationApp),
+
+    // System Preferences & Quick Jumps from Settings
+    ToggleUse24hTime,
+    SetTempUnit(TempUnit),
+    SetDisplayBrightness(u8),
+    SetIdleDimSeconds(u64),
+    ToggleChimeEnabled,
+    SetChimeVolume(u8),
+    PreviewChimeSound,
+    ToggleReduceMotion,
+    ToggleHighContrast,
+    ToggleLargeText,
+    OpenLightsFromSettings,
+    OpenSpotifyFromSettings,
+    OpenSonosFromSettings,
+    OpenEufyFromSettings,
+
+    CloseModal,
+    ScreenshotCaptured(String, iced::window::Screenshot),
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SmokeTestPlan {
+    pub enabled: bool,
+    pub output_dir: String,
+    pub stage: u8,
+    pub wait_until_frame: u64,
+}
+
+pub struct HomeviewApp {
+    bus: EventBus,
+    evt_rx: broadcast::Receiver<HomeEvent>,
+    chime_player: ChimePlayer,
+    backlight: BacklightController,
+    weather_service: WeatherServiceHandle,
+
+    snapshot: HomeStateSnapshot,
+    album_art_handle: Option<image::Handle>,
+    camera_handles: HashMap<String, image::Handle>,
+    active_doorbell: Option<DoorbellAlert>,
+    doorbell_timer_held: bool,
+
+    active_screen: ActiveScreen,
+    active_modal: ActiveModal,
+    weather_search_query: String,
+    weather_search_results: Vec<SavedLocation>,
+    settings_pane: SettingsPane,
+    settings_search: String,
+    accounts: AccountStore,
+    qr_sessions: HashMap<IntegrationApp, (PairingSession, image::Handle)>,
+    hub_qr_handle: image::Handle,
+    confirm_sign_out: Option<IntegrationApp>,
+    prefs: SystemPreferences,
+
+    spotify_search: String,
+    access: UiAccessSettings,
+
+    boot_instant: Instant,
+    last_tick: Instant,
+    frame_count: u64,
+    shader_time: f32,
+    current_palette: [[f32; 3]; 3],
+    alert_mix: f32,
+    smoke_test: SmokeTestPlan,
+}
+
+impl HomeviewApp {
+    pub fn boot(cfg: HomeviewConfig, smoke_test: SmokeTestPlan) -> (Self, Task<Message>) {
+        let (bus, cmd_rx) = EventBus::new();
+        let evt_rx = bus.subscribe();
+        let chime_player = ChimePlayer::spawn(cfg.audio.chime.clone());
+        let backlight = BacklightController::new(
+            &cfg.display.backlight_sysfs_path,
+            cfg.display.idle_dim_seconds,
+        );
+
+        let lan_ip = detect_lan_ipv4();
+        let portal_port = DEFAULT_PORTAL_PORT;
+
+        let accounts_path = Path::new(AccountStore::DEFAULT_PATH);
+        let initial_accounts = if smoke_test.enabled {
+            let mut demo = AccountStore::default();
+            demo.set_account(IntegrationApp::Spotify.sample_connected_account());
+            demo.set_account(IntegrationApp::Sonos.sample_connected_account());
+            demo.set_account(IntegrationApp::PhilipsHue.sample_connected_account());
+            demo
+        } else {
+            AccountStore::load_or_seed(accounts_path, cfg.runtime.simulator_mode)
+        };
+
+        let raw_sessions = build_all_pairing_sessions(&lan_ip, portal_port, 2026);
+        let qr_sessions: HashMap<IntegrationApp, (PairingSession, image::Handle)> = raw_sessions
+            .into_iter()
+            .map(|(app, sess)| {
+                let handle = image::Handle::from_rgba(
+                    sess.qr_frame.width,
+                    sess.qr_frame.height,
+                    sess.qr_frame.data.as_ref().clone(),
+                );
+                (app, (sess, handle))
+            })
+            .collect();
+
+        let hub_url = format!("http://{lan_ip}:{portal_port}/");
+        let hub_qr = render_qr_rgba(&hub_url, 220);
+        let hub_qr_handle =
+            image::Handle::from_rgba(hub_qr.width, hub_qr.height, hub_qr.data.as_ref().clone());
+
+        let prefs = SystemPreferences {
+            device_name: "Living Room Homeview".into(),
+            temp_unit: TempUnit::Celsius,
+            use_24h_time: true,
+            chime_enabled: cfg.audio.chime.enabled,
+            chime_volume_percent: (cfg.audio.chime.volume.clamp(0.0, 1.0) * 100.0).round() as u8,
+            brightness_percent: 90,
+            idle_dim_seconds: cfg.display.idle_dim_seconds,
+            lan_ip: lan_ip.clone(),
+            portal_port,
+        };
+
+        let initial_snapshot = build_initial_snapshot(&cfg);
+        let initial_palette = initial_snapshot.sonos.palette;
+        let album_art_handle = initial_snapshot
+            .sonos
+            .album_art
+            .as_ref()
+            .map(|f| rgba_to_rounded_handle(f, 22.0));
+
+        if cfg.cameras.enabled && !cfg.cameras.eufy_ws_url.trim().is_empty() {
+            spawn_eufy_ws_listener(
+                cfg.cameras.eufy_ws_url.clone(),
+                cfg.cameras.doorbell_auto_dismiss_secs,
+                bus.clone(),
+            );
+        }
+
+        let fullscreen = cfg.display.fullscreen;
+        let weather_service = WeatherServiceHandle::spawn(bus.clone(), !smoke_test.enabled);
+        let shared_accounts = Arc::new(Mutex::new(initial_accounts.clone()));
+        let persist_path = if smoke_test.enabled {
+            None
+        } else {
+            Some(PathBuf::from(AccountStore::DEFAULT_PATH))
+        };
+        spawn_simulator(
+            cfg,
+            bus.clone(),
+            cmd_rx,
+            shared_accounts,
+            persist_path,
+            lan_ip,
+        );
+
+        let now = Instant::now();
+        let app = Self {
+            bus,
+            evt_rx,
+            chime_player,
+            backlight,
+            weather_service,
+            snapshot: initial_snapshot,
+            album_art_handle,
+            camera_handles: HashMap::new(),
+            active_doorbell: None,
+            doorbell_timer_held: false,
+            active_screen: ActiveScreen::Home,
+            active_modal: ActiveModal::None,
+            weather_search_query: String::new(),
+            weather_search_results: Vec::new(),
+            settings_pane: SettingsPane::General,
+            settings_search: String::new(),
+            accounts: initial_accounts,
+            qr_sessions,
+            hub_qr_handle,
+            confirm_sign_out: None,
+            prefs,
+            spotify_search: String::new(),
+            access: UiAccessSettings::default(),
+            boot_instant: now,
+            last_tick: now,
+            frame_count: 0,
+            shader_time: 0.0,
+            current_palette: initial_palette,
+            alert_mix: 0.0,
+            smoke_test,
+        };
+
+        let init_task = if fullscreen {
+            iced::window::get_latest()
+                .and_then(|id| iced::window::change_mode(id, iced::window::Mode::Fullscreen))
+        } else {
+            Task::none()
+        };
+
+        (app, init_task)
+    }
+
+    pub fn title(&self) -> String {
+        "Homeview".to_string()
+    }
+
+    pub fn theme(&self) -> Theme {
+        Theme::Dark
+    }
+
+    pub fn subscription(&self) -> Subscription<Message> {
+        let frames = iced::time::every(Duration::from_millis(16)).map(Message::Tick);
+        let keys = keyboard::on_key_press(|key, _modifiers| match key {
+            keyboard::Key::Named(keyboard::key::Named::Escape) => Some(Message::EscapePressed),
+            _ => None,
+        });
+        Subscription::batch([frames, keys])
+    }
+
+    pub fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::NoOp => {}
+            Message::EscapePressed => {
+                self.backlight.record_activity();
+                if self.active_doorbell.is_some() {
+                    self.chime_player.stop();
+                    self.doorbell_timer_held = false;
+                    self.bus.send_command(HomeCommand::DismissDoorbell);
+                } else if !matches!(self.active_modal, ActiveModal::None) {
+                    self.active_modal = ActiveModal::None;
+                } else if self.active_screen != ActiveScreen::Home {
+                    self.confirm_sign_out = None;
+                    self.weather_search_results.clear();
+                    self.active_screen = ActiveScreen::Home;
+                }
+            }
+            Message::Tick(now) => {
+                let dt = now
+                    .saturating_duration_since(self.last_tick)
+                    .as_secs_f32()
+                    .clamp(0.0, 0.1);
+                self.last_tick = now;
+                self.shader_time = now
+                    .saturating_duration_since(self.boot_instant)
+                    .as_secs_f32();
+                self.backlight.poll_idle();
+
+                loop {
+                    match self.evt_rx.try_recv() {
+                        Ok(evt) => self.apply_home_event(evt),
+                        Err(broadcast::error::TryRecvError::Empty) => break,
+                        Err(broadcast::error::TryRecvError::Lagged(skipped)) => {
+                            tracing::debug!("UI event bus coalesced {skipped} intermediate frames");
+                        }
+                        Err(broadcast::error::TryRecvError::Closed) => break,
+                    }
+                }
+
+                let lerp_speed = if self.access.reduce_motion {
+                    1.0
+                } else {
+                    (dt * 3.2).min(1.0)
+                };
+                let target = self.snapshot.sonos.palette;
+                for c in 0..3 {
+                    for ch in 0..3 {
+                        self.current_palette[c][ch] +=
+                            (target[c][ch] - self.current_palette[c][ch]) * lerp_speed;
+                    }
+                }
+
+                let target_alert = if self.active_doorbell.is_some() {
+                    1.0
+                } else {
+                    0.0
+                };
+                let alert_lerp = if self.access.reduce_motion {
+                    1.0
+                } else {
+                    (dt * 6.0).min(1.0)
+                };
+                self.alert_mix += (target_alert - self.alert_mix) * alert_lerp;
+
+                self.frame_count = self.frame_count.saturating_add(1);
+                if self.smoke_test.enabled {
+                    return self.advance_smoke_test();
+                }
+            }
+            Message::OpenLightsOverview => {
+                self.backlight.record_activity();
+                self.active_modal = ActiveModal::LightsOverview;
+            }
+            Message::ToggleLight(id) => {
+                self.backlight.record_activity();
+                self.bus.send_command(HomeCommand::ToggleLight { id });
+            }
+            Message::SetRoomPower(room, on) => {
+                self.backlight.record_activity();
+                self.bus
+                    .send_command(HomeCommand::SetRoomPower { room, on });
+            }
+            Message::OpenLightModal(id) => {
+                self.backlight.record_activity();
+                self.active_modal = ActiveModal::LightDetail(id);
+            }
+            Message::SetLightBrightness(id, brightness) => {
+                self.backlight.record_activity();
+                self.bus
+                    .send_command(HomeCommand::SetLightBrightness { id, brightness });
+            }
+            Message::SetLightKelvin(id, kelvin) => {
+                self.backlight.record_activity();
+                self.bus
+                    .send_command(HomeCommand::SetLightKelvin { id, kelvin });
+            }
+            Message::SetLightRgb(id, rgb) => {
+                self.backlight.record_activity();
+                self.bus.send_command(HomeCommand::SetLightRgb { id, rgb });
+            }
+            Message::OpenSonosModal => {
+                self.backlight.record_activity();
+                self.active_modal = ActiveModal::SonosDetail;
+            }
+            Message::SetSonosVolume(volume) => {
+                self.backlight.record_activity();
+                self.bus
+                    .send_command(HomeCommand::SetSonosVolume { volume });
+            }
+            Message::ToggleSonosMute(muted) => {
+                self.backlight.record_activity();
+                self.bus.send_command(HomeCommand::SetSonosMute { muted });
+            }
+            Message::SeekSonos(position_secs) => {
+                self.backlight.record_activity();
+                self.bus
+                    .send_command(HomeCommand::SeekSonosPosition { position_secs });
+            }
+            Message::SonosTransport(action) => {
+                self.backlight.record_activity();
+                self.bus.send_command(HomeCommand::SonosTransport(action));
+            }
+            Message::OpenSpotifyDrawer => {
+                self.backlight.record_activity();
+                self.active_modal = ActiveModal::SpotifyDrawer;
+            }
+            Message::SpotifySearchChanged(q) => {
+                self.backlight.record_activity();
+                self.spotify_search = q;
+            }
+            Message::PlaySpotifyPlaylist(playlist_id) => {
+                self.backlight.record_activity();
+                self.bus
+                    .send_command(HomeCommand::PlaySpotifyPlaylist { playlist_id });
+            }
+            Message::PlaySpotifyTrack(track_id) => {
+                self.backlight.record_activity();
+                self.bus
+                    .send_command(HomeCommand::PlaySpotifyTrack { track_id });
+            }
+            Message::OpenCameraFullscreen(cam_id) => {
+                self.backlight.record_activity();
+                self.bus.send_command(HomeCommand::SelectActiveCamera {
+                    camera_id: Some(cam_id.clone()),
+                });
+                self.active_modal = ActiveModal::CameraFullscreen(cam_id);
+            }
+            Message::TriggerMockDoorbell => {
+                self.backlight.wake_immediately();
+                self.doorbell_timer_held = false;
+                self.active_modal = ActiveModal::None;
+                self.bus.send_command(HomeCommand::TriggerMockDoorbell);
+            }
+            Message::ToggleHoldDoorbell => {
+                self.backlight.record_activity();
+                self.doorbell_timer_held = !self.doorbell_timer_held;
+            }
+            Message::MuteDoorbellChime => {
+                self.backlight.record_activity();
+                self.chime_player.stop();
+                self.bus.send_command(HomeCommand::MuteDoorbellChime);
+            }
+            Message::DismissDoorbell => {
+                self.backlight.record_activity();
+                self.chime_player.stop();
+                self.doorbell_timer_held = false;
+                self.bus.send_command(HomeCommand::DismissDoorbell);
+            }
+            Message::SetTargetTemp(celsius) => {
+                self.backlight.record_activity();
+                self.bus
+                    .send_command(HomeCommand::SetTargetTemperature { celsius });
+            }
+            Message::AdjustTargetTemp(delta) => {
+                self.backlight.record_activity();
+                self.bus
+                    .send_command(HomeCommand::AdjustTargetTemperature { delta });
+            }
+            Message::SetHvacMode(mode) => {
+                self.backlight.record_activity();
+                self.bus.send_command(HomeCommand::SetHvacMode { mode });
+            }
+            Message::OpenWeatherApp => {
+                self.backlight.record_activity();
+                self.active_modal = ActiveModal::None;
+                self.weather_search_results.clear();
+                self.active_screen = ActiveScreen::Weather;
+            }
+            Message::CloseWeatherApp => {
+                self.backlight.record_activity();
+                self.weather_search_results.clear();
+                self.active_screen = ActiveScreen::Home;
+            }
+            Message::SelectWeatherCity(loc) => {
+                self.backlight.record_activity();
+                self.weather_search_query.clear();
+                self.weather_search_results.clear();
+                self.weather_service.select_city(loc);
+            }
+            Message::WeatherCitySearchChanged(q) => {
+                self.backlight.record_activity();
+                self.weather_search_query = q.clone();
+                self.weather_service.search_city(q);
+            }
+            Message::OpenSettings => {
+                self.backlight.record_activity();
+                self.active_modal = ActiveModal::None;
+                self.confirm_sign_out = None;
+                self.active_screen = ActiveScreen::Settings;
+            }
+            Message::OpenAppSettings(app) => {
+                self.backlight.record_activity();
+                self.active_modal = ActiveModal::None;
+                self.confirm_sign_out = None;
+                self.settings_pane = SettingsPane::App(app);
+                self.active_screen = ActiveScreen::Settings;
+            }
+            Message::CloseSettings => {
+                self.backlight.record_activity();
+                self.confirm_sign_out = None;
+                self.active_screen = ActiveScreen::Home;
+            }
+            Message::SelectSettingsPane(pane) => {
+                self.backlight.record_activity();
+                self.confirm_sign_out = None;
+                self.settings_pane = pane;
+            }
+            Message::SettingsSearchChanged(q) => {
+                self.backlight.record_activity();
+                self.settings_search = q;
+            }
+            Message::RefreshPairingQr(app) => {
+                self.backlight.record_activity();
+                self.bus.send_command(HomeCommand::RefreshPairingQr { app });
+            }
+            Message::SimulateAppLogin(app) => {
+                self.backlight.record_activity();
+                self.confirm_sign_out = None;
+                self.bus.send_command(HomeCommand::SimulateAppLogin { app });
+            }
+            Message::RequestSignOut(app) => {
+                self.backlight.record_activity();
+                self.confirm_sign_out = Some(app);
+            }
+            Message::CancelSignOut => {
+                self.backlight.record_activity();
+                self.confirm_sign_out = None;
+            }
+            Message::ConfirmSignOut(app) => {
+                self.backlight.record_activity();
+                self.confirm_sign_out = None;
+                self.bus.send_command(HomeCommand::SignOutApp { app });
+            }
+            Message::ToggleUse24hTime => {
+                self.backlight.record_activity();
+                self.prefs.use_24h_time = !self.prefs.use_24h_time;
+            }
+            Message::SetTempUnit(unit) => {
+                self.backlight.record_activity();
+                self.prefs.temp_unit = unit;
+                self.bus
+                    .send_command(HomeCommand::SetTemperatureUnit { unit });
+            }
+            Message::SetDisplayBrightness(pct) => {
+                self.backlight.record_activity();
+                let clamped = pct.clamp(10, 100);
+                self.prefs.brightness_percent = clamped;
+                self.backlight.set_brightness_percent(clamped);
+            }
+            Message::SetIdleDimSeconds(secs) => {
+                self.backlight.record_activity();
+                self.prefs.idle_dim_seconds = secs;
+                self.backlight.set_idle_timeout_secs(secs);
+            }
+            Message::ToggleChimeEnabled => {
+                self.backlight.record_activity();
+                self.prefs.chime_enabled = !self.prefs.chime_enabled;
+                self.chime_player.set_enabled(self.prefs.chime_enabled);
+            }
+            Message::SetChimeVolume(pct) => {
+                self.backlight.record_activity();
+                let clamped = pct.min(100);
+                self.prefs.chime_volume_percent = clamped;
+                self.chime_player.set_volume(clamped as f32 / 100.0);
+            }
+            Message::PreviewChimeSound => {
+                self.backlight.record_activity();
+                self.chime_player.play();
+            }
+            Message::ToggleReduceMotion => {
+                self.backlight.record_activity();
+                self.access.reduce_motion = !self.access.reduce_motion;
+            }
+            Message::ToggleHighContrast => {
+                self.backlight.record_activity();
+                self.access.high_contrast = !self.access.high_contrast;
+            }
+            Message::ToggleLargeText => {
+                self.backlight.record_activity();
+                self.access.large_text = !self.access.large_text;
+            }
+            Message::OpenLightsFromSettings => {
+                self.backlight.record_activity();
+                self.active_screen = ActiveScreen::Home;
+                self.active_modal = ActiveModal::LightsOverview;
+            }
+            Message::OpenSpotifyFromSettings => {
+                self.backlight.record_activity();
+                self.active_screen = ActiveScreen::Home;
+                self.active_modal = ActiveModal::SpotifyDrawer;
+            }
+            Message::OpenSonosFromSettings => {
+                self.backlight.record_activity();
+                self.active_screen = ActiveScreen::Home;
+                self.active_modal = ActiveModal::SonosDetail;
+            }
+            Message::OpenEufyFromSettings => {
+                self.backlight.record_activity();
+                self.active_screen = ActiveScreen::Home;
+                self.active_modal = ActiveModal::CameraFullscreen("all".into());
+            }
+            Message::CloseModal => {
+                self.backlight.record_activity();
+                if matches!(self.active_modal, ActiveModal::CameraFullscreen(_)) {
+                    self.bus
+                        .send_command(HomeCommand::SelectActiveCamera { camera_id: None });
+                }
+                self.active_modal = ActiveModal::None;
+            }
+            Message::ScreenshotCaptured(filename, shot) => {
+                if let Err(err) = save_screenshot_png(&filename, &shot) {
+                    tracing::warn!("Failed saving screenshot {}: {:#}", filename, err);
+                } else {
+                    tracing::info!("Saved UI screenshot to {}", filename);
+                }
+                if self.smoke_test.enabled {
+                    self.smoke_test.stage += 1;
+                    self.smoke_test.wait_until_frame = self.frame_count + 8;
+                    let presets = SavedLocation::default_presets();
+                    match self.smoke_test.stage {
+                        1 => {
+                            self.active_screen = ActiveScreen::Weather;
+                            self.snapshot.weather = build_simulated_weather(&presets[0], &presets);
+                        }
+                        2 => {
+                            self.active_screen = ActiveScreen::Weather;
+                            // London -> Rainy Slate Storm Sky + Rain Streaks
+                            self.snapshot.weather = build_simulated_weather(&presets[3], &presets);
+                        }
+                        3 => {
+                            self.active_screen = ActiveScreen::Weather;
+                            // Tokyo -> Starry Clear Midnight Sky
+                            self.snapshot.weather = build_simulated_weather(&presets[4], &presets);
+                        }
+                        _ => {
+                            self.chime_player.stop();
+                            return iced::exit();
+                        }
+                    }
+                }
+            }
+        }
+        Task::none()
+    }
+
+    fn advance_smoke_test(&mut self) -> Task<Message> {
+        let target_frame = self.smoke_test.wait_until_frame.max(14);
+        if self.frame_count != target_frame {
+            return Task::none();
+        }
+        let dir = self.smoke_test.output_dir.clone();
+        match self.smoke_test.stage {
+            0 => capture_window_png(format!("{dir}/homeview_apple_weather_home.png")),
+            1 => capture_window_png(format!("{dir}/homeview_apple_weather_day.png")),
+            2 => capture_window_png(format!("{dir}/homeview_apple_weather_rain.png")),
+            3 => capture_window_png(format!("{dir}/homeview_apple_weather_night.png")),
+            _ => Task::none(),
+        }
+    }
+
+    fn apply_home_event(&mut self, evt: HomeEvent) {
+        match evt {
+            HomeEvent::SnapshotReady(snap) => {
+                self.album_art_handle = snap
+                    .sonos
+                    .album_art
+                    .as_ref()
+                    .map(|f| rgba_to_rounded_handle(f, 22.0));
+                self.snapshot = *snap;
+            }
+            HomeEvent::LightsUpdated(lights) => {
+                self.snapshot.lights = lights;
+            }
+            HomeEvent::SonosUpdated(sonos) => {
+                if sonos.track_title != self.snapshot.sonos.track_title
+                    || self.album_art_handle.is_none()
+                {
+                    self.album_art_handle = sonos
+                        .album_art
+                        .as_ref()
+                        .map(|f| rgba_to_rounded_handle(f, 22.0));
+                }
+                self.snapshot.sonos = *sonos;
+            }
+            HomeEvent::SpotifyUpdated(spotify) => {
+                self.snapshot.spotify = *spotify;
+            }
+            HomeEvent::CamerasMetaUpdated(cameras) => {
+                self.snapshot.cameras = cameras;
+            }
+            HomeEvent::CameraFrame { camera_id, frame } => {
+                self.camera_handles
+                    .insert(camera_id, rgba_to_rounded_handle(&frame, 12.0));
+            }
+            HomeEvent::DoorbellRang(alert) => {
+                self.backlight.wake_immediately();
+                self.doorbell_timer_held = false;
+                self.active_doorbell = Some(alert);
+            }
+            HomeEvent::DoorbellUpdated(alert_opt) => {
+                if self.doorbell_timer_held {
+                    if let (Some(existing), Some(updated)) =
+                        (self.active_doorbell.as_mut(), alert_opt)
+                    {
+                        existing.chime_muted = updated.chime_muted;
+                    }
+                } else {
+                    self.active_doorbell = alert_opt;
+                }
+            }
+            HomeEvent::PlayLocalChime => {
+                self.chime_player.play();
+            }
+            HomeEvent::ClimateUpdated(climate) => {
+                self.snapshot.climate = *climate;
+            }
+            HomeEvent::AccountsUpdated(store) => {
+                self.accounts = store;
+                self.confirm_sign_out = None;
+            }
+            HomeEvent::PairingSessionUpdated(session) => {
+                let handle = image::Handle::from_rgba(
+                    session.qr_frame.width,
+                    session.qr_frame.height,
+                    session.qr_frame.data.as_ref().clone(),
+                );
+                self.qr_sessions.insert(session.app, (session, handle));
+            }
+            HomeEvent::WeatherUpdated(report) => {
+                // Keep smoke-test deterministic once past stage 0
+                if !(self.smoke_test.enabled && self.smoke_test.stage > 0) {
+                    self.snapshot.weather = *report;
+                }
+            }
+            HomeEvent::WeatherSearchResults(results) => {
+                self.weather_search_results = results;
+            }
+            HomeEvent::ServiceStatus {
+                service,
+                online,
+                detail,
+            } => {
+                tracing::info!("Service {:?} online={}: {}", service, online, detail);
+            }
+        }
+    }
+
+    pub fn view(&self) -> Element<'_, Message> {
+        let energy = if self.active_doorbell.is_some() {
+            1.0
+        } else if self.backlight.is_dimmed() {
+            0.08
+        } else if self.snapshot.sonos.transport == TransportState::Playing {
+            0.72
+        } else {
+            0.22
+        };
+
+        let aura_layer: Element<'_, Message> = shader(HomePodAura {
+            time: self.shader_time,
+            energy,
+            palette: self.current_palette,
+            alert_mix: self.alert_mix,
+            reduce_motion: self.access.reduce_motion,
+        })
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into();
+
+        // Urgent Eufy Doorbell alert always takes priority over Home, Weather, and Settings screens
+        if let Some(alert) = &self.active_doorbell {
+            let base_layer = match self.active_screen {
+                ActiveScreen::Home => views::dashboard::view(
+                    &self.snapshot.lights,
+                    &self.snapshot.sonos,
+                    &self.snapshot.climate,
+                    &self.snapshot.weather,
+                    &self.prefs,
+                    self.access,
+                ),
+                ActiveScreen::Weather => views::weather_screen::view(
+                    &self.snapshot.weather,
+                    self.prefs.temp_unit,
+                    &self.weather_search_query,
+                    &self.weather_search_results,
+                    self.shader_time,
+                    self.access,
+                ),
+                ActiveScreen::Settings => views::settings_screen::view(
+                    self.settings_pane,
+                    &self.settings_search,
+                    &self.accounts,
+                    &self.qr_sessions,
+                    &self.hub_qr_handle,
+                    self.confirm_sign_out,
+                    &self.prefs,
+                    &self.snapshot,
+                    self.access,
+                ),
+            };
+            let takeover = views::doorbell_takeover::view(
+                alert,
+                self.doorbell_timer_held,
+                &self.camera_handles,
+                self.access,
+            );
+            return stack![aura_layer, base_layer, takeover]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into();
+        }
+
+        match self.active_screen {
+            ActiveScreen::Weather => {
+                return views::weather_screen::view(
+                    &self.snapshot.weather,
+                    self.prefs.temp_unit,
+                    &self.weather_search_query,
+                    &self.weather_search_results,
+                    self.shader_time,
+                    self.access,
+                );
+            }
+            ActiveScreen::Settings => {
+                return views::settings_screen::view(
+                    self.settings_pane,
+                    &self.settings_search,
+                    &self.accounts,
+                    &self.qr_sessions,
+                    &self.hub_qr_handle,
+                    self.confirm_sign_out,
+                    &self.prefs,
+                    &self.snapshot,
+                    self.access,
+                );
+            }
+            ActiveScreen::Home => {}
+        }
+
+        let dashboard_layer = views::dashboard::view(
+            &self.snapshot.lights,
+            &self.snapshot.sonos,
+            &self.snapshot.climate,
+            &self.snapshot.weather,
+            &self.prefs,
+            self.access,
+        );
+
+        match &self.active_modal {
+            ActiveModal::None => stack![aura_layer, dashboard_layer]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+            ActiveModal::LightsOverview => {
+                let modal = views::lights_overview_modal::view(&self.snapshot.lights, self.access);
+                stack![aura_layer, dashboard_layer, modal]
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
+            }
+            ActiveModal::LightDetail(light_id) => {
+                if let Some(light) = self.snapshot.lights.iter().find(|l| &l.id == light_id) {
+                    let modal = views::light_modal::view(light, self.access);
+                    stack![aura_layer, dashboard_layer, modal]
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .into()
+                } else {
+                    stack![aura_layer, dashboard_layer]
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .into()
+                }
+            }
+            ActiveModal::SonosDetail => {
+                let modal = views::sonos_modal::view(
+                    &self.snapshot.sonos,
+                    self.album_art_handle.as_ref(),
+                    self.access,
+                );
+                stack![aura_layer, dashboard_layer, modal]
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
+            }
+            ActiveModal::SpotifyDrawer => {
+                let drawer = views::spotify_sheet::view(
+                    &self.snapshot.spotify,
+                    &self.snapshot.sonos,
+                    self.album_art_handle.as_ref(),
+                    &self.spotify_search,
+                    self.access,
+                );
+                stack![aura_layer, dashboard_layer, drawer]
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
+            }
+            ActiveModal::CameraFullscreen(cam_id) => {
+                let cam_modal = views::camera_fullscreen::view(
+                    &self.snapshot.cameras,
+                    cam_id,
+                    &self.camera_handles,
+                    self.access,
+                );
+                stack![aura_layer, dashboard_layer, cam_modal]
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
+            }
+        }
+    }
+}
+
+fn rgba_to_rounded_handle(frame: &RgbaFrame, radius: f32) -> image::Handle {
+    let w = frame.width;
+    let h = frame.height;
+    let r = radius.min(w.min(h) as f32 * 0.45);
+    let mut bytes = frame.data.as_ref().clone();
+
+    if r >= 1.0 && w > 4 && h > 4 {
+        let wf = w as f32;
+        let hf = h as f32;
+        let r_ceil = r.ceil() as u32 + 1;
+
+        for y in 0..h {
+            let dy = if y < r_ceil {
+                r - (y as f32 + 0.5)
+            } else if y >= h - r_ceil {
+                (y as f32 + 0.5) - (hf - r)
+            } else {
+                continue;
+            };
+            if dy <= 0.0 {
+                continue;
+            }
+
+            for x in 0..w {
+                let dx = if x < r_ceil {
+                    r - (x as f32 + 0.5)
+                } else if x >= w - r_ceil {
+                    (x as f32 + 0.5) - (wf - r)
+                } else {
+                    continue;
+                };
+                if dx <= 0.0 {
+                    continue;
+                }
+
+                let dist = (dx * dx + dy * dy).sqrt();
+                let alpha = (r + 0.5 - dist).clamp(0.0, 1.0);
+                let idx = ((y * w + x) * 4) as usize;
+                bytes[idx + 3] = (bytes[idx + 3] as f32 * alpha) as u8;
+            }
+        }
+    }
+
+    image::Handle::from_rgba(w, h, bytes)
+}
+
+fn capture_window_png(path: String) -> Task<Message> {
+    iced::window::get_latest().and_then(move |id| {
+        let p = path.clone();
+        iced::window::screenshot(id).map(move |shot| Message::ScreenshotCaptured(p.clone(), shot))
+    })
+}
+
+fn save_screenshot_png(path: &str, shot: &iced::window::Screenshot) -> anyhow::Result<()> {
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file = std::fs::File::create(path)?;
+    let writer = std::io::BufWriter::new(file);
+    let mut encoder = png::Encoder::new(writer, shot.size.width, shot.size.height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut png_writer = encoder.write_header()?;
+    png_writer.write_image_data(&shot.bytes)?;
+    Ok(())
+}

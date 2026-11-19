@@ -1,0 +1,201 @@
+use bytemuck::{Pod, Zeroable};
+use homeview_core::weather::WeatherCondition;
+use iced::mouse;
+use iced::widget::shader::{self, wgpu, Viewport};
+use iced::Rectangle;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub struct WeatherSkyUniforms {
+    pub resolution: [f32; 2],
+    pub time: f32,
+    pub is_day: f32,
+    pub cloud_cover: f32,
+    pub precip_intensity: f32,
+    pub is_snow: f32,
+    pub is_storm: f32,
+    pub reduce_motion: f32,
+    pub _pad: [f32; 3],
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct AppleWeatherSky {
+    pub time: f32,
+    pub condition: WeatherCondition,
+    pub is_day: bool,
+    pub reduce_motion: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct WeatherSkyPrimitive {
+    uniforms: WeatherSkyUniforms,
+}
+
+struct WeatherSkyPipeline {
+    pipeline: wgpu::RenderPipeline,
+    uniform_buf: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+}
+
+impl<Message> shader::Program<Message> for AppleWeatherSky {
+    type State = ();
+    type Primitive = WeatherSkyPrimitive;
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        _cursor: mouse::Cursor,
+        bounds: Rectangle,
+    ) -> Self::Primitive {
+        WeatherSkyPrimitive {
+            uniforms: WeatherSkyUniforms {
+                resolution: [bounds.width.max(1.0), bounds.height.max(1.0)],
+                time: self.time,
+                is_day: if self.is_day { 1.0 } else { 0.0 },
+                cloud_cover: self.condition.cloud_cover(),
+                precip_intensity: self.condition.precip_intensity(),
+                is_snow: if self.condition == WeatherCondition::Snow {
+                    1.0
+                } else {
+                    0.0
+                },
+                is_storm: if self.condition.is_stormy() { 1.0 } else { 0.0 },
+                reduce_motion: if self.reduce_motion { 1.0 } else { 0.0 },
+                _pad: [0.0; 3],
+            },
+        }
+    }
+}
+
+impl shader::Primitive for WeatherSkyPrimitive {
+    fn prepare(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        format: wgpu::TextureFormat,
+        storage: &mut shader::Storage,
+        _bounds: &Rectangle,
+        viewport: &Viewport,
+    ) {
+        if !storage.has::<WeatherSkyPipeline>() {
+            let shader_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("homeview_apple_weather_sky_shader"),
+                source: wgpu::ShaderSource::Wgsl(
+                    include_str!("../shaders/apple_weather_sky.wgsl").into(),
+                ),
+            });
+
+            let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("homeview_weather_sky_uniform_buf"),
+                size: std::mem::size_of::<WeatherSkyUniforms>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+
+            let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("homeview_weather_sky_bind_layout"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }],
+            });
+
+            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("homeview_weather_sky_bind_group"),
+                layout: &bind_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform_buf.as_entire_binding(),
+                }],
+            });
+
+            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("homeview_weather_sky_pipeline_layout"),
+                bind_group_layouts: &[&bind_layout],
+                push_constant_ranges: &[],
+            });
+
+            let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("homeview_weather_sky_render_pipeline"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader_module,
+                    entry_point: "vs_main",
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader_module,
+                    entry_point: "fs_main",
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState::REPLACE),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview: None,
+            });
+
+            storage.store(WeatherSkyPipeline {
+                pipeline,
+                uniform_buf,
+                bind_group,
+            });
+        }
+
+        let phys = viewport.physical_size();
+        let mut updated = self.uniforms;
+        updated.resolution = [phys.width.max(1) as f32, phys.height.max(1) as f32];
+
+        if let Some(pipe) = storage.get_mut::<WeatherSkyPipeline>() {
+            queue.write_buffer(&pipe.uniform_buf, 0, bytemuck::bytes_of(&updated));
+        }
+    }
+
+    fn render(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        storage: &shader::Storage,
+        target: &wgpu::TextureView,
+        clip_bounds: &Rectangle<u32>,
+    ) {
+        let Some(pipe) = storage.get::<WeatherSkyPipeline>() else {
+            return;
+        };
+
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("homeview_weather_sky_pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+
+        if clip_bounds.width > 0 && clip_bounds.height > 0 {
+            pass.set_scissor_rect(
+                clip_bounds.x,
+                clip_bounds.y,
+                clip_bounds.width,
+                clip_bounds.height,
+            );
+            pass.set_pipeline(&pipe.pipeline);
+            pass.set_bind_group(0, &pipe.bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+    }
+}

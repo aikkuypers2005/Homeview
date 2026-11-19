@@ -1,0 +1,5 @@
+/target
+config/homeview.toml
+config/accounts.json
+*.log
+.DS_Store

@@ -1,0 +1,20 @@
+[Unit]
+Description=Homeview Apple HomePod Smart Home Kiosk UI
+After=network-online.target sound.target systemd-user-sessions.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pi
+Group=pi
+SupplementaryGroups=video render input audio
+WorkingDirectory=/opt/homeview
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=WLR_LIBINPUT_NO_DEVICES=1
+Environment=RUST_LOG=info,homeview=debug
+ExecStart=/usr/bin/cage -s -- /opt/homeview/homeview --fullscreen
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

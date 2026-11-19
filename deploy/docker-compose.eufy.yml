@@ -1,0 +1,22 @@
+# Optional local helper stack for Anker/Eufy cameras & doorbells that do not expose native LAN RTSP
+services:
+  eufy-security-ws:
+    image: bropat/eufy-security-ws:latest
+    container_name: homeview-eufy-ws
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      - USERNAME=${EUFY_USERNAME}
+      - PASSWORD=${EUFY_PASSWORD}
+      - COUNTRY=${EUFY_COUNTRY:-NL}
+      - PORT=3000
+    volumes:
+      - ./eufy-data:/data
+
+  go2rtc:
+    image: alexxit/go2rtc:latest
+    container_name: homeview-go2rtc
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./go2rtc.yaml:/config/go2rtc.yaml

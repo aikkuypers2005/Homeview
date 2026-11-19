@@ -1,0 +1,313 @@
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use crate::weather::WeatherReport;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RgbaFrame {
+    pub width: u32,
+    pub height: u32,
+    pub data: Arc<Vec<u8>>,
+}
+
+impl RgbaFrame {
+    pub fn new(width: u32, height: u32, data: Vec<u8>) -> Self {
+        Self {
+            width,
+            height,
+            data: Arc::new(data),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LightBackend {
+    PhilipsHue,
+    Wiz,
+}
+
+impl LightBackend {
+    pub fn badge_label(self) -> &'static str {
+        match self {
+            Self::PhilipsHue => "HUE",
+            Self::Wiz => "WiZ",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ColorMode {
+    Temperature,
+    Rgb,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LightDevice {
+    pub id: String,
+    pub name: String,
+    pub room: String,
+    pub backend: LightBackend,
+    pub on: bool,
+    pub brightness: u8,
+    pub color_temp_kelvin: u16,
+    pub rgb: [u8; 3],
+    pub color_mode: ColorMode,
+    pub reachable: bool,
+}
+
+impl LightDevice {
+    pub fn display_rgb(&self) -> [u8; 3] {
+        if !self.on {
+            return [90, 95, 110];
+        }
+        match self.color_mode {
+            ColorMode::Rgb => self.rgb,
+            ColorMode::Temperature => kelvin_to_rgb(self.color_temp_kelvin),
+        }
+    }
+}
+
+pub fn kelvin_to_rgb(kelvin: u16) -> [u8; 3] {
+    let k = kelvin.clamp(2000, 6500) as f32 / 100.0;
+    let r = if k <= 66.0 {
+        255.0
+    } else {
+        (329.698_73 * (k - 60.0).powf(-0.133_204_76)).clamp(0.0, 255.0)
+    };
+    let g = if k <= 66.0 {
+        (99.470_8 * k.ln() - 161.119_57).clamp(0.0, 255.0)
+    } else {
+        (288.122_16 * (k - 60.0).powf(-0.075_514_846)).clamp(0.0, 255.0)
+    };
+    let b = if k >= 66.0 {
+        255.0
+    } else if k <= 19.0 {
+        0.0
+    } else {
+        (138.517_73 * (k - 10.0).ln() - 305.044_8).clamp(0.0, 255.0)
+    };
+    [r as u8, g as u8, b as u8]
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TransportState {
+    Playing,
+    Paused,
+    Stopped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TransportAction {
+    Play,
+    Pause,
+    TogglePlayPause,
+    Next,
+    Previous,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AudioSourceKind {
+    Spotify,
+    TvArc,
+    LineIn,
+}
+
+impl AudioSourceKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Spotify => "Spotify Connect",
+            Self::TvArc => "TV HDMI eARC",
+            Self::LineIn => "Sonos Stream",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SonosState {
+    pub speaker_name: String,
+    pub online: bool,
+    pub volume: u8,
+    pub muted: bool,
+    pub transport: TransportState,
+    pub source: AudioSourceKind,
+    pub track_title: String,
+    pub artist: String,
+    pub album: String,
+    pub position_secs: u32,
+    pub duration_secs: u32,
+    pub palette: [[f32; 3]; 3],
+    pub album_art: Option<RgbaFrame>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpotifyPlaylist {
+    pub id: String,
+    pub name: String,
+    pub subtitle: String,
+    pub track_count: u32,
+    pub uri: String,
+    pub accent_rgb: [u8; 3],
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpotifyTrack {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration_secs: u32,
+    pub uri: String,
+    pub accent_rgb: [u8; 3],
+}
+
+#[derive(Debug, Clone)]
+pub struct SpotifyCatalog {
+    pub authenticated: bool,
+    pub account_label: String,
+    pub target_speaker: String,
+    pub playlists: Vec<SpotifyPlaylist>,
+    pub tracks: Vec<SpotifyTrack>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CameraFeedInfo {
+    pub id: String,
+    pub name: String,
+    pub is_doorbell: bool,
+    pub online: bool,
+    pub battery_percent: Option<u8>,
+    pub motion_detected: bool,
+    pub resolution_label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DoorbellAlert {
+    pub camera_id: String,
+    pub camera_name: String,
+    pub triggered_at: String,
+    pub chime_muted: bool,
+    pub remaining_secs: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HvacMode {
+    Heat,
+    Auto,
+    Eco,
+    Off,
+}
+
+impl HvacMode {
+    pub const ALL: [HvacMode; 4] = [HvacMode::Heat, HvacMode::Auto, HvacMode::Eco, HvacMode::Off];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Heat => "Heat",
+            Self::Auto => "Auto",
+            Self::Eco => "Eco",
+            Self::Off => "Off",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClimateSourceKind {
+    RaspberryPiLocal,
+    ExternalApi,
+}
+
+impl ClimateSourceKind {
+    pub fn badge(self) -> &'static str {
+        match self {
+            Self::RaspberryPiLocal => "PI SENSOR",
+            Self::ExternalApi => "EXT API",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SensorReading {
+    pub id: String,
+    pub label: String,
+    pub source: ClimateSourceKind,
+    pub temperature_c: f32,
+    pub humidity_percent: Option<f32>,
+    pub is_outdoor: bool,
+    pub online: bool,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClimateState {
+    pub target_celsius: f32,
+    pub min_celsius: f32,
+    pub max_celsius: f32,
+    pub mode: HvacMode,
+    pub pi_sensor: SensorReading,
+    pub external_sensors: Vec<SensorReading>,
+    pub history_24h: Vec<f32>,
+    pub api_pending_sync: bool,
+}
+
+impl ClimateState {
+    pub fn primary_indoor_celsius(&self) -> f32 {
+        if self.pi_sensor.online {
+            let ext_indoor: Vec<f32> = self
+                .external_sensors
+                .iter()
+                .filter(|s| s.online && !s.is_outdoor)
+                .map(|s| s.temperature_c)
+                .collect();
+            if ext_indoor.is_empty() {
+                self.pi_sensor.temperature_c
+            } else {
+                let sum: f32 = ext_indoor.iter().sum::<f32>() + self.pi_sensor.temperature_c;
+                sum / (ext_indoor.len() as f32 + 1.0)
+            }
+        } else {
+            self.external_sensors
+                .iter()
+                .find(|s| s.online && !s.is_outdoor)
+                .map(|s| s.temperature_c)
+                .unwrap_or(self.pi_sensor.temperature_c)
+        }
+    }
+
+    pub fn outdoor_celsius(&self) -> Option<f32> {
+        self.external_sensors
+            .iter()
+            .find(|s| s.is_outdoor && s.online)
+            .map(|s| s.temperature_c)
+    }
+
+    pub fn is_actively_heating(&self) -> bool {
+        match self.mode {
+            HvacMode::Off => false,
+            HvacMode::Heat | HvacMode::Auto => {
+                self.primary_indoor_celsius() < self.target_celsius - 0.15
+            }
+            HvacMode::Eco => self.primary_indoor_celsius() < (self.target_celsius - 2.0),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ServiceKind {
+    Hue,
+    Wiz,
+    Sonos,
+    Spotify,
+    Eufy,
+    Climate,
+}
+
+#[derive(Debug, Clone)]
+pub struct HomeStateSnapshot {
+    pub lights: Vec<LightDevice>,
+    pub sonos: SonosState,
+    pub spotify: SpotifyCatalog,
+    pub cameras: Vec<CameraFeedInfo>,
+    pub climate: ClimateState,
+    pub weather: WeatherReport,
+}

@@ -1,0 +1,25 @@
+[package]
+name = "homeview-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "homeview"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+bytemuck.workspace = true
+chrono.workspace = true
+futures.workspace = true
+homeview-audio.workspace = true
+homeview-cameras.workspace = true
+homeview-climate.workspace = true
+homeview-core.workspace = true
+homeview-lighting.workspace = true
+iced.workspace = true
+png = "0.17"
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
