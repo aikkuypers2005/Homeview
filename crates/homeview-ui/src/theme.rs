@@ -23,20 +23,61 @@ pub const SYSTEM_BLUE: Color = Color::from_rgb(0.039, 0.518, 1.0);
 /// Apple Dark `secondaryLabel` (#8E8E93) — Settings Group Headers, Footers, & Detail Values
 pub const IOS_GRAY: Color = Color::from_rgb(0.557, 0.557, 0.576);
 
+/// The bundled typeface (Inter, SIL Open Font License). Bundling it means text looks the same
+/// on Windows and on the Raspberry Pi instead of falling back to whatever each system has.
+pub const FONT_FAMILY: &str = "Inter";
+
+pub const FONT_REGULAR: Font = Font::with_name(FONT_FAMILY);
+
 pub const FONT_LIGHT: Font = Font {
     weight: iced::font::Weight::Light,
-    ..Font::DEFAULT
+    ..FONT_REGULAR
 };
 
 pub const FONT_SEMIBOLD: Font = Font {
     weight: iced::font::Weight::Semibold,
-    ..Font::DEFAULT
+    ..FONT_REGULAR
 };
 
 pub const FONT_BOLD: Font = Font {
     weight: iced::font::Weight::Bold,
-    ..Font::DEFAULT
+    ..FONT_REGULAR
 };
+
+/// Spacing scale. Every gap and padding in the views should come from here.
+pub mod space {
+    pub const XS: f32 = 4.0;
+    pub const S: f32 = 8.0;
+    pub const M: f32 = 12.0;
+    pub const L: f32 = 16.0;
+    pub const XL: f32 = 24.0;
+    pub const XXL: f32 = 32.0;
+}
+
+/// Corner radii: controls, cards inside a panel, and top-level panels and sheets.
+pub mod radius {
+    pub const CONTROL: f32 = 12.0;
+    pub const CARD: f32 = 18.0;
+    pub const PANEL: f32 = 26.0;
+}
+
+/// Type scale in logical pixels, before the Larger Text multiplier.
+pub mod type_scale {
+    pub const CAPTION: f32 = 13.0;
+    pub const FOOTNOTE: f32 = 14.0;
+    pub const BODY: f32 = 16.0;
+    pub const HEADLINE: f32 = 20.0;
+    pub const TITLE: f32 = 28.0;
+    pub const LARGE_TITLE: f32 = 34.0;
+}
+
+/// Opaque elevated surface used by sheets, the dock and status pills (`#1C1C1E`).
+///
+/// iced has no backdrop blur, so translucent "glass" only lets the content underneath show
+/// through and hurts legibility. These surfaces are solid instead.
+pub const SURFACE_ELEVATED: Color = Color::from_rgb(0.110, 0.110, 0.118);
+/// One step up from `SURFACE_ELEVATED`, for cards inside a sheet (`#2C2C2E`).
+pub const SURFACE_RAISED: Color = Color::from_rgb(0.173, 0.173, 0.180);
 
 pub const PANEL_HEADER_GRAY: Color = Color::from_rgb(0.596, 0.596, 0.624);
 pub const FAV_ACTIVE_TITLE: Color = Color::from_rgb(0.067, 0.067, 0.078);
@@ -71,22 +112,15 @@ impl UiAccessSettings {
 
 /// Content Layer Secondary / Nested Surface (`#1F222D` solid elevated dark material).
 pub fn elevated_subcard(high_contrast: bool) -> impl Fn(&Theme) -> container::Style {
-    move |_theme: &Theme| {
-        let bg = if high_contrast {
-            Color::from_rgb(0.145, 0.160, 0.215)
-        } else {
-            Color::from_rgb(0.122, 0.133, 0.176)
-        };
-        container::Style {
-            text_color: Some(TEXT_PRIMARY),
-            background: Some(Background::Color(bg)),
-            border: Border {
-                color: Color::from_rgba(1.0, 1.0, 1.0, if high_contrast { 0.24 } else { 0.07 }),
-                width: 1.0,
-                radius: 16.0.into(),
-            },
-            shadow: Shadow::default(),
-        }
+    move |_theme: &Theme| container::Style {
+        text_color: Some(TEXT_PRIMARY),
+        background: Some(Background::Color(SURFACE_RAISED)),
+        border: Border {
+            color: Color::from_rgba(1.0, 1.0, 1.0, if high_contrast { 0.30 } else { 0.06 }),
+            width: 1.0,
+            radius: radius::CARD.into(),
+        },
+        shadow: Shadow::default(),
     }
 }
 
@@ -149,19 +183,15 @@ pub fn segment_button(selected: bool) -> impl Fn(&Theme, button::Status) -> butt
     }
 }
 
-/// Floating Modal Sheet (`sheets.md` & `liquid-glass.md › Regular variant`).
+/// Modal sheet surface: solid, so nothing behind it shows through.
 pub fn glass_modal_sheet(high_contrast: bool) -> impl Fn(&Theme) -> container::Style {
     move |_theme: &Theme| container::Style {
         text_color: Some(TEXT_PRIMARY),
-        background: Some(Background::Color(if high_contrast {
-            Color::from_rgb(0.09, 0.10, 0.14)
-        } else {
-            Color::from_rgba(0.10, 0.11, 0.16, 0.96)
-        })),
+        background: Some(Background::Color(SURFACE_ELEVATED)),
         border: Border {
-            color: Color::from_rgba(1.0, 1.0, 1.0, if high_contrast { 0.36 } else { 0.20 }),
-            width: 1.5,
-            radius: 28.0.into(),
+            color: Color::from_rgba(1.0, 1.0, 1.0, if high_contrast { 0.36 } else { 0.12 }),
+            width: 1.0,
+            radius: radius::PANEL.into(),
         },
         shadow: Shadow {
             color: Color::from_rgba(0.0, 0.0, 0.0, 0.72),
@@ -535,15 +565,11 @@ pub fn status_circle_button(solid_white: bool) -> impl Fn(&Theme, button::Status
 pub fn dock_frosted_pill(high_contrast: bool) -> impl Fn(&Theme) -> container::Style {
     move |_theme: &Theme| container::Style {
         text_color: Some(Color::WHITE),
-        background: Some(Background::Color(if high_contrast {
-            Color::from_rgb8(32, 32, 38)
-        } else {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.24)
-        })),
+        background: Some(Background::Color(SURFACE_ELEVATED)),
         border: Border {
-            color: Color::from_rgba(1.0, 1.0, 1.0, 0.28),
+            color: Color::from_rgba(1.0, 1.0, 1.0, if high_contrast { 0.36 } else { 0.12 }),
             width: 1.0,
-            radius: 26.0.into(),
+            radius: radius::PANEL.into(),
         },
         shadow: Shadow {
             color: Color::from_rgba(0.0, 0.0, 0.0, 0.28),
@@ -732,9 +758,10 @@ pub fn weather_bento_card(
                 Color::from_rgb8(12, 18, 38)
             }
         } else if is_day {
-            Color::from_rgba(0.055, 0.175, 0.335, 0.38)
+            // Dense enough that white text keeps at least 4.5:1 over the brightest sky.
+            Color::from_rgba(0.040, 0.150, 0.300, 0.58)
         } else {
-            Color::from_rgba(0.045, 0.075, 0.165, 0.46)
+            Color::from_rgba(0.035, 0.060, 0.140, 0.62)
         };
 
         container::Style {
@@ -750,53 +777,98 @@ pub fn weather_bento_card(
     }
 }
 
-/// Tappable 1:1 Apple Weather Large Widget Card on the Home Screen Left Panel.
+/// Top and bottom colours of the sky behind the Home Screen weather card.
+pub fn weather_sky_colors(is_day: bool, overcast: bool) -> (Color, Color) {
+    match (is_day, overcast) {
+        // Clear day: deep cerulean down to a lighter horizon.
+        (true, false) => (
+            Color::from_rgb8(24, 92, 172),
+            Color::from_rgb8(82, 156, 224),
+        ),
+        // Overcast or wet day: slate.
+        (true, true) => (Color::from_rgb8(52, 68, 90), Color::from_rgb8(98, 118, 142)),
+        // Clear night: midnight indigo.
+        (false, false) => (Color::from_rgb8(10, 16, 44), Color::from_rgb8(38, 60, 108)),
+        // Overcast night.
+        (false, true) => (Color::from_rgb8(18, 24, 38), Color::from_rgb8(48, 60, 82)),
+    }
+}
+
+/// The Home Screen weather card: a tappable panel filled with a sky gradient that follows the
+/// current conditions and time of day.
 pub fn weather_home_widget_button(
     is_day: bool,
-    is_rainy: bool,
+    overcast: bool,
     high_contrast: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme: &Theme, status: button::Status| {
-        let boost: f32 = match status {
-            button::Status::Hovered => 0.03,
-            button::Status::Pressed => -0.02,
-            _ => 0.0,
+        let (top, bottom) = weather_sky_colors(is_day, overcast);
+        let shade = match status {
+            button::Status::Pressed => 0.92,
+            _ => 1.0,
         };
+        let tone = |c: Color| Color::from_rgb(c.r * shade, c.g * shade, c.b * shade);
 
-        let base = if !is_day {
-            Color::from_rgb(
-                (0.075 + boost).clamp(0.0, 1.0),
-                (0.122 + boost).clamp(0.0, 1.0),
-                (0.247 + boost).clamp(0.0, 1.0),
-            )
-        } else if is_rainy {
-            Color::from_rgb(
-                (0.165 + boost).clamp(0.0, 1.0),
-                (0.243 + boost).clamp(0.0, 1.0),
-                (0.345 + boost).clamp(0.0, 1.0),
-            )
+        // Increase Contrast swaps the gradient for its darker end so text contrast is uniform.
+        let background = if high_contrast {
+            Background::Color(tone(top))
         } else {
-            // Iconic Apple Weather Cerulean Sky Blue (#1D5FA6)
-            Color::from_rgb(
-                (0.114 + boost).clamp(0.0, 1.0),
-                (0.373 + boost).clamp(0.0, 1.0),
-                (0.651 + boost).clamp(0.0, 1.0),
+            Background::Gradient(
+                iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
+                    .add_stop(0.0, tone(top))
+                    .add_stop(1.0, tone(bottom))
+                    .into(),
             )
         };
 
         button::Style {
-            background: Some(Background::Color(base)),
+            background: Some(background),
             text_color: Color::WHITE,
             border: Border {
-                color: Color::from_rgba(1.0, 1.0, 1.0, if high_contrast { 0.35 } else { 0.20 }),
+                color: Color::from_rgba(1.0, 1.0, 1.0, if high_contrast { 0.36 } else { 0.14 }),
                 width: 1.0,
-                radius: 26.0.into(),
+                radius: radius::PANEL.into(),
             },
             shadow: Shadow {
                 color: Color::from_rgba(0.0, 0.0, 0.0, 0.34),
                 offset: Vector::new(0.0, 10.0),
                 blur_radius: 26.0,
             },
+        }
+    }
+}
+
+/// Small non-interactive label in the Home Screen header.
+pub fn status_chip(high_contrast: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_theme: &Theme| container::Style {
+        text_color: Some(TEXT_SECONDARY),
+        background: Some(Background::Color(SURFACE_ELEVATED)),
+        border: Border {
+            color: Color::from_rgba(1.0, 1.0, 1.0, if high_contrast { 0.36 } else { 0.10 }),
+            width: 1.0,
+            radius: 999.0.into(),
+        },
+        shadow: Shadow::default(),
+    }
+}
+
+/// Tappable status pill in the Home Screen header (now playing, lights).
+pub fn status_pill_button(high_contrast: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme: &Theme, status: button::Status| {
+        let background = match status {
+            button::Status::Pressed => Color::from_rgb8(58, 58, 60),
+            button::Status::Hovered => SURFACE_RAISED,
+            _ => SURFACE_ELEVATED,
+        };
+        button::Style {
+            background: Some(Background::Color(background)),
+            text_color: Color::WHITE,
+            border: Border {
+                color: Color::from_rgba(1.0, 1.0, 1.0, if high_contrast { 0.36 } else { 0.12 }),
+                width: 1.0,
+                radius: 999.0.into(),
+            },
+            shadow: Shadow::default(),
         }
     }
 }

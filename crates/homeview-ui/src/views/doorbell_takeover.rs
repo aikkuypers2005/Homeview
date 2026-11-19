@@ -40,7 +40,7 @@ pub fn view<'a>(
                 theme::SYSTEM_GREEN,
             ),
             column![
-                text(format!("Visitor at {}", alert.camera_name))
+                text(format!("Someone's at the {}", alert.camera_name))
                     .size(access.px(27.0))
                     .font(theme::FONT_BOLD)
                     .color(theme::TEXT_PRIMARY),
@@ -111,11 +111,11 @@ pub fn view<'a>(
         image(handle.clone())
             .width(Length::Fill)
             .height(Length::Fill)
-            .content_fit(ContentFit::Contain)
+            .content_fit(ContentFit::Cover)
             .into()
     } else {
         container(
-            text("Opening live doorbell video…")
+            text("Opening camera…")
                 .size(access.px(20.0))
                 .color(theme::TEXT_SECONDARY),
         )
@@ -126,14 +126,18 @@ pub fn view<'a>(
 
     let body = column![
         header,
+        // 16:9 at this sheet width, so the feed fills its frame on both 1200p and 1080p.
         container(stream_view)
             .width(Length::Fill)
-            .height(Length::Fixed(750.0))
+            .height(Length::Fixed(700.0))
             .padding(10)
             .style(theme::elevated_subcard(access.high_contrast)),
+        text("Preview feed")
+            .size(access.px(13.0))
+            .color(theme::TEXT_SECONDARY),
     ]
-    .spacing(20)
+    .spacing(16)
     .width(Length::Fill);
 
-    modal_sheet_frame(body.into(), 1520.0, access, Message::DismissDoorbell)
+    modal_sheet_frame(body.into(), 1328.0, access, Message::DismissDoorbell)
 }

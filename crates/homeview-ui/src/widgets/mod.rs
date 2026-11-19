@@ -1,4 +1,5 @@
 pub mod aura_background;
+pub mod cached;
 pub mod icon;
 pub mod pill_slider;
 pub mod sparkline;

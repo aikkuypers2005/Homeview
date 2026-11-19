@@ -171,7 +171,7 @@ impl<'a, Message> canvas::Program<Message> for ThermostatDial<'a, Message> {
         let cy = bounds.height * 0.5;
         let center = Point::new(cx, cy);
         let radius = bounds.width.min(bounds.height) * 0.41;
-        let track_w = (radius * 0.165).clamp(14.0, 20.0);
+        let track_w = (radius * 0.15).clamp(14.0, 30.0);
 
         // Subtle inner dial face disc
         frame.fill(

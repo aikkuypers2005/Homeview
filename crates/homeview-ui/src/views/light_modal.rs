@@ -1,4 +1,4 @@
-use homeview_core::models::{ColorMode, LightDevice};
+use homeview_core::models::{ColorMode, LightBackend, LightDevice};
 use iced::widget::{button, canvas, column, row, text, Space};
 use iced::{Alignment, Color, Element, Length};
 
@@ -66,9 +66,16 @@ pub fn view<'a>(light: &'a LightDevice, access: UiAccessSettings) -> Element<'a,
                 .size(access.px(23.0))
                 .font(theme::FONT_BOLD)
                 .color(theme::TEXT_PRIMARY),
-            text(format!("{} · {}", light.room, light.backend.badge_label()))
-                .size(access.px(14.0))
-                .color(theme::TEXT_SECONDARY),
+            text(format!(
+                "{} · {}",
+                light.room,
+                match light.backend {
+                    LightBackend::PhilipsHue => "Philips Hue",
+                    LightBackend::Wiz => "WiZ",
+                }
+            ))
+            .size(access.px(14.0))
+            .color(theme::TEXT_SECONDARY),
         ]
         .spacing(2),
         Space::with_width(Length::Fill),
@@ -150,15 +157,17 @@ pub fn view<'a>(light: &'a LightDevice, access: UiAccessSettings) -> Element<'a,
                     text(format!("{kelvin}K")).size(access.px(13.0)),
                 ]
                 .spacing(3)
+                .width(Length::Fill)
                 .align_x(Alignment::Center),
             )
-            .padding([12, 18])
+            .width(Length::FillPortion(1))
+            .padding([12, 6])
             .style(theme::action_button(is_selected, k_color))
             .on_press(Message::SetLightKelvin(light.id.clone(), kelvin)),
         );
     }
 
-    let mut rgb_row = row![].spacing(18);
+    let mut rgb_row = row![].spacing(8);
     for (swatch, name) in RGB_SWATCHES {
         let selected = light.color_mode == ColorMode::Rgb && light.rgb == swatch;
         rgb_row = rgb_row.push(
@@ -174,13 +183,14 @@ pub fn view<'a>(light: &'a LightDevice, access: UiAccessSettings) -> Element<'a,
                 }),
             ]
             .spacing(8)
+            .width(Length::FillPortion(1))
             .align_x(Alignment::Center),
         );
     }
 
     let controls_col = column![
         column![
-            text("White Temperature")
+            text("White")
                 .size(access.px(15.0))
                 .font(theme::FONT_SEMIBOLD)
                 .color(theme::TEXT_SECONDARY),
@@ -188,7 +198,7 @@ pub fn view<'a>(light: &'a LightDevice, access: UiAccessSettings) -> Element<'a,
         ]
         .spacing(10),
         column![
-            text("Ambient Color")
+            text("Color")
                 .size(access.px(15.0))
                 .font(theme::FONT_SEMIBOLD)
                 .color(theme::TEXT_SECONDARY),

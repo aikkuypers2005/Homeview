@@ -50,6 +50,7 @@ pub enum ActiveModal {
 pub enum Message {
     NoOp,
     Tick(Instant),
+    WindowResized(iced::Size),
     EscapePressed,
 
     // Lighting
@@ -89,6 +90,7 @@ pub enum Message {
     CloseWeatherApp,
     SelectWeatherCity(SavedLocation),
     RemoveWeatherCity(String),
+    ToggleWeatherCityEdit,
     WeatherCitySearchChanged(String),
 
     // Fullscreen Apple iPadOS Settings & Accounts
@@ -157,6 +159,10 @@ pub struct HomeviewApp {
     active_modal: ActiveModal,
     weather_search_query: String,
     weather_search_results: Vec<SavedLocation>,
+    /// True from a keystroke in the city search until its results arrive.
+    weather_search_pending: bool,
+    /// True while the city pills on the Weather screen show their remove buttons.
+    weather_editing_cities: bool,
     settings_pane: SettingsPane,
     settings_search: String,
     accounts: AccountStore,
@@ -176,6 +182,8 @@ pub struct HomeviewApp {
     spotify_search: String,
     access: UiAccessSettings,
 
+    /// Current window size in logical pixels, for layouts that scale with the screen.
+    viewport: iced::Size,
     boot_instant: Instant,
     last_tick: Instant,
     frame_count: u64,
@@ -234,7 +242,12 @@ impl HomeviewApp {
             AccountStore::load_or_seed(accounts_path, flags.demo)
         };
 
-        let initial_snapshot = build_initial_snapshot(&cfg);
+        let mut initial_snapshot = build_initial_snapshot(&cfg);
+        if smoke_test.enabled {
+            let presets = SavedLocation::default_presets();
+            initial_snapshot.weather =
+                build_simulated_weather_at(&presets[0], &presets, smoke_clock(14, 10));
+        }
         let initial_palette = initial_snapshot.sonos.palette;
         let album_art_handle = initial_snapshot
             .sonos
@@ -251,6 +264,7 @@ impl HomeviewApp {
         }
 
         let fullscreen = cfg.display.fullscreen;
+        let viewport = iced::Size::new(cfg.display.width as f32, cfg.display.height as f32);
         let weather_service = WeatherServiceHandle::spawn(
             bus.clone(),
             !smoke_test.enabled,
@@ -288,6 +302,8 @@ impl HomeviewApp {
             active_modal: ActiveModal::None,
             weather_search_query: String::new(),
             weather_search_results: Vec::new(),
+            weather_search_pending: false,
+            weather_editing_cities: false,
             settings_pane: SettingsPane::General,
             settings_search: String::new(),
             accounts: initial_accounts,
@@ -305,6 +321,7 @@ impl HomeviewApp {
             persisted,
             weather_synced: false,
             flags,
+            viewport,
             boot_instant: now,
             last_tick: now,
             frame_count: 0,
@@ -338,7 +355,8 @@ impl HomeviewApp {
             keyboard::Key::Named(keyboard::key::Named::Escape) => Some(Message::EscapePressed),
             _ => None,
         });
-        Subscription::batch([frames, keys])
+        let resizes = iced::window::resize_events().map(|(_id, size)| Message::WindowResized(size));
+        Subscription::batch([frames, keys, resizes])
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -432,6 +450,7 @@ impl HomeviewApp {
     fn handle_message(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::NoOp => {}
+            Message::WindowResized(size) => self.viewport = size,
             Message::EscapePressed => {
                 self.backlight.record_activity();
                 if self.active_doorbell.is_some() {
@@ -619,11 +638,16 @@ impl HomeviewApp {
             }
             Message::CloseWeatherApp => {
                 self.backlight.record_activity();
+                self.weather_search_query.clear();
+                self.weather_search_pending = false;
+                self.weather_editing_cities = false;
                 self.weather_search_results.clear();
                 self.active_screen = ActiveScreen::Home;
             }
             Message::SelectWeatherCity(loc) => {
                 self.backlight.record_activity();
+                self.weather_search_pending = false;
+                self.weather_editing_cities = false;
                 self.weather_search_query.clear();
                 self.weather_search_results.clear();
                 self.weather_service.select_city(loc);
@@ -632,8 +656,14 @@ impl HomeviewApp {
                 self.backlight.record_activity();
                 self.weather_service.remove_city(name);
             }
+            Message::ToggleWeatherCityEdit => {
+                self.backlight.record_activity();
+                self.weather_editing_cities = !self.weather_editing_cities;
+            }
             Message::WeatherCitySearchChanged(q) => {
                 self.backlight.record_activity();
+                self.weather_search_results.clear();
+                self.weather_search_pending = q.trim().chars().count() >= 2;
                 self.weather_search_query = q.clone();
                 self.weather_service.search_city(q);
             }
@@ -824,11 +854,7 @@ impl HomeviewApp {
 
         // Fixed clock times keep the captures comparable between runs.
         let presets = SavedLocation::default_presets();
-        let at = |hour: u32, minute: u32| {
-            chrono::NaiveDate::from_ymd_opt(2026, 11, 18)
-                .and_then(|d| d.and_hms_opt(hour, minute, 0))
-                .expect("valid smoke-test time")
-        };
+        let at = smoke_clock;
         self.snapshot.weather = build_simulated_weather_at(&presets[0], &presets, at(14, 10));
         let set_weather = |app: &mut Self, idx: usize, hour: u32| {
             app.active_screen = ActiveScreen::Weather;
@@ -900,7 +926,10 @@ impl HomeviewApp {
                     .album_art
                     .as_ref()
                     .map(|f| rgba_to_rounded_handle(f, 22.0));
+                // Weather belongs to the weather service, not the device simulator.
+                let weather = self.snapshot.weather.clone();
                 self.snapshot = *snap;
+                self.snapshot.weather = weather;
             }
             HomeEvent::LightsUpdated(lights) => {
                 self.snapshot.lights = lights;
@@ -962,7 +991,8 @@ impl HomeviewApp {
             }
             HomeEvent::WeatherUpdated(report) => {
                 // Keep smoke-test deterministic once past stage 0
-                if !(self.smoke_test.enabled && self.smoke_test.stage > 0) {
+                // Screenshot runs use their own fixed-time forecasts.
+                if !self.smoke_test.enabled {
                     self.snapshot.weather = *report;
                     self.weather_synced = true;
                 }
@@ -971,6 +1001,7 @@ impl HomeviewApp {
                 // Ignore answers to a query the search box has already moved past.
                 if query == self.weather_search_query.trim() {
                     self.weather_search_results = results;
+                    self.weather_search_pending = false;
                 }
             }
             HomeEvent::HubPairingUpdated { url, qr_frame } => {
@@ -1022,6 +1053,7 @@ impl HomeviewApp {
                     &self.snapshot.climate,
                     &self.snapshot.weather,
                     &self.prefs,
+                    self.viewport,
                     self.access,
                 ),
                 ActiveScreen::Weather => views::weather_screen::view(
@@ -1029,6 +1061,8 @@ impl HomeviewApp {
                     self.prefs.temp_unit,
                     &self.weather_search_query,
                     &self.weather_search_results,
+                    self.weather_search_pending,
+                    self.weather_editing_cities,
                     self.shader_time,
                     self.access,
                 ),
@@ -1064,6 +1098,8 @@ impl HomeviewApp {
                     self.prefs.temp_unit,
                     &self.weather_search_query,
                     &self.weather_search_results,
+                    self.weather_search_pending,
+                    self.weather_editing_cities,
                     self.shader_time,
                     self.access,
                 );
@@ -1091,6 +1127,7 @@ impl HomeviewApp {
             &self.snapshot.climate,
             &self.snapshot.weather,
             &self.prefs,
+            self.viewport,
             self.access,
         );
 
@@ -1204,6 +1241,13 @@ fn rgba_to_rounded_handle(frame: &RgbaFrame, radius: f32) -> image::Handle {
     }
 
     image::Handle::from_rgba(w, h, bytes)
+}
+
+/// A fixed moment used for simulated weather in screenshot runs.
+fn smoke_clock(hour: u32, minute: u32) -> chrono::NaiveDateTime {
+    chrono::NaiveDate::from_ymd_opt(2026, 11, 18)
+        .and_then(|d| d.and_hms_opt(hour, minute, 0))
+        .expect("valid smoke-test time")
 }
 
 fn capture_window_png(path: String) -> Task<Message> {

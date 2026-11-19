@@ -47,7 +47,7 @@ pub fn modal_sheet_frame<'a>(
             .height(Length::Fill)
             .style(|_theme| container::Style {
                 background: Some(iced::Background::Color(Color::from_rgba(
-                    0.01, 0.02, 0.04, 0.74,
+                    0.0, 0.0, 0.0, 0.55,
                 ))),
                 ..container::Style::default()
             }),

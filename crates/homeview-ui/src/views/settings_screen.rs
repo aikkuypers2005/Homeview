@@ -244,7 +244,7 @@ fn build_sidebar<'a>(
                         .font(if selected {
                             theme::FONT_SEMIBOLD
                         } else {
-                            iced::Font::DEFAULT
+                            theme::FONT_REGULAR
                         })
                         .color(Color::WHITE)
                         .width(Length::Fill),
@@ -319,7 +319,7 @@ fn build_sidebar<'a>(
                         .font(if selected {
                             theme::FONT_SEMIBOLD
                         } else {
-                            iced::Font::DEFAULT
+                            theme::FONT_REGULAR
                         })
                         .color(Color::WHITE)
                         .width(Length::Fill),
@@ -699,7 +699,7 @@ fn build_display_pane<'a>(
                 container(text(label).size(access.px(14.0)).font(if active {
                     theme::FONT_SEMIBOLD
                 } else {
-                    iced::Font::DEFAULT
+                    theme::FONT_REGULAR
                 }))
                 .width(Length::Fill)
                 .center_x(Length::Fill),
@@ -874,7 +874,7 @@ fn build_climate_pane<'a>(
                 container(text(label).size(access.px(15.0)).font(if active {
                     theme::FONT_SEMIBOLD
                 } else {
-                    iced::Font::DEFAULT
+                    theme::FONT_REGULAR
                 }))
                 .width(Length::Fill)
                 .center_x(Length::Fill),

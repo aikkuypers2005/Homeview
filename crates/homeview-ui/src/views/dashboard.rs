@@ -6,10 +6,15 @@ use iced::widget::{button, canvas, column, container, row, stack, text, Space};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 use crate::app::Message;
-use crate::theme::{self, UiAccessSettings};
+use crate::theme::{self, space, type_scale, UiAccessSettings};
 use crate::widgets::icon::{icon, weather_condition_icon, IconKind};
 use crate::widgets::thermostat_dial::ThermostatDial;
 use crate::widgets::weather_gauges::TempRangeBar;
+
+/// Days shown in the Home Screen forecast list.
+const HOME_FORECAST_DAYS: usize = 7;
+/// Hours shown in the Home Screen hourly strip.
+const HOME_HOURLY_SLOTS: usize = 6;
 
 pub fn view<'a>(
     lights: &'a [LightDevice],
@@ -17,35 +22,36 @@ pub fn view<'a>(
     climate: &'a ClimateState,
     weather: &'a WeatherReport,
     prefs: &'a SystemPreferences,
+    viewport: iced::Size,
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
-    let top_header = build_top_header(lights, sonos, prefs.use_24h_time, access);
-
     let center_split = row![
-        build_apple_weather_widget_panel(weather, prefs.temp_unit, access),
-        build_climate_control_panel(climate, prefs.temp_unit, access),
+        weather_card(weather, prefs.temp_unit, access),
+        climate_card(climate, prefs.temp_unit, viewport, access),
     ]
-    .spacing(28)
+    .spacing(space::XL)
     .width(Length::Fill)
     .height(Length::Fill);
 
-    let bottom_dock = build_bottom_dock(access);
-
-    column![top_header, center_split, bottom_dock]
-        .spacing(22)
-        .padding(Padding {
-            top: 24.0,
-            right: 48.0,
-            bottom: 22.0,
-            left: 48.0,
-        })
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    column![
+        top_header(lights, sonos, prefs.use_24h_time, access),
+        center_split,
+        bottom_dock(access),
+    ]
+    .spacing(space::XL)
+    .padding(Padding {
+        top: space::XL,
+        right: 48.0,
+        bottom: space::XL,
+        left: 48.0,
+    })
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
 }
 
-/// Minimal Top Header: Apple Clock & Date on Left, Subtle Quick-Status Pills on Right.
-fn build_top_header<'a>(
+/// Clock and date on the left, status pills on the right.
+fn top_header<'a>(
     lights: &'a [LightDevice],
     sonos: &'a SonosState,
     use_24h_time: bool,
@@ -55,63 +61,68 @@ fn build_top_header<'a>(
     let time_str = if use_24h_time {
         now.format("%-H:%M").to_string()
     } else {
-        now.format("%-I:%M %p").to_string()
+        now.format("%-I:%M").to_string()
     };
+    let meridiem = (!use_24h_time).then(|| now.format("%p").to_string());
     let date_str = now.format("%A %-d %B").to_string();
 
-    let clock_col = row![
-        text(time_str)
-            .size(access.px(64.0))
-            .font(theme::FONT_LIGHT)
-            .line_height(0.95)
+    let mut clock = row![text(time_str)
+        .size(access.px(64.0))
+        .font(theme::FONT_LIGHT)
+        .line_height(1.0)
+        .color(Color::WHITE)]
+    .spacing(space::S)
+    .align_y(Alignment::End);
+    if let Some(meridiem) = meridiem {
+        clock = clock.push(
+            container(
+                text(meridiem)
+                    .size(access.px(type_scale::HEADLINE))
+                    .font(theme::FONT_SEMIBOLD)
+                    .color(Color::from_rgba(1.0, 1.0, 1.0, 0.90)),
+            )
+            .padding(Padding {
+                top: 0.0,
+                right: 0.0,
+                bottom: 10.0,
+                left: 0.0,
+            }),
+        );
+    }
+
+    let heading = column![
+        text("Home")
+            .size(access.px(type_scale::HEADLINE))
+            .font(theme::FONT_BOLD)
             .color(Color::WHITE),
-        column![
-            text("Home")
-                .size(access.px(19.0))
-                .font(theme::FONT_BOLD)
-                .color(Color::WHITE),
-            text(date_str)
-                .size(access.px(16.0))
-                .font(theme::FONT_SEMIBOLD)
-                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.90)),
-        ]
-        .spacing(2),
+        text(date_str)
+            .size(access.px(type_scale::BODY))
+            .font(theme::FONT_SEMIBOLD)
+            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.90)),
     ]
-    .spacing(20)
-    .align_y(Alignment::Center);
+    .spacing(2);
+
+    // Device data comes from the built-in simulator in this build; say so on the Home Screen.
+    let preview_chip = container(
+        text("Preview data")
+            .size(access.px(type_scale::CAPTION))
+            .font(theme::FONT_SEMIBOLD)
+            .color(theme::TEXT_SECONDARY),
+    )
+    .padding([10.0, space::L])
+    .style(theme::status_chip(access.high_contrast));
 
     let lights_on = lights.iter().filter(|l| l.on).count();
-    let frosted_pill_style = move |_theme: &iced::Theme, status: button::Status| {
-        let alpha = match status {
-            button::Status::Hovered => 0.34,
-            button::Status::Pressed => 0.42,
-            _ => 0.24,
-        };
-        button::Style {
-            background: Some(Background::Color(if access.high_contrast {
-                Color::from_rgb8(28, 30, 38)
-            } else {
-                Color::from_rgba(0.10, 0.14, 0.22, alpha + 0.18)
-            })),
-            text_color: Color::WHITE,
-            border: Border {
-                color: Color::from_rgba(1.0, 1.0, 1.0, 0.26),
-                width: 1.0,
-                radius: 999.0.into(),
-            },
-            shadow: iced::Shadow::default(),
-        }
-    };
 
     let sonos_pill = button(
         row![
             icon(
-                if sonos.transport == TransportState::Playing {
+                if sonos.transport == TransportState::Playing && !sonos.muted {
                     IconKind::SpeakerWave
                 } else {
                     IconKind::SpeakerMute
                 },
-                17.0,
+                18.0,
                 Color::WHITE,
             ),
             text(if sonos.muted {
@@ -119,14 +130,14 @@ fn build_top_header<'a>(
             } else {
                 format!("{} · {}%", sonos.track_title, sonos.volume)
             })
-            .size(access.px(14.0))
+            .size(access.px(type_scale::FOOTNOTE))
             .font(theme::FONT_SEMIBOLD),
         ]
-        .spacing(9)
+        .spacing(space::S)
         .align_y(Alignment::Center),
     )
-    .padding([11, 20])
-    .style(frosted_pill_style)
+    .padding([space::M, 20.0])
+    .style(theme::status_pill_button(access.high_contrast))
     .on_press(Message::OpenSonosModal);
 
     let lights_pill = button(
@@ -137,209 +148,185 @@ fn build_top_header<'a>(
                 if lights_on > 0 {
                     Color::from_rgb8(255, 214, 10)
                 } else {
-                    Color::from_rgba(1.0, 1.0, 1.0, 0.75)
+                    theme::TEXT_SECONDARY
                 },
             ),
-            text(if lights_on > 0 {
-                format!("{lights_on} Lights On")
-            } else {
-                "Lights Off".to_string()
+            text(match lights_on {
+                0 => "Lights Off".to_string(),
+                1 => "1 Light On".to_string(),
+                n => format!("{n} Lights On"),
             })
-            .size(access.px(14.0))
+            .size(access.px(type_scale::FOOTNOTE))
             .font(theme::FONT_SEMIBOLD),
         ]
-        .spacing(8)
+        .spacing(space::S)
         .align_y(Alignment::Center),
     )
-    .padding([11, 20])
-    .style(frosted_pill_style)
+    .padding([space::M, 20.0])
+    .style(theme::status_pill_button(access.high_contrast))
     .on_press(Message::OpenLightsOverview);
 
-    // Device data comes from the built-in simulator in this build; say so on the Home Screen.
-    let preview_chip = container(
-        text("Preview data")
-            .size(access.px(13.0))
-            .font(theme::FONT_SEMIBOLD)
-            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.86)),
-    )
-    .padding([9, 14])
-    .style(|_theme| container::Style {
-        background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.30))),
-        border: Border {
-            radius: 999.0.into(),
-            ..Border::default()
-        },
-        ..container::Style::default()
-    });
-
     row![
-        clock_col,
+        clock,
+        heading,
         Space::with_width(Length::Fill),
         preview_chip,
         sonos_pill,
         lights_pill,
     ]
-    .spacing(14)
+    .spacing(space::L)
     .align_y(Alignment::Center)
     .width(Length::Fill)
     .into()
 }
 
-/// Left Centerpiece Card: 1:1 Apple Weather Large Widget (Tap anywhere to open Fullscreen Weather App).
-fn build_apple_weather_widget_panel<'a>(
+fn sky_divider<'a>() -> Element<'a, Message> {
+    container(Space::new(Length::Fill, Length::Fixed(1.0)))
+        .style(|_theme| container::Style {
+            background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.20))),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn is_wet(condition: WeatherCondition) -> bool {
+    condition.precip_intensity() > 0.0
+}
+
+/// Left card: current conditions, the next hours and the week ahead. Tapping it anywhere opens
+/// the full Weather screen.
+fn weather_card<'a>(
     weather: &'a WeatherReport,
     unit: TempUnit,
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
-    let is_rainy = weather.condition.precip_intensity() > 0.0
-        || matches!(weather.condition, WeatherCondition::Cloudy);
+    let overcast = is_wet(weather.condition)
+        || matches!(
+            weather.condition,
+            WeatherCondition::Cloudy | WeatherCondition::Fog
+        );
+    let secondary = Color::from_rgba(1.0, 1.0, 1.0, 0.82);
 
-    let cur_str = unit.whole(weather.current_temp_c);
-    let hi_str = unit.whole(weather.high_c);
-    let lo_str = unit.whole(weather.low_c);
-
-    // Top row: Location + Big Thin Temp on left, Condition Glyph + Condition + H/L on right
-    let top_hero = row![
+    let hero = row![
         column![
             row![
                 text(&weather.location.name)
-                    .size(access.px(26.0))
-                    .font(theme::FONT_BOLD)
+                    .size(access.px(type_scale::TITLE))
+                    .font(theme::FONT_SEMIBOLD)
                     .color(Color::WHITE),
-                icon(
-                    IconKind::LocationArrow,
-                    15.0,
-                    Color::from_rgba(1.0, 1.0, 1.0, 0.92),
-                ),
+                icon(IconKind::LocationArrow, 16.0, secondary),
             ]
-            .spacing(6)
+            .spacing(space::S)
             .align_y(Alignment::Center),
-            text(cur_str)
-                .size(access.px(74.0))
+            text(unit.whole(weather.current_temp_c))
+                .size(access.px(96.0))
                 .font(theme::FONT_LIGHT)
-                .line_height(0.94)
+                .line_height(1.0)
                 .color(Color::WHITE),
         ]
-        .spacing(2),
+        .spacing(space::XS),
         Space::with_width(Length::Fill),
         column![
-            weather_condition_icon(weather.condition, weather.is_day, 42.0),
-            Space::with_height(Length::Fixed(6.0)),
+            weather_condition_icon(weather.condition, weather.is_day, 52.0),
             text(weather.condition.label(weather.is_day))
-                .size(access.px(16.0))
-                .font(theme::FONT_BOLD)
-                .color(Color::WHITE),
-            text(format!("H:{hi_str}  L:{lo_str}"))
-                .size(access.px(15.0))
+                .size(access.px(type_scale::HEADLINE))
                 .font(theme::FONT_SEMIBOLD)
-                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.90)),
+                .color(Color::WHITE),
+            text(format!(
+                "H:{}  L:{}",
+                unit.whole(weather.high_c),
+                unit.whole(weather.low_c)
+            ))
+            .size(access.px(type_scale::BODY))
+            .font(theme::FONT_SEMIBOLD)
+            .color(secondary),
         ]
-        .spacing(2)
+        .spacing(space::XS)
         .align_x(Alignment::End),
     ]
     .align_y(Alignment::Center);
 
-    let sky_divider = || -> Element<'a, Message> {
-        container(Space::new(Length::Fill, Length::Fixed(1.0)))
-            .style(|_theme| container::Style {
-                background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.18))),
-                ..container::Style::default()
-            })
-            .into()
-    };
-
-    // Middle Row: 6-Hour Apple Weather Strip
-    let mut hourly_strip = row![].spacing(8).width(Length::Fill);
-    for item in weather.hourly.iter().take(6) {
-        let mid: Element<'a, Message> = match item.solar_event {
-            Some(SolarEventKind::Sunrise) => icon(IconKind::Sunrise, 26.0, Color::WHITE),
-            Some(SolarEventKind::Sunset) => icon(IconKind::Sunset, 26.0, Color::WHITE),
-            None => weather_condition_icon(item.condition, item.is_day, 26.0),
+    let mut hourly = row![].width(Length::Fill);
+    for item in weather.hourly.iter().take(HOME_HOURLY_SLOTS) {
+        let glyph: Element<'a, Message> = match item.solar_event {
+            Some(SolarEventKind::Sunrise) => icon(IconKind::Sunrise, 32.0, Color::WHITE),
+            Some(SolarEventKind::Sunset) => icon(IconKind::Sunset, 32.0, Color::WHITE),
+            None => weather_condition_icon(item.condition, item.is_day, 32.0),
         };
-        let bot = match item.solar_event {
+        let value = match item.solar_event {
             Some(SolarEventKind::Sunrise) => "Sunrise".to_string(),
             Some(SolarEventKind::Sunset) => "Sunset".to_string(),
             None => unit.whole(item.temp_c),
         };
-
-        hourly_strip = hourly_strip.push(
+        hourly = hourly.push(
             column![
                 text(&item.label)
-                    .size(access.px(13.0))
-                    .font(theme::FONT_BOLD)
-                    .color(Color::from_rgba(1.0, 1.0, 1.0, 0.85)),
-                mid,
-                text(bot)
-                    .size(access.px(16.0))
-                    .font(theme::FONT_BOLD)
+                    .size(access.px(type_scale::FOOTNOTE))
+                    .font(theme::FONT_SEMIBOLD)
+                    .color(secondary),
+                glyph,
+                text(value)
+                    .size(access.px(18.0))
+                    .font(theme::FONT_SEMIBOLD)
                     .color(Color::WHITE),
             ]
-            .spacing(8)
+            .spacing(space::S)
             .width(Length::FillPortion(1))
             .align_x(Alignment::Center),
         );
     }
 
-    // Bottom Section: 5-Day Forecast with Apple Temperature Range Gradient Bars
-    let (overall_min, overall_max) = weather.ten_day_bounds();
-    let mut days_col = column![].spacing(10).height(Length::Fill);
-    for (idx, day) in weather.daily_10.iter().take(5).enumerate() {
-        let range_bar = canvas(TempRangeBar {
-            day_low_c: day.low_c,
-            day_high_c: day.high_c,
-            overall_min_c: overall_min,
-            overall_max_c: overall_max,
-            current_c: if idx == 0 {
-                Some(weather.current_temp_c)
-            } else {
-                None
-            },
-        })
-        .width(Length::Fill)
-        .height(Length::Fixed(14.0));
-
-        let rain_or_icon: Element<'a, Message> =
-            if day.precip_prob_pct >= 30 && day.condition.precip_intensity() > 0.0 {
-                row![
-                    weather_condition_icon(day.condition, true, 22.0),
-                    text(format!("{}%", day.precip_prob_pct))
-                        .size(access.px(12.0))
-                        .font(theme::FONT_BOLD)
-                        .color(Color::from_rgb8(118, 214, 255)),
-                ]
-                .spacing(5)
-                .align_y(Alignment::Center)
-                .width(Length::Fixed(70.0))
+    let (range_min, range_max) = weather.ten_day_bounds();
+    let mut days = column![].height(Length::Fill);
+    for (idx, day) in weather.daily_10.iter().take(HOME_FORECAST_DAYS).enumerate() {
+        let chance: Element<'a, Message> = if day.precip_prob_pct >= 30 && is_wet(day.condition) {
+            text(format!("{}%", day.precip_prob_pct))
+                .size(access.px(type_scale::CAPTION))
+                .font(theme::FONT_SEMIBOLD)
+                .color(Color::from_rgb8(130, 220, 255))
                 .into()
-            } else {
-                container(weather_condition_icon(day.condition, true, 23.0))
-                    .width(Length::Fixed(70.0))
-                    .into()
-            };
+        } else {
+            Space::new(Length::Shrink, Length::Shrink).into()
+        };
 
-        days_col = days_col.push(
+        if idx > 0 {
+            days = days.push(sky_divider());
+        }
+        days = days.push(
             container(
                 row![
                     text(&day.day_label)
-                        .size(access.px(16.0))
-                        .font(theme::FONT_BOLD)
-                        .color(Color::WHITE)
-                        .width(Length::Fixed(64.0)),
-                    rain_or_icon,
-                    text(unit.whole(day.low_c))
-                        .size(access.px(16.0))
+                        .size(access.px(18.0))
                         .font(theme::FONT_SEMIBOLD)
-                        .color(Color::from_rgba(1.0, 1.0, 1.0, 0.72))
-                        .width(Length::Fixed(40.0))
-                        .align_x(Alignment::End),
-                    range_bar,
-                    text(unit.whole(day.high_c))
-                        .size(access.px(16.0))
-                        .font(theme::FONT_BOLD)
                         .color(Color::WHITE)
-                        .width(Length::Fixed(40.0)),
+                        .width(Length::Fixed(access.px(76.0))),
+                    row![weather_condition_icon(day.condition, true, 28.0), chance]
+                        .spacing(space::S)
+                        .align_y(Alignment::Center)
+                        .width(Length::Fixed(access.px(88.0))),
+                    text(unit.whole(day.low_c))
+                        .size(access.px(18.0))
+                        .font(theme::FONT_SEMIBOLD)
+                        .color(secondary)
+                        .width(Length::Fixed(access.px(52.0)))
+                        .align_x(Alignment::End),
+                    canvas(TempRangeBar {
+                        day_low_c: day.low_c,
+                        day_high_c: day.high_c,
+                        overall_min_c: range_min,
+                        overall_max_c: range_max,
+                        current_c: (idx == 0).then_some(weather.current_temp_c),
+                    })
+                    .width(Length::Fill)
+                    .height(Length::Fixed(16.0)),
+                    text(unit.whole(day.high_c))
+                        .size(access.px(18.0))
+                        .font(theme::FONT_SEMIBOLD)
+                        .color(Color::WHITE)
+                        .width(Length::Fixed(access.px(52.0)))
+                        .align_x(Alignment::End),
                 ]
-                .spacing(12)
+                .spacing(space::L)
                 .align_y(Alignment::Center),
             )
             .height(Length::FillPortion(1))
@@ -347,283 +334,250 @@ fn build_apple_weather_widget_panel<'a>(
         );
     }
 
-    let footer_hint = row![
+    let footer = row![
         text(if weather.live_from_network {
-            format!("Weather · Open-Meteo · {}", weather.updated_at)
+            format!("Weather · Open-Meteo · Updated {}", weather.updated_at)
         } else {
             "Weather · Offline sample".to_string()
         })
-        .size(access.px(12.0))
-        .font(theme::FONT_SEMIBOLD)
-        .color(Color::from_rgba(1.0, 1.0, 1.0, 0.72)),
+        .size(access.px(type_scale::CAPTION))
+        .color(secondary),
         Space::with_width(Length::Fill),
-        row![
-            text("Open Full Forecast")
-                .size(access.px(13.0))
-                .font(theme::FONT_BOLD)
-                .color(Color::WHITE),
-            icon(IconKind::ChevronRight, 14.0, Color::WHITE),
-        ]
-        .spacing(4)
-        .align_y(Alignment::Center),
+        text("Full Forecast")
+            .size(access.px(type_scale::FOOTNOTE))
+            .font(theme::FONT_SEMIBOLD)
+            .color(Color::WHITE),
+        icon(IconKind::ChevronRight, 14.0, Color::WHITE),
     ]
+    .spacing(space::XS)
     .align_y(Alignment::Center);
 
     button(
-        column![
-            top_hero,
-            sky_divider(),
-            hourly_strip,
-            sky_divider(),
-            days_col,
-            footer_hint,
-        ]
-        .spacing(16)
-        .width(Length::Fill)
-        .height(Length::Fill),
+        column![hero, sky_divider(), hourly, sky_divider(), days, footer]
+            .spacing(space::L)
+            .width(Length::Fill)
+            .height(Length::Fill),
     )
     .width(Length::FillPortion(1))
     .height(Length::Fill)
-    .padding(28)
+    .padding(space::XXL)
     .style(theme::weather_home_widget_button(
         weather.is_day,
-        is_rainy,
+        overcast,
         access.high_contrast,
     ))
     .on_press(Message::OpenWeatherApp)
     .into()
 }
 
-/// Right Centerpiece Card: Apple Home Climate Control + Indoor Room Sensors (Pi DS18B20 & Living Room).
-fn build_climate_control_panel<'a>(
+/// Right card: thermostat dial, indoor sensors and the heating mode.
+fn climate_card<'a>(
     climate: &'a ClimateState,
     unit: TempUnit,
+    viewport: iced::Size,
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
     let heating = climate.is_actively_heating();
     let is_off = climate.mode == HvacMode::Off;
-    let dial_accent = if is_off {
-        Color::from_rgb8(98, 102, 114)
+    let accent = if is_off {
+        Color::from_rgb8(142, 142, 147)
     } else if heating {
         theme::SYSTEM_ORANGE
     } else {
         theme::SYSTEM_GREEN
     };
-
-    let status_label = if is_off {
-        "SYSTEM OFF".to_string()
-    } else if heating {
-        "HEATING TO".to_string()
-    } else {
-        "HOLDING AT".to_string()
-    };
-
-    let indoor_fmt = unit.format_with_unit(climate.primary_indoor_celsius());
+    let indoor = unit.format_with_unit(climate.primary_indoor_celsius());
 
     let header = row![
         text("Climate")
-            .size(access.px(21.0))
-            .color(theme::PANEL_HEADER_GRAY),
-        Space::with_width(Length::Fill),
-        row![
-            icon(
-                if is_off {
-                    IconKind::Power
-                } else if heating {
-                    IconKind::Flame
-                } else {
-                    IconKind::Leaf
-                },
-                17.0,
-                dial_accent,
-            ),
-            text(if is_off {
-                "Off".to_string()
-            } else if heating {
-                format!("Heating · {indoor_fmt}")
-            } else {
-                format!("Comfort · {indoor_fmt}")
-            })
-            .size(access.px(15.0))
+            .size(access.px(type_scale::HEADLINE))
             .font(theme::FONT_SEMIBOLD)
-            .color(theme::TEXT_SECONDARY),
-        ]
-        .spacing(7)
-        .align_y(Alignment::Center),
+            .color(theme::TEXT_PRIMARY),
+        Space::with_width(Length::Fill),
+        icon(
+            if is_off {
+                IconKind::Power
+            } else if heating {
+                IconKind::Flame
+            } else {
+                IconKind::Leaf
+            },
+            18.0,
+            accent,
+        ),
+        text(if is_off {
+            "Off".to_string()
+        } else if heating {
+            format!("Heating · {indoor}")
+        } else {
+            format!("At temperature · {indoor}")
+        })
+        .size(access.px(type_scale::BODY))
+        .font(theme::FONT_SEMIBOLD)
+        .color(theme::TEXT_SECONDARY),
     ]
+    .spacing(space::S)
     .align_y(Alignment::Center);
 
-    // Interactive 270° Apple Home Circular Thermostat Dial
-    let dial_size = 280.0_f32;
-    let dial_canvas = canvas(ThermostatDial::new(
-        climate.target_c_or_default(),
-        climate.primary_indoor_celsius(),
-        climate.min_celsius,
-        climate.max_celsius,
-        dial_accent,
-        is_off,
-        Message::SetTargetTemp,
-    ))
-    .width(Length::Fixed(dial_size))
-    .height(Length::Fixed(dial_size));
-
-    let center_readout = container(
-        column![
-            text(status_label)
-                .size(access.px(12.0))
-                .font(theme::FONT_BOLD)
-                .color(dial_accent),
-            text(if is_off {
-                "Off".to_string()
-            } else {
-                unit.format_degree_only(climate.target_celsius)
-            })
-            .size(access.px(56.0))
-            .font(theme::FONT_BOLD)
-            .line_height(1.0)
-            .color(Color::WHITE),
-            text(format!("Now {indoor_fmt}"))
-                .size(access.px(14.0))
-                .color(theme::TEXT_SECONDARY),
-        ]
-        .spacing(4)
-        .align_x(Alignment::Center),
-    )
-    .width(Length::Fixed(dial_size))
-    .height(Length::Fixed(dial_size))
-    .center_x(Length::Fixed(dial_size))
-    .center_y(Length::Fixed(dial_size));
-
-    let dial_stack = stack![dial_canvas, center_readout];
-
-    let plus_fg = if heating && !is_off {
-        Color::from_rgb(0.08, 0.05, 0.0)
+    // The dial is sized from the window so it stays large at 1200p and still fits a shorter
+    // one. 556 is everything else stacked in this column: screen padding, header, dock, card
+    // padding, the card title, the sensor row and the mode bar.
+    let target = climate
+        .target_celsius
+        .clamp(climate.min_celsius, climate.max_celsius);
+    let current = climate.primary_indoor_celsius();
+    let (min_c, max_c) = (climate.min_celsius, climate.max_celsius);
+    let status_label = if is_off {
+        "SYSTEM OFF"
+    } else if heating {
+        "HEATING TO"
     } else {
-        theme::TEXT_PRIMARY
+        "HOLDING AT"
+    };
+    let target_text = if is_off {
+        "Off".to_string()
+    } else {
+        unit.format_degree_only(target)
+    };
+    let now_text = format!("Now {indoor}");
+
+    let dial_area: Element<'a, Message> = {
+        let stepper = 64.0;
+        let gap = space::XL;
+        let room_wide = viewport.width * 0.5 - 124.0 - 2.0 * (stepper + gap);
+        let room_tall = viewport.height - 556.0;
+        let dial = room_wide.min(room_tall).clamp(160.0, 540.0);
+
+        let readout = container(
+            column![
+                text(status_label)
+                    .size(access.px(type_scale::FOOTNOTE))
+                    .font(theme::FONT_BOLD)
+                    .color(accent),
+                text(target_text)
+                    .size((dial * 0.20).max(40.0))
+                    .font(theme::FONT_SEMIBOLD)
+                    .line_height(1.05)
+                    .color(Color::WHITE),
+                text(now_text)
+                    .size(access.px(type_scale::BODY))
+                    .color(theme::TEXT_SECONDARY),
+            ]
+            .spacing(space::XS)
+            .align_x(Alignment::Center),
+        )
+        .width(Length::Fixed(dial))
+        .height(Length::Fixed(dial))
+        .center_x(Length::Fixed(dial))
+        .center_y(Length::Fixed(dial));
+
+        let dial_canvas = canvas(ThermostatDial::new(
+            target,
+            current,
+            min_c,
+            max_c,
+            accent,
+            is_off,
+            Message::SetTargetTemp,
+        ))
+        .width(Length::Fixed(dial))
+        .height(Length::Fixed(dial));
+
+        let step_button = |kind: IconKind, delta: f32| {
+            button(
+                container(icon(kind, 26.0, theme::TEXT_PRIMARY))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill),
+            )
+            .width(Length::Fixed(stepper))
+            .height(Length::Fixed(stepper))
+            .padding(0)
+            .style(theme::circular_ghost_button)
+            .on_press(Message::AdjustTargetTemp(delta))
+        };
+
+        container(
+            row![
+                step_button(IconKind::Minus, -0.5),
+                stack![dial_canvas, readout],
+                step_button(IconKind::Plus, 0.5),
+            ]
+            .spacing(gap)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .into()
     };
 
-    let dial_with_steppers = row![
-        Space::with_width(Length::Fill),
-        button(
-            container(icon(IconKind::Minus, 22.0, theme::TEXT_PRIMARY))
-                .width(Length::Fixed(30.0))
-                .height(Length::Fixed(30.0))
-                .center_x(Length::Fixed(30.0))
-                .center_y(Length::Fixed(30.0))
+    let sensor_card = |tint: Color, name: &'static str, detail: String, value: String| {
+        container(
+            row![
+                column![
+                    row![
+                        icon(IconKind::Thermometer, 16.0, tint),
+                        text(name)
+                            .size(access.px(type_scale::FOOTNOTE))
+                            .font(theme::FONT_SEMIBOLD)
+                            .color(theme::TEXT_PRIMARY),
+                    ]
+                    .spacing(space::S)
+                    .align_y(Alignment::Center),
+                    text(detail)
+                        .size(access.px(type_scale::CAPTION))
+                        .color(theme::TEXT_SECONDARY),
+                ]
+                .spacing(space::XS)
+                .width(Length::Fill),
+                text(value)
+                    .size(access.px(24.0))
+                    .font(theme::FONT_SEMIBOLD)
+                    .color(Color::WHITE),
+            ]
+            .align_y(Alignment::Center),
         )
-        .padding(15)
-        .style(theme::circular_ghost_button)
-        .on_press(Message::AdjustTargetTemp(-0.5)),
-        dial_stack,
-        button(
-            container(icon(IconKind::Plus, 22.0, plus_fg))
-                .width(Length::Fixed(30.0))
-                .height(Length::Fixed(30.0))
-                .center_x(Length::Fixed(30.0))
-                .center_y(Length::Fixed(30.0))
-        )
-        .padding(15)
-        .style(theme::action_button(
-            heating && !is_off,
-            if heating {
-                theme::SYSTEM_ORANGE
-            } else {
-                theme::SYSTEM_WHITE
-            },
-        ))
-        .on_press(Message::AdjustTargetTemp(0.5)),
-        Space::with_width(Length::Fill),
+        .padding([space::L, 20.0])
+        .width(Length::FillPortion(1))
+        .style(theme::elevated_subcard(access.high_contrast))
+    };
+
+    let humidity = |percent: Option<f32>| {
+        percent
+            .map(|h| format!("{h:.0}% humidity"))
+            .unwrap_or_else(|| "Humidity unavailable".to_string())
+    };
+    let living_room = climate.external_sensors.iter().find(|s| !s.is_outdoor);
+
+    let sensors = row![
+        sensor_card(
+            Color::from_rgb8(100, 210, 255),
+            "Hallway",
+            humidity(climate.pi_sensor.humidity_percent),
+            unit.format_with_unit(climate.pi_sensor.temperature_c),
+        ),
+        sensor_card(
+            theme::SYSTEM_GREEN,
+            "Living Room",
+            humidity(living_room.and_then(|s| s.humidity_percent)),
+            living_room
+                .map(|s| unit.format_with_unit(s.temperature_c))
+                .unwrap_or_else(|| "—".to_string()),
+        ),
     ]
-    .spacing(24)
-    .align_y(Alignment::Center);
+    .spacing(space::L)
+    .width(Length::Fill);
 
-    // Indoor Room Temperature Sensors (Raspberry Pi DS18B20 + Living Room External Zone)
-    let pi_humidity = climate
-        .pi_sensor
-        .humidity_percent
-        .map(|h| format!("{h:.0}% Humidity"))
-        .unwrap_or_else(|| "1-Wire Sensor".to_string());
-
-    let pi_sensor_card = container(
-        row![
-            column![
-                row![
-                    icon(IconKind::Thermometer, 15.0, Color::from_rgb8(90, 200, 250)),
-                    text("Hallway · Pi Sensor")
-                        .size(access.px(13.0))
-                        .font(theme::FONT_SEMIBOLD)
-                        .color(theme::TEXT_SECONDARY),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-                text(pi_humidity)
-                    .size(access.px(12.0))
-                    .color(theme::TEXT_TERTIARY),
-            ]
-            .spacing(3)
-            .width(Length::Fill),
-            text(unit.format_with_unit(climate.pi_sensor.temperature_c))
-                .size(access.px(24.0))
-                .font(theme::FONT_BOLD)
-                .color(Color::WHITE),
-        ]
-        .align_y(Alignment::Center),
-    )
-    .padding([14, 18])
-    .width(Length::FillPortion(1))
-    .style(theme::elevated_subcard(access.high_contrast));
-
-    let ext_indoor = climate.external_sensors.iter().find(|s| !s.is_outdoor);
-    let ext_temp_str = ext_indoor
-        .map(|s| unit.format_with_unit(s.temperature_c))
-        .unwrap_or_else(|| "—".to_string());
-    let ext_hum_str = ext_indoor
-        .and_then(|s| s.humidity_percent)
-        .map(|h| format!("{h:.0}% · External API"))
-        .unwrap_or_else(|| "External API".to_string());
-
-    let ext_sensor_card = container(
-        row![
-            column![
-                row![
-                    icon(IconKind::Thermometer, 15.0, theme::SYSTEM_GREEN),
-                    text("Living Room · Zone")
-                        .size(access.px(13.0))
-                        .font(theme::FONT_SEMIBOLD)
-                        .color(theme::TEXT_SECONDARY),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-                text(ext_hum_str)
-                    .size(access.px(12.0))
-                    .color(theme::TEXT_TERTIARY),
-            ]
-            .spacing(3)
-            .width(Length::Fill),
-            text(ext_temp_str)
-                .size(access.px(24.0))
-                .font(theme::FONT_BOLD)
-                .color(Color::WHITE),
-        ]
-        .align_y(Alignment::Center),
-    )
-    .padding([14, 18])
-    .width(Length::FillPortion(1))
-    .style(theme::elevated_subcard(access.high_contrast));
-
-    let indoor_sensors_row = row![pi_sensor_card, ext_sensor_card]
-        .spacing(14)
-        .width(Length::Fill);
-
-    // Apple 4-Segment HVAC Mode Selector (`Heat | Auto | Eco | Off`)
-    let mode_icon = |m: HvacMode| match m {
+    let mode_icon = |mode: HvacMode| match mode {
         HvacMode::Heat => IconKind::Flame,
         HvacMode::Auto => IconKind::Sparkles,
         HvacMode::Eco => IconKind::Leaf,
         HvacMode::Off => IconKind::Power,
     };
-
-    let mut mode_segments = row![].spacing(6);
+    let mut segments = row![].spacing(space::XS);
     for mode in HvacMode::ALL {
         let active = climate.mode == mode;
         let fg = if active {
@@ -631,82 +585,64 @@ fn build_climate_control_panel<'a>(
         } else {
             theme::TEXT_SECONDARY
         };
-        mode_segments = mode_segments.push(
+        segments = segments.push(
             button(
                 container(
                     row![
-                        icon(mode_icon(mode), 17.0, fg),
-                        text(mode.label()).size(access.px(16.0)).font(if active {
-                            theme::FONT_SEMIBOLD
-                        } else {
-                            iced::Font::DEFAULT
-                        }),
+                        icon(mode_icon(mode), 18.0, fg),
+                        text(mode.label())
+                            .size(access.px(type_scale::BODY))
+                            .font(if active {
+                                theme::FONT_SEMIBOLD
+                            } else {
+                                theme::FONT_REGULAR
+                            }),
                     ]
-                    .spacing(8)
+                    .spacing(space::S)
                     .align_y(Alignment::Center),
                 )
                 .width(Length::Fill)
                 .center_x(Length::Fill),
             )
             .width(Length::FillPortion(1))
-            .padding([13, 12])
+            .padding([14.0, space::M])
             .style(theme::segment_button(active))
             .on_press(Message::SetHvacMode(mode)),
         );
     }
-
-    let mode_bar = container(mode_segments)
-        .padding(5)
+    let mode_bar = container(segments)
+        .padding(space::XS)
         .width(Length::Fill)
         .style(theme::segmented_track(access.high_contrast));
 
     container(
-        column![
-            header,
-            Space::with_height(Length::Fill),
-            dial_with_steppers,
-            Space::with_height(Length::Fill),
-            indoor_sensors_row,
-            mode_bar,
-        ]
-        .spacing(16)
-        .height(Length::Fill),
+        column![header, dial_area, sensors, mode_bar]
+            .spacing(space::L)
+            .height(Length::Fill),
     )
     .width(Length::FillPortion(1))
     .height(Length::Fill)
-    .padding(28)
+    .padding(space::XXL)
     .style(theme::dark_matte_panel(access.high_contrast))
     .into()
 }
 
-trait TargetHelper {
-    fn target_c_or_default(&self) -> f32;
-}
-
-impl TargetHelper for ClimateState {
-    fn target_c_or_default(&self) -> f32 {
-        self.target_celsius
-            .clamp(self.min_celsius, self.max_celsius)
-    }
-}
-
-/// Bottom Centered Floating Frosted Dock — Strictly the 4 Requested Buttons:
-/// `Spotify`, `Sonos`, `Eufy`, and `Settings`.
-fn build_bottom_dock<'a>(access: UiAccessSettings) -> Element<'a, Message> {
+/// The four app buttons: Spotify, Sonos, Eufy and Settings.
+fn bottom_dock<'a>(access: UiAccessSettings) -> Element<'a, Message> {
     let dock_item = |bg: Color,
-                     icon_el: Element<'a, Message>,
+                     icon_kind: IconKind,
                      label: &'static str,
-                     text_col: Color,
+                     fg: Color,
                      msg: Message|
      -> Element<'a, Message> {
         button(
             container(
                 row![
-                    icon_el,
+                    icon(icon_kind, 26.0, fg),
                     text(label)
-                        .size(access.px(16.0))
-                        .font(theme::FONT_BOLD)
-                        .color(text_col),
+                        .size(access.px(type_scale::BODY))
+                        .font(theme::FONT_SEMIBOLD)
+                        .color(fg),
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center),
@@ -716,8 +652,8 @@ fn build_bottom_dock<'a>(access: UiAccessSettings) -> Element<'a, Message> {
             .center_x(Length::Fill)
             .center_y(Length::Fill),
         )
-        .width(Length::Fixed(152.0))
-        .height(Length::Fixed(62.0))
+        .width(Length::Fixed(access.px(156.0)))
+        .height(Length::Fixed(64.0))
         .padding(0)
         .style(theme::dock_app_button(bg))
         .on_press(msg)
@@ -727,39 +663,39 @@ fn build_bottom_dock<'a>(access: UiAccessSettings) -> Element<'a, Message> {
     let dock_row = row![
         dock_item(
             Color::from_rgb8(30, 215, 96),
-            icon(IconKind::SpotifyWaves, 28.0, Color::from_rgb8(10, 18, 12)),
+            IconKind::SpotifyWaves,
             "Spotify",
             Color::from_rgb8(10, 18, 12),
             Message::OpenSpotifyDrawer,
         ),
         dock_item(
-            Color::from_rgb8(32, 32, 36),
-            icon(IconKind::HomePod, 26.0, Color::WHITE),
+            Color::from_rgb8(58, 58, 62),
+            IconKind::HomePod,
             "Sonos",
             Color::WHITE,
             Message::OpenSonosModal,
         ),
         dock_item(
             Color::from_rgb8(10, 132, 255),
-            icon(IconKind::Video, 26.0, Color::WHITE),
+            IconKind::Video,
             "Eufy",
             Color::WHITE,
             Message::OpenCameraFullscreen("all".to_string()),
         ),
         dock_item(
-            Color::from_rgb8(118, 118, 128),
-            icon(IconKind::Gear, 26.0, Color::WHITE),
+            Color::from_rgb8(99, 99, 102),
+            IconKind::Gear,
             "Settings",
             Color::WHITE,
             Message::OpenSettings,
         ),
     ]
-    .spacing(16)
+    .spacing(space::L)
     .align_y(Alignment::Center);
 
     container(
         container(dock_row)
-            .padding([12, 18])
+            .padding([space::M, space::L])
             .style(theme::dock_frosted_pill(access.high_contrast)),
     )
     .width(Length::Fill)

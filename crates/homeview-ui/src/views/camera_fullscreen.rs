@@ -22,7 +22,7 @@ pub fn view<'a>(
         button(text("All Cameras").size(access.px(15.0)).font(if is_all {
             theme::FONT_SEMIBOLD
         } else {
-            iced::Font::DEFAULT
+            theme::FONT_REGULAR
         }))
         .padding([10, 20])
         .style(theme::segment_button(is_all))
@@ -50,7 +50,7 @@ pub fn view<'a>(
                     text(&cam.name).size(access.px(15.0)).font(if is_active {
                         theme::FONT_SEMIBOLD
                     } else {
-                        iced::Font::DEFAULT
+                        theme::FONT_REGULAR
                     }),
                 ]
                 .spacing(8)
@@ -94,7 +94,8 @@ pub fn view<'a>(
     .align_y(Alignment::Center);
 
     let feed_view: Element<'a, Message> = if is_all {
-        let mut grid = row![].spacing(18).height(Length::Fixed(640.0));
+        // Sized so each feed is shown at its native 16:9 without cropping.
+        let mut grid = row![].spacing(18).height(Length::Fixed(440.0));
         for cam in cameras {
             let v_body: Element<'a, Message> = if let Some(handle) = frames.get(&cam.id) {
                 mouse_area(
@@ -116,11 +117,13 @@ pub fn view<'a>(
                 column![
                     container(v_body).width(Length::Fill).height(Length::Fill),
                     row![
-                        text("●").size(access.px(13.0)).color(theme::SYSTEM_GREEN),
                         text(&cam.name)
                             .size(access.px(17.0))
                             .font(theme::FONT_SEMIBOLD)
                             .color(theme::TEXT_PRIMARY),
+                        text("Preview feed")
+                            .size(access.px(13.0))
+                            .color(theme::TEXT_SECONDARY),
                         Space::with_width(Length::Fill),
                         icon(IconKind::Battery, 17.0, theme::SYSTEM_GREEN),
                         text(
@@ -157,7 +160,7 @@ pub fn view<'a>(
                 .into()
         } else {
             container(
-                text("Connecting to live camera…")
+                text("Connecting to camera…")
                     .size(access.px(18.0))
                     .color(theme::TEXT_SECONDARY),
             )
@@ -168,11 +171,13 @@ pub fn view<'a>(
 
         let meta_footer = row![
             row![
-                text("●").size(access.px(14.0)).color(theme::SYSTEM_GREEN),
-                text(format!("Live · {}", cam.name))
+                text(&cam.name)
                     .size(access.px(17.0))
                     .font(theme::FONT_SEMIBOLD)
                     .color(theme::TEXT_PRIMARY),
+                text("Preview feed")
+                    .size(access.px(13.0))
+                    .color(theme::TEXT_SECONDARY),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -197,7 +202,7 @@ pub fn view<'a>(
         column![
             container(video_body)
                 .width(Length::Fill)
-                .height(Length::Fixed(680.0))
+                .height(Length::Fixed(764.0))
                 .padding(8)
                 .style(theme::elevated_subcard(access.high_contrast)),
             meta_footer,

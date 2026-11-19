@@ -1,20 +1,33 @@
 use homeview_core::models::LightDevice;
-use iced::widget::{button, column, row, text, Space};
-use iced::{Alignment, Color, Element, Length};
+use iced::widget::{button, column, container, row, text, Space};
+use iced::{Alignment, Background, Border, Color, Element, Length};
 
 use crate::app::Message;
-use crate::theme::{self, UiAccessSettings};
+use crate::theme::{self, space, type_scale, UiAccessSettings};
 use crate::views::modal_sheet_frame;
 use crate::widgets::icon::{icon, icon_badge, IconKind};
+
+const COLUMNS: usize = 3;
 
 pub fn view<'a>(lights: &'a [LightDevice], access: UiAccessSettings) -> Element<'a, Message> {
     let on_count = lights.iter().filter(|l| l.on).count();
 
+    let header_button = |label: &'static str, prominent: bool, message: Message| {
+        button(
+            text(label)
+                .size(access.px(type_scale::BODY))
+                .font(theme::FONT_SEMIBOLD),
+        )
+        .padding([space::M, 22.0])
+        .style(theme::action_button(prominent, theme::SYSTEM_WHITE))
+        .on_press(message)
+    };
+
     let header = row![
         icon_badge(
             IconKind::Lightbulb,
-            46.0,
-            22.0,
+            48.0,
+            24.0,
             Color::from_rgb(0.10, 0.08, 0.0),
             Color::from_rgb8(255, 204, 0),
         ),
@@ -23,62 +36,47 @@ pub fn view<'a>(lights: &'a [LightDevice], access: UiAccessSettings) -> Element<
                 .size(access.px(24.0))
                 .font(theme::FONT_BOLD)
                 .color(theme::TEXT_PRIMARY),
-            text(format!(
-                "{} of {} Philips Hue & WiZ lights active",
-                on_count,
-                lights.len()
-            ))
-            .size(access.px(14.0))
-            .color(theme::TEXT_SECONDARY),
+            text(format!("{on_count} of {} on", lights.len()))
+                .size(access.px(type_scale::FOOTNOTE))
+                .color(theme::TEXT_SECONDARY),
         ]
         .spacing(2),
         Space::with_width(Length::Fill),
-        button(
-            text("All On")
-                .size(access.px(14.0))
-                .font(theme::FONT_SEMIBOLD)
-        )
-        .padding([12, 20])
-        .style(theme::action_button(false, theme::SYSTEM_WHITE))
-        .on_press(Message::SetRoomPower("All".to_string(), true)),
-        button(
-            text("All Off")
-                .size(access.px(14.0))
-                .font(theme::FONT_SEMIBOLD)
-        )
-        .padding([12, 20])
-        .style(theme::action_button(false, theme::SYSTEM_WHITE))
-        .on_press(Message::SetRoomPower("All".to_string(), false)),
-        button(
-            text("Done")
-                .size(access.px(15.0))
-                .font(theme::FONT_SEMIBOLD)
-        )
-        .padding([12, 26])
-        .style(theme::action_button(true, theme::SYSTEM_WHITE))
-        .on_press(Message::CloseModal),
+        header_button(
+            "All On",
+            false,
+            Message::SetRoomPower("All".to_string(), true)
+        ),
+        header_button(
+            "All Off",
+            false,
+            Message::SetRoomPower("All".to_string(), false)
+        ),
+        header_button("Done", true, Message::CloseModal),
     ]
-    .spacing(12)
+    .spacing(space::M)
     .align_y(Alignment::Center);
 
-    let mut grid = column![].spacing(14);
-    for chunk in lights.chunks(3) {
-        let mut r = row![].spacing(14).height(Length::Fixed(164.0));
+    let mut grid = column![].spacing(space::L);
+    for chunk in lights.chunks(COLUMNS) {
+        let mut tiles = row![]
+            .spacing(space::L)
+            .height(Length::Fixed(access.px(168.0)));
         for light in chunk {
-            r = r.push(build_tile(light, access));
+            tiles = tiles.push(light_tile(light, access));
         }
-        for _ in chunk.len()..3 {
-            r = r.push(Space::with_width(Length::FillPortion(1)));
+        for _ in chunk.len()..COLUMNS {
+            tiles = tiles.push(Space::with_width(Length::FillPortion(1)));
         }
-        grid = grid.push(r);
+        grid = grid.push(tiles);
     }
 
-    let body = column![header, grid].spacing(22).width(Length::Fill);
-    modal_sheet_frame(body.into(), 880.0, access, Message::CloseModal)
+    let body = column![header, grid].spacing(space::XL).width(Length::Fill);
+    modal_sheet_frame(body.into(), 920.0, access, Message::CloseModal)
 }
 
-fn build_tile<'a>(light: &'a LightDevice, access: UiAccessSettings) -> Element<'a, Message> {
-    let icon_kind = if light.id.contains("desk") || light.id.contains("bloom") {
+fn light_icon(light: &LightDevice) -> IconKind {
+    if light.id.contains("desk") || light.id.contains("bloom") {
         IconKind::DeskLamp
     } else if light.id.contains("pendant") {
         IconKind::PendantLamp
@@ -86,67 +84,79 @@ fn build_tile<'a>(light: &'a LightDevice, access: UiAccessSettings) -> Element<'
         IconKind::LampFloor
     } else {
         IconKind::Lightbulb
+    }
+}
+
+/// One light: tap the tile to switch it, tap the corner button to adjust it.
+fn light_tile<'a>(light: &'a LightDevice, access: UiAccessSettings) -> Element<'a, Message> {
+    let rgb = light.display_rgb();
+    let glow = Color::from_rgb8(rgb[0], rgb[1], rgb[2]);
+    let (icon_fg, badge_bg) = if light.on {
+        (glow, Color { a: 0.20, ..glow })
+    } else {
+        (theme::TEXT_TERTIARY, Color::from_rgba(1.0, 1.0, 1.0, 0.06))
     };
 
-    let icon_color = if light.on {
-        let rgb = light.display_rgb();
-        Color::from_rgb8(rgb[0], rgb[1].min(210), rgb[2])
-    } else {
-        Color::from_rgb8(92, 122, 138)
-    };
+    let badge = container(icon(light_icon(light), 26.0, icon_fg))
+        .width(Length::Fixed(48.0))
+        .height(Length::Fixed(48.0))
+        .center_x(Length::Fixed(48.0))
+        .center_y(Length::Fixed(48.0))
+        .style(move |_theme| container::Style {
+            background: Some(Background::Color(badge_bg)),
+            border: Border {
+                radius: 999.0.into(),
+                ..Border::default()
+            },
+            ..container::Style::default()
+        });
 
-    let title_col = if light.on {
-        theme::FAV_ACTIVE_TITLE
-    } else {
-        theme::FAV_INACTIVE_TITLE
-    };
-    let sub_col = if light.on {
-        theme::FAV_ACTIVE_SUB
-    } else {
-        theme::FAV_INACTIVE_SUB
-    };
+    let adjust = button(
+        container(icon(IconKind::Sliders, 18.0, theme::TEXT_SECONDARY))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+    )
+    .width(Length::Fixed(44.0))
+    .height(Length::Fixed(44.0))
+    .padding(0)
+    .style(theme::circular_ghost_button)
+    .on_press(Message::OpenLightModal(light.id.clone()));
 
-    let short_name = light
-        .name
-        .strip_prefix(&format!("{} ", light.room))
-        .unwrap_or(&light.name);
+    let state = if !light.reachable {
+        "No response".to_string()
+    } else if light.on {
+        format!("{} · {}%", light.room, light.brightness)
+    } else {
+        format!("{} · Off", light.room)
+    };
 
     let content = column![
-        row![
-            icon(icon_kind, 28.0, icon_color),
-            Space::with_width(Length::Fill),
-            button(icon(IconKind::Sliders, 15.0, sub_col))
-                .padding(8)
-                .style(theme::tile_corner_tune_button(light.on))
-                .on_press(Message::OpenLightModal(light.id.clone())),
-        ]
-        .align_y(Alignment::Center),
+        row![badge, Space::with_width(Length::Fill), adjust].align_y(Alignment::Start),
         Space::with_height(Length::Fill),
-        text(format!("{} · {}", light.room, light.backend.badge_label()))
-            .size(access.px(13.0))
-            .color(sub_col),
-        text(short_name)
-            .size(access.px(16.0))
-            .font(theme::FONT_BOLD)
-            .color(title_col),
-        text(if light.on {
-            format!("{}%", light.brightness)
-        } else {
-            "Off".to_string()
-        })
-        .size(access.px(14.0))
-        .font(theme::FONT_SEMIBOLD)
-        .color(sub_col),
+        text(&light.name)
+            .size(access.px(type_scale::BODY))
+            .font(theme::FONT_SEMIBOLD)
+            .color(if light.on {
+                theme::TEXT_PRIMARY
+            } else {
+                theme::TEXT_SECONDARY
+            }),
+        text(state)
+            .size(access.px(type_scale::FOOTNOTE))
+            .color(theme::TEXT_SECONDARY),
     ]
-    .spacing(2)
+    .spacing(space::XS)
     .height(Length::Fill);
 
     button(content)
         .width(Length::FillPortion(1))
         .height(Length::Fill)
-        .padding([14, 16])
-        .style(theme::homekit_favourite_tile(
+        .padding(space::L)
+        .style(theme::light_tile_button(
             light.on,
+            rgb,
             access.high_contrast,
         ))
         .on_press(Message::ToggleLight(light.id.clone()))

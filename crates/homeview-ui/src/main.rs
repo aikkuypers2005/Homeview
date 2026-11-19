@@ -42,6 +42,11 @@ fn main() -> iced::Result {
     iced::application(HomeviewApp::title, HomeviewApp::update, HomeviewApp::view)
         .subscription(HomeviewApp::subscription)
         .theme(HomeviewApp::theme)
+        .font(include_bytes!("../assets/fonts/Inter-Light.ttf").as_slice())
+        .font(include_bytes!("../assets/fonts/Inter-Regular.ttf").as_slice())
+        .font(include_bytes!("../assets/fonts/Inter-SemiBold.ttf").as_slice())
+        .font(include_bytes!("../assets/fonts/Inter-Bold.ttf").as_slice())
+        .default_font(theme::FONT_REGULAR)
         .antialiasing(true)
         .window(window::Settings {
             size: win_size,

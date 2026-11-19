@@ -9,10 +9,11 @@ use iced::widget::{
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 use crate::app::Message;
-use crate::theme::{self, UiAccessSettings};
+use crate::theme::{self, space, type_scale, UiAccessSettings};
 use crate::widgets::icon::{icon, weather_condition_icon, IconKind};
 use crate::widgets::weather_gauges::{
-    PressureDialGauge, SolarArcGauge, TempRangeBar, UvSpectrumBar, WindCompassGauge,
+    FeelsLikeBar, LevelBar, PressureDialGauge, SolarArcGauge, TempRangeBar, UvSpectrumBar,
+    WindCompassGauge,
 };
 use crate::widgets::weather_sky::AppleWeatherSky;
 
@@ -21,6 +22,8 @@ pub fn view<'a>(
     unit: TempUnit,
     city_search_query: &'a str,
     search_results: &'a [SavedLocation],
+    search_pending: bool,
+    editing_cities: bool,
     shader_time: f32,
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
@@ -34,7 +37,7 @@ pub fn view<'a>(
     .height(Length::Fill)
     .into();
 
-    let top_nav = build_top_nav_bar(report, unit, city_search_query, access);
+    let top_nav = build_top_nav_bar(report, unit, city_search_query, editing_cities, access);
     let hero = build_hero_header(report, unit, access);
     let hourly_card = build_hourly_forecast_card(report, unit, access);
     let bento_grid = build_ipad_bento_grid(report, unit, access);
@@ -50,8 +53,8 @@ pub fn view<'a>(
         .width(Length::Fill)
         .height(Length::Fill);
 
-    if !search_results.is_empty() && !city_search_query.trim().is_empty() {
-        let dropdown = build_search_dropdown(search_results, access);
+    if city_search_query.trim().chars().count() >= 2 {
+        let dropdown = build_search_dropdown(search_results, search_pending, access);
         stack![sky_backdrop, main_layout, dropdown]
             .width(Length::Fill)
             .height(Length::Fill)
@@ -68,108 +71,175 @@ fn build_top_nav_bar<'a>(
     report: &'a WeatherReport,
     unit: TempUnit,
     city_search_query: &'a str,
+    editing_cities: bool,
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
     let back_btn = button(
         row![
             icon(IconKind::ChevronLeft, 18.0, Color::WHITE),
             text("Home")
-                .size(access.px(15.0))
+                .size(access.px(type_scale::BODY))
                 .font(theme::FONT_SEMIBOLD),
         ]
-        .spacing(5)
+        .spacing(space::XS)
         .align_y(Alignment::Center),
     )
-    .padding([9, 16])
+    .padding([10.0, space::L])
     .style(theme::weather_pill_button(false))
     .on_press(Message::CloseWeatherApp);
 
-    let mut city_pills = row![].spacing(8).align_y(Alignment::Center);
-    for loc in report.saved_locations.iter().take(5) {
+    let mut city_pills = row![].spacing(space::S).align_y(Alignment::Center);
+    for loc in report.saved_locations.iter().take(6) {
         let selected = loc.name.eq_ignore_ascii_case(&report.location.name);
+        let name = text(&loc.name)
+            .size(access.px(type_scale::FOOTNOTE))
+            .font(theme::FONT_SEMIBOLD);
+
+        // While editing, every city except the one on screen can be removed with a tap.
+        let pill = if editing_cities && !selected {
+            button(
+                row![
+                    container(icon(IconKind::Minus, 12.0, Color::WHITE))
+                        .width(Length::Fixed(20.0))
+                        .height(Length::Fixed(20.0))
+                        .center_x(Length::Fixed(20.0))
+                        .center_y(Length::Fixed(20.0))
+                        .style(|_theme| container::Style {
+                            background: Some(Background::Color(theme::SYSTEM_RED)),
+                            border: Border {
+                                radius: 999.0.into(),
+                                ..Border::default()
+                            },
+                            ..container::Style::default()
+                        }),
+                    name,
+                ]
+                .spacing(space::S)
+                .align_y(Alignment::Center),
+            )
+            .padding([10.0, space::L])
+            .style(theme::weather_pill_button(false))
+            .on_press(Message::RemoveWeatherCity(loc.name.clone()))
+        } else {
+            button(name)
+                .padding([10.0, space::L])
+                .style(theme::weather_pill_button(selected))
+                .on_press(Message::SelectWeatherCity(loc.clone()))
+        };
+        city_pills = city_pills.push(pill);
+    }
+
+    if report.saved_locations.len() > 1 {
         city_pills = city_pills.push(
-            button(text(&loc.name).size(access.px(14.0)).font(if selected {
-                theme::FONT_BOLD
-            } else {
-                theme::FONT_SEMIBOLD
-            }))
-            .padding([8, 15])
-            .style(theme::weather_pill_button(selected))
-            .on_press(Message::SelectWeatherCity(loc.clone())),
+            button(
+                text(if editing_cities { "Done" } else { "Edit" })
+                    .size(access.px(type_scale::FOOTNOTE))
+                    .font(theme::FONT_SEMIBOLD),
+            )
+            .padding([10.0, space::L])
+            .style(theme::weather_pill_button(editing_cities))
+            .on_press(Message::ToggleWeatherCityEdit),
         );
     }
 
-    let search_box = text_input("Search any city…", city_search_query)
+    let search_box = text_input("Search for a city", city_search_query)
         .on_input(Message::WeatherCitySearchChanged)
-        .padding([9, 16])
-        .size(access.px(14.0))
-        .width(Length::Fixed(240.0))
+        .padding([10.0, space::L])
+        .size(access.px(type_scale::FOOTNOTE))
+        .width(Length::Fixed(250.0))
         .style(theme::weather_search_input);
 
-    let next_unit = match unit {
-        TempUnit::Celsius => TempUnit::Fahrenheit,
-        TempUnit::Fahrenheit => TempUnit::Celsius,
-    };
-    let unit_btn = button(
-        text(unit.symbol())
-            .size(access.px(14.0))
-            .font(theme::FONT_BOLD),
-    )
-    .padding([9, 14])
-    .style(theme::weather_pill_button(false))
-    .on_press(Message::SetTempUnit(next_unit));
+    // Two-segment unit control: the selected unit is the filled segment.
+    let mut unit_segments = row![].spacing(2);
+    for candidate in [TempUnit::Celsius, TempUnit::Fahrenheit] {
+        unit_segments = unit_segments.push(
+            button(
+                text(candidate.symbol())
+                    .size(access.px(type_scale::FOOTNOTE))
+                    .font(theme::FONT_SEMIBOLD),
+            )
+            .padding([8.0, space::M])
+            .style(theme::weather_pill_button(candidate == unit))
+            .on_press(Message::SetTempUnit(candidate)),
+        );
+    }
+    let unit_control = container(unit_segments)
+        .padding(3)
+        .style(|_theme| container::Style {
+            background: Some(Background::Color(Color::from_rgba(0.03, 0.10, 0.22, 0.55))),
+            border: Border {
+                color: Color::from_rgba(1.0, 1.0, 1.0, 0.18),
+                width: 1.0,
+                radius: 999.0.into(),
+            },
+            ..container::Style::default()
+        });
 
-    let status_badge = container(
-        text(if report.live_from_network {
-            format!("Open-Meteo · {}", report.updated_at)
-        } else {
-            format!("Offline sample · {}", report.updated_at)
-        })
-        .size(access.px(12.0))
-        .font(theme::FONT_SEMIBOLD)
-        .color(Color::from_rgba(1.0, 1.0, 1.0, 0.82)),
-    )
-    .padding([8, 12]);
+    let source = text(if report.live_from_network {
+        format!("Open-Meteo · Updated {}", report.updated_at)
+    } else {
+        "Offline sample".to_string()
+    })
+    .size(access.px(type_scale::CAPTION))
+    .font(theme::FONT_SEMIBOLD)
+    .color(Color::from_rgba(1.0, 1.0, 1.0, 0.86));
 
     row![
         back_btn,
         city_pills,
         Space::with_width(Length::Fill),
-        status_badge,
+        source,
         search_box,
-        unit_btn,
+        unit_control,
     ]
-    .spacing(10)
+    .spacing(space::M)
     .align_y(Alignment::Center)
     .width(Length::Fill)
     .into()
 }
 
+/// Search results hanging under the search field. Shows progress and an empty state so the
+/// field never appears to do nothing.
 fn build_search_dropdown<'a>(
     results: &'a [SavedLocation],
+    pending: bool,
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
-    let mut rows = column![].spacing(4);
+    let mut rows = column![].spacing(space::XS);
+    if results.is_empty() {
+        rows = rows.push(
+            container(
+                text(if pending {
+                    "Searching…"
+                } else {
+                    "No matching cities"
+                })
+                .size(access.px(type_scale::FOOTNOTE))
+                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.86)),
+            )
+            .padding([space::M, space::L]),
+        );
+    }
     for loc in results.iter().take(5) {
         rows = rows.push(
             button(
                 row![
                     column![
                         text(&loc.name)
-                            .size(access.px(15.0))
-                            .font(theme::FONT_BOLD)
+                            .size(access.px(type_scale::BODY))
+                            .font(theme::FONT_SEMIBOLD)
                             .color(Color::WHITE),
                         text(&loc.region_or_country)
-                            .size(access.px(12.0))
-                            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.72)),
+                            .size(access.px(type_scale::CAPTION))
+                            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.80)),
                     ]
-                    .spacing(1)
+                    .spacing(2)
                     .width(Length::Fill),
                     icon(IconKind::ChevronRight, 14.0, Color::WHITE),
                 ]
                 .align_y(Alignment::Center),
             )
-            .padding([10, 14])
+            .padding([space::M, space::L])
             .width(Length::Fill)
             .style(theme::settings_table_row_button)
             .on_press(Message::SelectWeatherCity(loc.clone())),
@@ -177,14 +247,14 @@ fn build_search_dropdown<'a>(
     }
 
     let card = container(rows)
-        .width(Length::Fixed(310.0))
-        .padding(8)
+        .width(Length::Fixed(320.0))
+        .padding(space::S)
         .style(|_theme| container::Style {
-            background: Some(Background::Color(Color::from_rgba(0.06, 0.14, 0.28, 0.96))),
+            background: Some(Background::Color(theme::SURFACE_ELEVATED)),
             border: Border {
-                color: Color::from_rgba(1.0, 1.0, 1.0, 0.28),
+                color: Color::from_rgba(1.0, 1.0, 1.0, 0.16),
                 width: 1.0,
-                radius: 16.0.into(),
+                radius: theme::radius::CARD.into(),
             },
             shadow: iced::Shadow {
                 color: Color::from_rgba(0.0, 0.0, 0.0, 0.45),
@@ -194,14 +264,15 @@ fn build_search_dropdown<'a>(
             ..container::Style::default()
         });
 
+    // Right edge lines up with the search field: screen padding plus the unit control.
     container(
         row![
             Space::with_width(Length::Fill),
-            column![Space::with_height(Length::Fixed(62.0)), card],
+            column![Space::with_height(Length::Fixed(68.0)), card],
         ]
         .padding(Padding {
             top: 0.0,
-            right: 98.0,
+            right: 156.0,
             bottom: 0.0,
             left: 0.0,
         }),
@@ -514,37 +585,20 @@ fn build_ten_day_card<'a>(
         .into()
 }
 
-fn build_uv_card<'a>(report: &'a WeatherReport, access: UiAccessSettings) -> Element<'a, Message> {
-    let (level, note) = uv_level_description(report.uv_index);
+/// Shared shell for the small bento cards: title row, then `body` filling the rest.
+fn bento_card<'a>(
+    report: &'a WeatherReport,
+    icon_kind: IconKind,
+    title: &'static str,
+    body: Element<'a, Message>,
+    access: UiAccessSettings,
+) -> Element<'a, Message> {
     container(
-        column![
-            bento_header(IconKind::SunBrightness, "UV INDEX", access),
-            column![
-                text(format!("{:.0}", report.uv_index.round()))
-                    .size(access.px(34.0))
-                    .font(theme::FONT_SEMIBOLD)
-                    .line_height(1.0)
-                    .color(Color::WHITE),
-                text(level)
-                    .size(access.px(18.0))
-                    .font(theme::FONT_SEMIBOLD)
-                    .color(Color::WHITE),
-            ]
-            .spacing(2),
-            Space::with_height(Length::Fill),
-            canvas(UvSpectrumBar {
-                uv_index: report.uv_index,
-            })
-            .width(Length::Fill)
-            .height(Length::Fixed(18.0)),
-            text(note)
-                .size(access.px(13.0))
-                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.85)),
-        ]
-        .spacing(8)
-        .height(Length::Fill),
+        column![bento_header(icon_kind, title, access), body]
+            .spacing(space::S)
+            .height(Length::Fill),
     )
-    .padding([15, 18])
+    .padding([space::L, 20.0])
     .width(Length::FillPortion(1))
     .height(Length::Fill)
     .style(theme::weather_bento_card(
@@ -552,121 +606,132 @@ fn build_uv_card<'a>(report: &'a WeatherReport, access: UiAccessSettings) -> Ele
         access.high_contrast,
     ))
     .into()
+}
+
+fn bento_value<'a>(value: String, access: UiAccessSettings) -> Element<'a, Message> {
+    text(value)
+        .size(access.px(40.0))
+        .font(theme::FONT_REGULAR)
+        .line_height(1.05)
+        .color(Color::WHITE)
+        .into()
+}
+
+fn bento_note<'a>(note: String, access: UiAccessSettings) -> Element<'a, Message> {
+    text(note)
+        .size(access.px(type_scale::FOOTNOTE))
+        .color(Color::from_rgba(1.0, 1.0, 1.0, 0.88))
+        .into()
+}
+
+fn build_uv_card<'a>(report: &'a WeatherReport, access: UiAccessSettings) -> Element<'a, Message> {
+    let (level, note) = uv_level_description(report.uv_index);
+    let body = column![
+        bento_value(format!("{:.0}", report.uv_index.round()), access),
+        text(level)
+            .size(access.px(type_scale::HEADLINE))
+            .font(theme::FONT_SEMIBOLD)
+            .color(Color::WHITE),
+        Space::with_height(Length::Fill),
+        canvas(UvSpectrumBar {
+            uv_index: report.uv_index,
+        })
+        .width(Length::Fill)
+        .height(Length::Fixed(20.0)),
+        bento_note(note.to_string(), access),
+    ]
+    .spacing(space::S)
+    .height(Length::Fill);
+    bento_card(
+        report,
+        IconKind::SunBrightness,
+        "UV INDEX",
+        body.into(),
+        access,
+    )
 }
 
 fn build_solar_card<'a>(
     report: &'a WeatherReport,
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
-    let (hdr_icon, hdr_title, main_time, footer_str) = if report.next_solar_is_sunset {
+    let (icon_kind, title, main_time, other) = if report.next_solar_is_sunset {
         (
             IconKind::Sunset,
             "SUNSET",
-            &report.sunset_hhmm,
+            report.sunset_hhmm.clone(),
             format!("Sunrise: {}", report.sunrise_hhmm),
         )
     } else {
         (
             IconKind::Sunrise,
             "SUNRISE",
-            &report.sunrise_hhmm,
+            report.sunrise_hhmm.clone(),
             format!("Sunset: {}", report.sunset_hhmm),
         )
     };
 
-    container(
-        column![
-            bento_header(hdr_icon, hdr_title, access),
-            text(main_time)
-                .size(access.px(32.0))
-                .font(theme::FONT_SEMIBOLD)
-                .line_height(1.0)
-                .color(Color::WHITE),
-            canvas(SolarArcGauge {
-                solar_progress: report.solar_progress,
-            })
-            .width(Length::Fill)
-            .height(Length::Fill),
-            text(footer_str)
-                .size(access.px(13.0))
-                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.85)),
-        ]
-        .spacing(6)
+    let body = column![
+        bento_value(main_time, access),
+        canvas(SolarArcGauge {
+            solar_progress: report.solar_progress,
+        })
+        .width(Length::Fill)
         .height(Length::Fill),
-    )
-    .padding([15, 18])
-    .width(Length::FillPortion(1))
-    .height(Length::Fill)
-    .style(theme::weather_bento_card(
-        report.is_day,
-        access.high_contrast,
-    ))
-    .into()
+        bento_note(other, access),
+    ]
+    .spacing(space::S)
+    .height(Length::Fill);
+    bento_card(report, icon_kind, title, body.into(), access)
 }
 
 fn build_wind_card<'a>(
     report: &'a WeatherReport,
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
-    let dir_lbl = compass_cardinal_label(report.wind_direction_deg);
+    let metric = |name: &'static str, value: String| {
+        column![
+            text(name)
+                .size(access.px(type_scale::CAPTION))
+                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.80)),
+            text(value)
+                .size(access.px(type_scale::HEADLINE))
+                .font(theme::FONT_SEMIBOLD)
+                .color(Color::WHITE),
+        ]
+        .spacing(2)
+    };
 
-    let metrics_col = column![
-        column![
-            text("Wind")
-                .size(access.px(12.0))
-                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.68)),
-            text(format!("{:.0} km/h", report.wind_kph))
-                .size(access.px(17.0))
-                .font(theme::FONT_BOLD)
-                .color(Color::WHITE),
-        ]
-        .spacing(1),
+    let metrics = column![
+        metric("Wind", format!("{:.0} km/h", report.wind_kph)),
         weather_hairline(),
-        column![
-            text("Gusts")
-                .size(access.px(12.0))
-                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.68)),
-            text(format!("{:.0} km/h", report.wind_gusts_kph))
-                .size(access.px(17.0))
-                .font(theme::FONT_BOLD)
-                .color(Color::WHITE),
-        ]
-        .spacing(1),
+        metric("Gusts", format!("{:.0} km/h", report.wind_gusts_kph)),
         weather_hairline(),
-        text(format!("{}° {dir_lbl}", report.wind_direction_deg))
-            .size(access.px(13.0))
-            .font(theme::FONT_SEMIBOLD)
-            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.86)),
+        metric(
+            "Direction",
+            format!(
+                "{}° {}",
+                report.wind_direction_deg,
+                compass_cardinal_label(report.wind_direction_deg)
+            ),
+        ),
     ]
-    .spacing(6)
-    .width(Length::Fill);
+    .spacing(space::S)
+    .width(Length::FillPortion(5));
 
     let compass = canvas(WindCompassGauge {
         wind_kph: report.wind_kph,
         direction_deg: report.wind_direction_deg,
+        text_scale: access.px(100.0) / 100.0,
     })
-    .width(Length::Fixed(128.0))
-    .height(Length::Fixed(128.0));
+    .width(Length::FillPortion(6))
+    .height(Length::Fill);
 
-    container(
-        column![
-            bento_header(IconKind::WindHaze, "WIND", access),
-            row![metrics_col, compass]
-                .spacing(10)
-                .align_y(Alignment::Center)
-                .height(Length::Fill),
-        ]
-        .spacing(8)
-        .height(Length::Fill),
-    )
-    .padding([15, 18])
-    .width(Length::FillPortion(1))
-    .height(Length::Fill)
-    .style(theme::weather_bento_card(
-        report.is_day,
-        access.high_contrast,
-    ))
-    .into()
+    let body = row![metrics, compass]
+        .spacing(space::M)
+        .align_y(Alignment::Center)
+        .height(Length::Fill);
+    bento_card(report, IconKind::WindHaze, "WIND", body.into(), access)
 }
 
 fn build_feels_like_card<'a>(
@@ -675,7 +740,7 @@ fn build_feels_like_card<'a>(
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
     let diff = report.feels_like_c - report.current_temp_c;
-    let note = if diff <= -1.2 {
+    let reason = if diff <= -1.2 {
         "Wind is making it feel cooler."
     } else if diff >= 1.2 {
         "Humidity is making it feel warmer."
@@ -683,30 +748,30 @@ fn build_feels_like_card<'a>(
         "Similar to the actual temperature."
     };
 
-    container(
-        column![
-            bento_header(IconKind::Thermometer, "FEELS LIKE", access),
-            text(unit.whole(report.feels_like_c))
-                .size(access.px(38.0))
-                .font(theme::FONT_SEMIBOLD)
-                .line_height(1.0)
-                .color(Color::WHITE),
-            Space::with_height(Length::Fill),
-            text(note)
-                .size(access.px(13.0))
-                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.85)),
-        ]
-        .spacing(8)
-        .height(Length::Fill),
+    let body = column![
+        bento_value(unit.whole(report.feels_like_c), access),
+        text(format!("Actual: {}", unit.whole(report.current_temp_c)))
+            .size(access.px(type_scale::BODY))
+            .font(theme::FONT_SEMIBOLD)
+            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.88)),
+        Space::with_height(Length::Fill),
+        canvas(FeelsLikeBar {
+            actual_c: report.current_temp_c,
+            feels_c: report.feels_like_c,
+        })
+        .width(Length::Fill)
+        .height(Length::Fixed(20.0)),
+        bento_note(reason.to_string(), access),
+    ]
+    .spacing(space::S)
+    .height(Length::Fill);
+    bento_card(
+        report,
+        IconKind::Thermometer,
+        "FEELS LIKE",
+        body.into(),
+        access,
     )
-    .padding([15, 18])
-    .width(Length::FillPortion(1))
-    .height(Length::Fill)
-    .style(theme::weather_bento_card(
-        report.is_day,
-        access.high_contrast,
-    ))
-    .into()
 }
 
 fn build_humidity_card<'a>(
@@ -714,168 +779,97 @@ fn build_humidity_card<'a>(
     unit: TempUnit,
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
-    let dew_str = unit.whole(report.dew_point_c);
-    container(
-        column![
-            bento_header(IconKind::Droplet, "HUMIDITY", access),
-            text(format!("{}%", report.humidity_pct))
-                .size(access.px(38.0))
-                .font(theme::FONT_SEMIBOLD)
-                .line_height(1.0)
-                .color(Color::WHITE),
-            Space::with_height(Length::Fill),
-            text(format!("The dew point is {dew_str} right now."))
-                .size(access.px(13.0))
-                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.85)),
-        ]
-        .spacing(8)
-        .height(Length::Fill),
-    )
-    .padding([15, 18])
-    .width(Length::FillPortion(1))
-    .height(Length::Fill)
-    .style(theme::weather_bento_card(
-        report.is_day,
-        access.high_contrast,
-    ))
-    .into()
+    let body = column![
+        bento_value(format!("{}%", report.humidity_pct), access),
+        Space::with_height(Length::Fill),
+        canvas(LevelBar {
+            fraction: report.humidity_pct as f32 / 100.0,
+            from: Color::from_rgb8(186, 230, 253),
+            to: Color::from_rgb8(10, 132, 255),
+        })
+        .width(Length::Fill)
+        .height(Length::Fixed(20.0)),
+        bento_note(
+            format!(
+                "The dew point is {} right now.",
+                unit.whole(report.dew_point_c)
+            ),
+            access,
+        ),
+    ]
+    .spacing(space::S)
+    .height(Length::Fill);
+    bento_card(report, IconKind::Droplet, "HUMIDITY", body.into(), access)
 }
 
 fn build_pressure_card<'a>(
     report: &'a WeatherReport,
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
-    container(
-        column![
-            bento_header(IconKind::Gauge, "PRESSURE", access),
-            container(
-                canvas(PressureDialGauge {
-                    pressure_hpa: report.pressure_hpa,
-                    trend: report.pressure_trend,
-                })
-                .width(Length::Fixed(122.0))
-                .height(Length::Fixed(104.0)),
-            )
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .center_x(Length::Fill)
-            .center_y(Length::Fill),
-            row![
-                text("Low")
-                    .size(access.px(12.0))
-                    .color(Color::from_rgba(1.0, 1.0, 1.0, 0.72)),
-                Space::with_width(Length::Fill),
-                text("High")
-                    .size(access.px(12.0))
-                    .color(Color::from_rgba(1.0, 1.0, 1.0, 0.72)),
-            ],
-        ]
-        .spacing(4)
-        .height(Length::Fill),
-    )
-    .padding([15, 18])
-    .width(Length::FillPortion(1))
-    .height(Length::Fill)
-    .style(theme::weather_bento_card(
-        report.is_day,
-        access.high_contrast,
-    ))
-    .into()
+    let body = canvas(PressureDialGauge {
+        pressure_hpa: report.pressure_hpa,
+        trend: report.pressure_trend,
+        text_scale: access.px(100.0) / 100.0,
+    })
+    .width(Length::Fill)
+    .height(Length::Fill);
+    bento_card(report, IconKind::Gauge, "PRESSURE", body.into(), access)
 }
 
 fn build_precipitation_card<'a>(
     report: &'a WeatherReport,
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
-    let next_rain = report
+    let outlook = report
         .daily_10
         .iter()
         .skip(1)
         .find(|d| d.precip_prob_pct >= 40)
-        .map(|d| {
-            format!(
-                "Next rain likely on {} ({}%).",
-                d.day_label, d.precip_prob_pct
-            )
-        })
-        .unwrap_or_else(|| "Dry conditions expected over the coming days.".to_string());
+        .map(|d| format!("Next rain likely {} ({}%).", d.day_label, d.precip_prob_pct))
+        .unwrap_or_else(|| "No rain expected in the coming days.".to_string());
 
-    container(
+    let body = row![
         column![
-            bento_header(IconKind::Droplet, "PRECIPITATION", access),
-            row![
-                column![
-                    text(format!("{:.1} mm", report.precip_last_24h_mm))
-                        .size(access.px(26.0))
-                        .font(theme::FONT_SEMIBOLD)
-                        .line_height(1.0)
-                        .color(Color::WHITE),
-                    text("Today")
-                        .size(access.px(13.0))
-                        .color(Color::from_rgba(1.0, 1.0, 1.0, 0.75)),
-                ]
-                .spacing(2),
-                Space::with_width(Length::Fill),
-                text(next_rain)
-                    .size(access.px(13.0))
-                    .color(Color::from_rgba(1.0, 1.0, 1.0, 0.86)),
-            ]
-            .align_y(Alignment::Center)
-            .height(Length::Fill),
+            bento_value(format!("{:.1} mm", report.precip_last_24h_mm), access),
+            text("Today")
+                .size(access.px(type_scale::FOOTNOTE))
+                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.82)),
         ]
-        .spacing(6)
-        .height(Length::Fill),
+        .spacing(2),
+        Space::with_width(Length::Fill),
+        bento_note(outlook, access),
+    ]
+    .align_y(Alignment::Center)
+    .height(Length::Fill);
+    bento_card(
+        report,
+        IconKind::Droplet,
+        "PRECIPITATION",
+        body.into(),
+        access,
     )
-    .padding([12, 18])
-    .width(Length::FillPortion(1))
-    .height(Length::Fill)
-    .style(theme::weather_bento_card(
-        report.is_day,
-        access.high_contrast,
-    ))
-    .into()
 }
 
 fn build_visibility_card<'a>(
     report: &'a WeatherReport,
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
-    let vis_note = if report.visibility_km >= 14.0 {
-        "Perfectly clear view right now."
+    let note = if report.visibility_km >= 14.0 {
+        "Perfectly clear view."
     } else if report.visibility_km >= 8.0 {
-        "Light haze slightly reducing distance view."
+        "Light haze is reducing the view."
     } else {
-        "Reduced visibility due to mist or rain."
+        "Mist or rain is reducing visibility."
     };
 
-    container(
-        column![
-            bento_header(IconKind::Eye, "VISIBILITY", access),
-            row![
-                text(format!("{:.0} km", report.visibility_km))
-                    .size(access.px(26.0))
-                    .font(theme::FONT_SEMIBOLD)
-                    .line_height(1.0)
-                    .color(Color::WHITE),
-                Space::with_width(Length::Fill),
-                text(vis_note)
-                    .size(access.px(13.0))
-                    .color(Color::from_rgba(1.0, 1.0, 1.0, 0.86)),
-            ]
-            .align_y(Alignment::Center)
-            .height(Length::Fill),
-        ]
-        .spacing(6)
-        .height(Length::Fill),
-    )
-    .padding([12, 18])
-    .width(Length::FillPortion(1))
-    .height(Length::Fill)
-    .style(theme::weather_bento_card(
-        report.is_day,
-        access.high_contrast,
-    ))
-    .into()
+    let body = row![
+        bento_value(format!("{:.0} km", report.visibility_km), access),
+        Space::with_width(Length::Fill),
+        bento_note(note.to_string(), access),
+    ]
+    .align_y(Alignment::Center)
+    .height(Length::Fill);
+    bento_card(report, IconKind::Eye, "VISIBILITY", body.into(), access)
 }
 
 fn bento_header<'a>(
@@ -883,7 +877,7 @@ fn bento_header<'a>(
     label: &'static str,
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
-    let tint = Color::from_rgba(1.0, 1.0, 1.0, 0.68);
+    let tint = Color::from_rgba(1.0, 1.0, 1.0, 0.82);
     row![
         icon(ic, 14.0, tint),
         text(label)
