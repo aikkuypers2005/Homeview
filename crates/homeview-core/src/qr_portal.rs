@@ -1,20 +1,146 @@
+//! Local pairing portal.
+//!
+//! While a setup screen is open on the display, this serves a small phone-friendly page on the
+//! LAN so setup details can be typed on a phone instead of the wall panel. It records which
+//! account or device each integration should use. It does **not** sign in to any third-party
+//! service and never asks for or stores a password.
+//!
+//! Every request must carry the short-lived code shown in the QR on the display.
+
 use std::collections::HashMap;
 use std::net::UdpSocket;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::Local;
 use qrcode::{Color as QrColor, QrCode};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
 
 use crate::accounts::{AccountStore, ConnectedAccount, IntegrationApp, PairingSession};
 use crate::events::{EventBus, HomeEvent};
 use crate::models::RgbaFrame;
 
 pub const DEFAULT_PORTAL_PORT: u16 = 8900;
+/// A pairing code stops working this long after it was shown.
+pub const CODE_LIFETIME: Duration = Duration::from_secs(600);
+/// After this many wrong guesses a code is thrown away and a new QR must be generated.
+pub const MAX_FAILED_ATTEMPTS: u8 = 5;
+const MAX_FIELD_CHARS: usize = 80;
 
-/// Detects the primary outbound LAN IPv4 address without sending any network packets.
+/// What a pairing code grants access to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PairingTarget {
+    /// The index page listing every integration.
+    Hub,
+    App(IntegrationApp),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeCheck {
+    Valid,
+    Expired,
+    Wrong,
+}
+
+struct IssuedCode {
+    code: String,
+    issued_at: Instant,
+    failed_attempts: u8,
+}
+
+/// The codes currently shown on the display. Shared between the UI side and the portal.
+#[derive(Default)]
+pub struct PairingRegistry {
+    codes: HashMap<PairingTarget, IssuedCode>,
+}
+
+pub type SharedPairing = Arc<Mutex<PairingRegistry>>;
+
+impl PairingRegistry {
+    /// Issues a fresh code for `target`, replacing any earlier one.
+    pub fn issue(&mut self, target: PairingTarget) -> String {
+        self.issue_at(target, Instant::now())
+    }
+
+    pub fn issue_at(&mut self, target: PairingTarget, now: Instant) -> String {
+        let code = random_six_digits();
+        self.codes.insert(
+            target,
+            IssuedCode {
+                code: code.clone(),
+                issued_at: now,
+                failed_attempts: 0,
+            },
+        );
+        code
+    }
+
+    /// The live code for `target`, if one has been issued and has not expired.
+    pub fn current(&self, target: PairingTarget) -> Option<String> {
+        self.codes
+            .get(&target)
+            .filter(|c| c.issued_at.elapsed() < CODE_LIFETIME)
+            .map(|c| c.code.clone())
+    }
+
+    pub fn check(&mut self, target: PairingTarget, presented: &str) -> CodeCheck {
+        self.check_at(target, presented, Instant::now())
+    }
+
+    /// Validates a presented code. Wrong guesses are counted; too many discard the code.
+    pub fn check_at(&mut self, target: PairingTarget, presented: &str, now: Instant) -> CodeCheck {
+        let Some(issued) = self.codes.get_mut(&target) else {
+            return CodeCheck::Wrong;
+        };
+        if now.saturating_duration_since(issued.issued_at) >= CODE_LIFETIME {
+            self.codes.remove(&target);
+            return CodeCheck::Expired;
+        }
+        if constant_time_eq(issued.code.as_bytes(), presented.trim().as_bytes()) {
+            return CodeCheck::Valid;
+        }
+        issued.failed_attempts += 1;
+        if issued.failed_attempts >= MAX_FAILED_ATTEMPTS {
+            self.codes.remove(&target);
+        }
+        CodeCheck::Wrong
+    }
+
+    /// Codes are single-use: call this once a submission has been accepted.
+    pub fn consume(&mut self, target: PairingTarget) {
+        self.codes.remove(&target);
+    }
+
+    pub fn clear(&mut self) {
+        self.codes.clear();
+    }
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// Six random digits from the OS-seeded hasher state.
+///
+/// This guards a short-lived, attempt-limited LAN pairing step; it is not a cryptographic secret.
+fn random_six_digits() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    hasher.write_u128(nanos);
+    format!("{:06}", hasher.finish() % 1_000_000)
+}
+
+/// Finds the primary LAN IPv4 address. Connecting a UDP socket sends no packets.
 pub fn detect_lan_ipv4() -> String {
     if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
         if sock.connect("8.8.8.8:80").is_ok() {
@@ -29,12 +155,11 @@ pub fn detect_lan_ipv4() -> String {
     "127.0.0.1".to_string()
 }
 
-/// Renders a high-contrast QR code (`#111114` modules on `#FFFFFF` quiet zone) into an `RgbaFrame`.
+/// Renders `payload` as a dark-on-white QR code with a quiet zone, `target_px` square.
 pub fn render_qr_rgba(payload: &str, target_px: u32) -> RgbaFrame {
     let size = target_px.max(120);
     let Ok(code) = QrCode::new(payload.as_bytes()) else {
-        let fallback = vec![255u8; (size * size * 4) as usize];
-        return RgbaFrame::new(size, size, fallback);
+        return RgbaFrame::new(size, size, vec![255u8; (size * size * 4) as usize]);
     };
 
     let modules_w = code.width() as u32;
@@ -47,29 +172,18 @@ pub fn render_qr_rgba(payload: &str, target_px: u32) -> RgbaFrame {
         let my = (py * total_modules) / size;
         for px in 0..size {
             let mx = (px * total_modules) / size;
-            let is_dark = if mx >= quiet_modules
+            let inside = mx >= quiet_modules
                 && my >= quiet_modules
                 && mx < quiet_modules + modules_w
-                && my < quiet_modules + modules_w
-            {
+                && my < quiet_modules + modules_w;
+            let is_dark = inside && {
                 let qx = (mx - quiet_modules) as usize;
                 let qy = (my - quiet_modules) as usize;
                 colors[qy * (modules_w as usize) + qx] == QrColor::Dark
-            } else {
-                false
             };
-
-            let idx = ((py * size + px) * 4) as usize;
             if is_dark {
-                buf[idx] = 14;
-                buf[idx + 1] = 15;
-                buf[idx + 2] = 20;
-                buf[idx + 3] = 255;
-            } else {
-                buf[idx] = 255;
-                buf[idx + 1] = 255;
-                buf[idx + 2] = 255;
-                buf[idx + 3] = 255;
+                let idx = ((py * size + px) * 4) as usize;
+                buf[idx..idx + 3].copy_from_slice(&[14, 15, 20]);
             }
         }
     }
@@ -77,111 +191,134 @@ pub fn render_qr_rgba(payload: &str, target_px: u32) -> RgbaFrame {
     RgbaFrame::new(size, size, buf)
 }
 
+pub fn pairing_url(app: IntegrationApp, lan_ip: &str, port: u16, code: &str) -> String {
+    format!("http://{lan_ip}:{port}/pair/{}?code={code}", app.slug())
+}
+
+pub fn hub_url(lan_ip: &str, port: u16, code: &str) -> String {
+    format!("http://{lan_ip}:{port}/?code={code}")
+}
+
 pub fn build_pairing_session(
     app: IntegrationApp,
     lan_ip: &str,
     port: u16,
-    nonce: u64,
+    code: &str,
 ) -> PairingSession {
-    let hash_seed = (nonce.wrapping_mul(6364136223846793005))
-        .wrapping_add((app as u64 + 1) * 1442695040888963407);
-    let six_digit = 100_000 + (hash_seed % 900_000);
-    let code = format!("{six_digit:06}");
-    let pair_url = format!("http://{lan_ip}:{port}/pair/{}?code={code}", app.slug());
+    let pair_url = pairing_url(app, lan_ip, port, code);
     let qr_frame = render_qr_rgba(&pair_url, 240);
-
     PairingSession {
         app,
-        code,
+        code: code.to_string(),
         pair_url,
         qr_frame,
     }
 }
 
-pub fn build_all_pairing_sessions(
-    lan_ip: &str,
-    port: u16,
-    nonce: u64,
-) -> HashMap<IntegrationApp, PairingSession> {
-    IntegrationApp::ALL
-        .into_iter()
-        .map(|app| (app, build_pairing_session(app, lan_ip, port, nonce)))
-        .collect()
-}
-
-/// Spawns the lightweight local Wi-Fi QR pairing HTTP server on `0.0.0.0:{port}`.
-/// Scanning a QR code on iPhone/Android opens an Apple-styled mobile login/setup sheet
-/// that saves credentials directly to `AccountStore` and updates the touchscreen live.
+/// Runs the pairing portal on `0.0.0.0:{port}` only while `active` is `true`.
+///
+/// The listener is dropped as soon as `active` goes back to `false`, so the port is closed
+/// whenever no setup screen is showing.
 pub fn spawn_qr_portal_server(
     port: u16,
     store: Arc<Mutex<AccountStore>>,
-    store_path: PathBuf,
+    store_path: Option<PathBuf>,
+    pairing: SharedPairing,
+    mut active: watch::Receiver<bool>,
     bus: EventBus,
 ) {
     tokio::spawn(async move {
         let bind_addr = format!("0.0.0.0:{port}");
-        let listener = match TcpListener::bind(&bind_addr).await {
-            Ok(l) => {
-                tracing::info!("Local QR Pairing Portal listening on http://{bind_addr}");
-                l
-            }
-            Err(err) => {
-                tracing::warn!("Could not bind QR Pairing Portal on {bind_addr}: {err}");
-                return;
-            }
-        };
-
         loop {
-            let Ok((stream, _peer)) = listener.accept().await else {
-                continue;
+            while !*active.borrow() {
+                if active.changed().await.is_err() {
+                    return;
+                }
+            }
+
+            let listener = match TcpListener::bind(&bind_addr).await {
+                Ok(l) => {
+                    tracing::info!("Pairing portal open on http://{bind_addr}");
+                    l
+                }
+                Err(err) => {
+                    tracing::warn!("Could not open pairing portal on {bind_addr}: {err}");
+                    if active.changed().await.is_err() {
+                        return;
+                    }
+                    continue;
+                }
             };
-            let store = Arc::clone(&store);
-            let store_path = store_path.clone();
-            let bus = bus.clone();
-            tokio::spawn(async move {
-                let _ = handle_http_connection(stream, store, store_path, bus).await;
-            });
+
+            loop {
+                tokio::select! {
+                    accepted = listener.accept() => {
+                        let Ok((stream, _peer)) = accepted else { continue };
+                        let store = Arc::clone(&store);
+                        let store_path = store_path.clone();
+                        let pairing = Arc::clone(&pairing);
+                        let bus = bus.clone();
+                        tokio::spawn(async move {
+                            let served = tokio::time::timeout(
+                                Duration::from_secs(10),
+                                handle_http_connection(stream, store, store_path, pairing, bus),
+                            )
+                            .await;
+                            if let Ok(Err(err)) = served {
+                                tracing::debug!("Pairing portal request failed: {err:#}");
+                            }
+                        });
+                    }
+                    changed = active.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                        if !*active.borrow() {
+                            break;
+                        }
+                    }
+                }
+            }
+            tracing::info!("Pairing portal closed");
         }
     });
 }
 
-async fn handle_http_connection(
-    mut stream: TcpStream,
-    store: Arc<Mutex<AccountStore>>,
-    store_path: PathBuf,
-    bus: EventBus,
-) -> anyhow::Result<()> {
+struct HttpRequest {
+    method: String,
+    path: String,
+    query: HashMap<String, String>,
+    body: String,
+}
+
+async fn read_http_request(stream: &mut TcpStream) -> anyhow::Result<Option<HttpRequest>> {
     let mut buf = Vec::with_capacity(4096);
     let mut temp = [0u8; 2048];
-    let header_end;
-
-    loop {
+    let header_end = loop {
         let n = stream.read(&mut temp).await?;
         if n == 0 {
-            return Ok(());
+            return Ok(None);
         }
         buf.extend_from_slice(&temp[..n]);
         if let Some(pos) = find_subslice(&buf, b"\r\n\r\n") {
-            header_end = pos + 4;
-            break;
+            break pos + 4;
         }
         if buf.len() > 16_384 {
-            return Ok(());
+            return Ok(None);
         }
-    }
+    };
 
     let header_str = String::from_utf8_lossy(&buf[..header_end]).to_string();
     let mut lines = header_str.lines();
-    let req_line = lines.next().unwrap_or("");
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next().unwrap_or("GET");
-    let raw_target = parts.next().unwrap_or("/");
+    let mut parts = lines.next().unwrap_or("").split_whitespace();
+    let method = parts.next().unwrap_or("GET").to_string();
+    let raw_target = parts.next().unwrap_or("/").to_string();
 
     let mut content_length = 0usize;
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
             if k.trim().eq_ignore_ascii_case("content-length") {
-                content_length = v.trim().parse::<usize>().unwrap_or(0).min(32_768);
+                content_length = v.trim().parse::<usize>().unwrap_or(0).min(8_192);
             }
         }
     }
@@ -194,69 +331,119 @@ async fn handle_http_connection(
         buf.extend_from_slice(&temp[..n]);
     }
 
-    let body_str = if buf.len() > header_end {
-        String::from_utf8_lossy(&buf[header_end..(header_end + content_length).min(buf.len())])
-            .to_string()
-    } else {
-        String::new()
+    let body_end = (header_end + content_length).min(buf.len());
+    let body = String::from_utf8_lossy(&buf[header_end..body_end]).to_string();
+    let (path, query) = raw_target.split_once('?').unwrap_or((&raw_target, ""));
+
+    Ok(Some(HttpRequest {
+        method,
+        path: path.to_string(),
+        query: parse_form_urlencoded(query),
+        body,
+    }))
+}
+
+async fn handle_http_connection(
+    mut stream: TcpStream,
+    store: Arc<Mutex<AccountStore>>,
+    store_path: Option<PathBuf>,
+    pairing: SharedPairing,
+    bus: EventBus,
+) -> anyhow::Result<()> {
+    let Some(req) = read_http_request(&mut stream).await? else {
+        return Ok(());
     };
 
-    let (path, query) = raw_target.split_once('?').unwrap_or((raw_target, ""));
-    let query_map = parse_form_urlencoded(query);
-    let trimmed = path.trim_matches('/');
+    let trimmed = req.path.trim_matches('/');
     let segs: Vec<&str> = if trimmed.is_empty() {
         Vec::new()
     } else {
         trimmed.split('/').collect()
     };
+    let query_code = req.query.get("code").cloned().unwrap_or_default();
 
-    match (method, segs.as_slice()) {
+    let (status, html) = match (req.method.as_str(), segs.as_slice()) {
         ("GET", []) => {
-            let html = render_portal_index_html();
-            write_html_response(&mut stream, "200 OK", &html).await?;
-        }
-        ("GET", ["pair", slug]) => {
-            if let Some(app) = IntegrationApp::from_slug(slug) {
-                let code = query_map
-                    .get("code")
-                    .cloned()
-                    .unwrap_or_else(|| "------".to_string());
-                let html = render_pair_form_html(app, &code);
-                write_html_response(&mut stream, "200 OK", &html).await?;
-            } else {
-                write_html_response(&mut stream, "404 Not Found", "<h1>Unknown App</h1>").await?;
+            let mut reg = pairing.lock().expect("pairing registry poisoned");
+            match reg.check(PairingTarget::Hub, &query_code) {
+                CodeCheck::Valid => {
+                    // Each link carries that integration's own code.
+                    let links: Vec<(IntegrationApp, String)> = IntegrationApp::ALL
+                        .into_iter()
+                        .map(|app| {
+                            let target = PairingTarget::App(app);
+                            let code = reg.current(target).unwrap_or_else(|| reg.issue(target));
+                            (app, code)
+                        })
+                        .collect();
+                    ("200 OK", render_portal_index_html(&links))
+                }
+                other => ("403 Forbidden", render_code_problem_html(other)),
             }
         }
-        ("POST", ["pair", slug, "submit"]) => {
-            if let Some(app) = IntegrationApp::from_slug(slug) {
-                let form = parse_form_urlencoded(&body_str);
-                let account = account_from_portal_form(app, &form);
-                let snapshot = {
-                    let mut guard = store.lock().expect("account store poisoned");
-                    guard.set_account(account.clone());
-                    if let Err(err) = guard.save_to_path(&store_path) {
-                        tracing::warn!("Failed saving {}: {:#}", store_path.display(), err);
-                    }
-                    guard.clone()
-                };
-                bus.publish_event(HomeEvent::AccountsUpdated(snapshot));
-                let html = render_success_html(&account);
-                write_html_response(&mut stream, "200 OK", &html).await?;
-            } else {
-                write_html_response(&mut stream, "404 Not Found", "<h1>Unknown App</h1>").await?;
+        ("GET", ["pair", slug]) => match IntegrationApp::from_slug(slug) {
+            Some(app) => {
+                let check = pairing
+                    .lock()
+                    .expect("pairing registry poisoned")
+                    .check(PairingTarget::App(app), &query_code);
+                match check {
+                    CodeCheck::Valid => ("200 OK", render_pair_form_html(app, &query_code)),
+                    other => ("403 Forbidden", render_code_problem_html(other)),
+                }
             }
-        }
-        _ => {
-            write_html_response(
-                &mut stream,
+            None => (
                 "404 Not Found",
-                "<h1>Homeview Local Pairing Portal</h1><p>Scan a QR code from Settings on your Homeview display.</p>",
-            )
-            .await?;
-        }
-    }
+                render_message_html("Unknown integration", ""),
+            ),
+        },
+        ("POST", ["pair", slug, "submit"]) => match IntegrationApp::from_slug(slug) {
+            Some(app) => {
+                let form = parse_form_urlencoded(&req.body);
+                let presented = form.get("code").cloned().unwrap_or_default();
+                let target = PairingTarget::App(app);
+                let check = {
+                    let mut reg = pairing.lock().expect("pairing registry poisoned");
+                    let check = reg.check(target, &presented);
+                    if check == CodeCheck::Valid {
+                        reg.consume(target);
+                    }
+                    check
+                };
+                match check {
+                    CodeCheck::Valid => {
+                        let account = account_from_portal_form(app, &form);
+                        let snapshot = {
+                            let mut guard = store.lock().expect("account store poisoned");
+                            guard.set_account(account.clone());
+                            if let Some(path) = &store_path {
+                                if let Err(err) = guard.save_to_path(path) {
+                                    tracing::warn!("Failed saving {}: {:#}", path.display(), err);
+                                }
+                            }
+                            guard.clone()
+                        };
+                        bus.publish_event(HomeEvent::AccountsUpdated(snapshot));
+                        ("200 OK", render_success_html(&account))
+                    }
+                    other => ("403 Forbidden", render_code_problem_html(other)),
+                }
+            }
+            None => (
+                "404 Not Found",
+                render_message_html("Unknown integration", ""),
+            ),
+        },
+        _ => (
+            "404 Not Found",
+            render_message_html(
+                "Homeview setup",
+                "Open Settings on your Homeview display and scan the code shown there.",
+            ),
+        ),
+    };
 
-    Ok(())
+    write_html_response(&mut stream, status, &html).await
 }
 
 async fn write_html_response(
@@ -266,7 +453,8 @@ async fn write_html_response(
 ) -> anyhow::Result<()> {
     let bytes = html.as_bytes();
     let header = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\
+         Connection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n\r\n",
         bytes.len()
     );
     stream.write_all(header.as_bytes()).await?;
@@ -328,26 +516,31 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
+/// Builds the saved setup details from a submitted form. Blank fields fall back to placeholders
+/// and every field is length-limited.
 pub fn account_from_portal_form(
     app: IntegrationApp,
     form: &HashMap<String, String>,
 ) -> ConnectedAccount {
-    let sample = app.sample_connected_account();
-    let non_empty = |key: &str, fallback: &str| -> String {
-        form.get(key)
+    let field = |key: &str, fallback: &str| -> String {
+        let value = form
+            .get(key)
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
-            .unwrap_or(fallback)
-            .to_string()
+            .unwrap_or(fallback);
+        value
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(MAX_FIELD_CHARS)
+            .collect()
     };
 
     ConnectedAccount {
         app,
-        display_name: non_empty("display_name", &sample.display_name),
-        account_id: non_empty("account_id", &sample.account_id),
-        plan_or_detail: non_empty("plan_or_detail", &sample.plan_or_detail),
+        display_name: field("display_name", app.title()),
+        account_id: field("account_id", "Not provided"),
+        plan_or_detail: field("plan_or_detail", "Not provided"),
         connected_at: Local::now().format("%b %-d, %Y · %H:%M").to_string(),
-        auth_secret: non_empty("auth_secret", "local_qr_paired_session"),
     }
 }
 
@@ -356,171 +549,183 @@ fn html_escape(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+        .replace('\'', "&#39;")
 }
 
-fn render_portal_index_html() -> String {
-    let items: String = IntegrationApp::ALL
+const PAGE_STYLE: &str = r#"
+*{box-sizing:border-box;}
+body{margin:0;padding:24px 16px 40px;background:#000;color:#f5f7fa;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;}
+.wrap{max-width:440px;margin:0 auto;}
+h1{font-size:28px;margin:0 0 6px;letter-spacing:-0.4px;}
+.sub{color:#98989f;font-size:15px;line-height:1.45;margin:0 0 22px;}
+.group-label{color:#8e8e93;font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:0.6px;margin:18px 0 8px 14px;}
+.card{background:#1c1c1e;border-radius:16px;padding:4px 16px;overflow:hidden;}
+.field{padding:12px 0;border-bottom:1px solid rgba(255,255,255,0.08);}
+.field:last-child{border-bottom:none;}
+label{display:block;color:#98989f;font-size:12px;font-weight:600;margin-bottom:5px;}
+input{width:100%;background:transparent;border:none;color:#fff;font-size:16px;outline:none;padding:2px 0;}
+button{margin-top:24px;width:100%;padding:16px;border:none;border-radius:14px;font-size:17px;font-weight:700;cursor:pointer;}
+.row{display:flex;justify-content:space-between;align-items:center;padding:16px 2px;color:#fff;text-decoration:none;border-bottom:1px solid rgba(255,255,255,0.08);font-weight:600;}
+.row:last-child{border-bottom:none;}
+.chev{color:#8e8e93;font-size:22px;}
+.foot{margin-top:16px;color:#8e8e93;font-size:13px;text-align:center;line-height:1.45;}
+.center{text-align:center;padding-top:32px;}
+.ok{width:64px;height:64px;border-radius:999px;background:#30d158;color:#051409;font-size:34px;font-weight:800;line-height:64px;margin:0 auto 18px;}
+.acct{margin-top:18px;padding:12px 16px;border-radius:12px;background:#2c2c2e;color:#fff;font-weight:600;font-size:15px;}
+"#;
+
+fn page(title: &str, body: &str) -> String {
+    format!(
+        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+         <title>{}</title><style>{PAGE_STYLE}</style></head><body><div class=\"wrap\">{body}</div></body></html>",
+        html_escape(title)
+    )
+}
+
+fn render_message_html(heading: &str, detail: &str) -> String {
+    page(
+        heading,
+        &format!(
+            "<div class=\"center\"><h1>{}</h1><p class=\"sub\">{}</p></div>",
+            html_escape(heading),
+            html_escape(detail)
+        ),
+    )
+}
+
+fn render_code_problem_html(check: CodeCheck) -> String {
+    let (heading, detail) = match check {
+        CodeCheck::Expired => (
+            "This code has expired",
+            "Tap New QR Code on your Homeview display, then scan again.",
+        ),
+        _ => (
+            "This code isn't valid",
+            "Scan the QR code currently shown on your Homeview display.",
+        ),
+    };
+    render_message_html(heading, detail)
+}
+
+fn render_portal_index_html(links: &[(IntegrationApp, String)]) -> String {
+    let items: String = links
         .iter()
-        .map(|app| {
+        .map(|(app, code)| {
             format!(
-                r#"<a class="row" href="/pair/{slug}?code=LOCAL"><span>{title}</span><span class="chev">›</span></a>"#,
-                slug = app.slug(),
-                title = app.title()
+                "<a class=\"row\" href=\"/pair/{}?code={}\"><span>{}</span><span class=\"chev\">›</span></a>",
+                app.slug(),
+                html_escape(code),
+                html_escape(app.title())
             )
         })
         .collect();
 
-    format!(
-        r#"<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Homeview Setup</title>
-<style>
-body{{margin:0;padding:24px 18px;background:#000;color:#f5f7fa;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;}}
-.wrap{{max-width:440px;margin:0 auto;}}
-h1{{font-size:28px;margin:8px 0 6px;}}
-p{{color:#98989f;font-size:15px;margin:0 0 22px;}}
-.card{{background:#1c1c1e;border-radius:16px;overflow:hidden;}}
-.row{{display:flex;justify-content:space-between;align-items:center;padding:16px 18px;color:#fff;text-decoration:none;border-bottom:1px solid rgba(255,255,255,0.08);font-weight:600;}}
-.row:last-child{{border-bottom:none;}}
-.chev{{color:#8e8e93;font-size:22px;}}
-</style></head>
-<body><div class="wrap">
-<h1>Homeview Pairing</h1>
-<p>Select an integration on your local Wi-Fi network to sign in or pair with your 10.1" Homeview display.</p>
-<div class="card">{items}</div>
-</div></body></html>"#
+    page(
+        "Homeview Setup",
+        &format!(
+            "<h1>Homeview Setup</h1>\
+             <p class=\"sub\">Choose what to set up on your Homeview display.</p>\
+             <div class=\"card\">{items}</div>"
+        ),
     )
 }
 
 fn render_pair_form_html(app: IntegrationApp, code: &str) -> String {
-    let (accent, f1_label, f1_ph, f2_label, f2_ph, f3_label, f3_ph, secret_label, cta) = match app {
+    let (accent, on_accent, f1_label, f1_ph, f2_label, f2_ph, f3_label, f3_ph) = match app {
         IntegrationApp::Spotify => (
             "#1ED760",
-            "Display Name",
-            "Aik Kuypers",
+            "#08100A",
+            "Your Name",
+            "Name shown on the display",
             "Spotify Account Email",
             "you@example.com",
-            "Subscription Tier",
+            "Plan",
             "Spotify Premium",
-            "OAuth Refresh Token (Optional)",
-            "Sign In to Spotify",
         ),
         IntegrationApp::Sonos => (
             "#0A84FF",
-            "Soundbar / Room Name",
-            "Living Room Sonos Arc",
-            "Sonos Speaker IP",
-            "192.168.1.60:1400",
-            "Output Configuration",
-            "Sonos S2 · HDMI eARC + Spotify",
-            "Household ID (Optional)",
-            "Link Sonos Soundbar",
+            "#FFFFFF",
+            "Speaker Name",
+            "Living Room Soundbar",
+            "Speaker IP Address",
+            "192.168.1.60",
+            "Notes",
+            "Optional",
         ),
         IntegrationApp::Eufy => (
             "#0A84FF",
-            "HomeBase / Account Name",
-            "HomeBase 3 Security",
-            "Anker / Eufy Email",
+            "#FFFFFF",
+            "Home Name",
+            "Home",
+            "Eufy Account Email",
             "you@example.com",
-            "Cameras Summary",
-            "Front Doorbell + Garden Cam",
-            "Eufy Password or WebSocket Token",
-            "Sign In to Eufy Security",
+            "Cameras",
+            "Front Doorbell, Garden",
         ),
         IntegrationApp::PhilipsHue => (
             "#FF9F0A",
-            "Hue Bridge Name",
-            "Philips Hue Bridge",
-            "Hue Bridge Local IP",
+            "#1A1200",
+            "Bridge Name",
+            "Hue Bridge",
+            "Bridge IP Address",
             "192.168.1.50",
-            "Lighting Zone Summary",
-            "Hue CLIP v2 Local HTTPS",
-            "Hue Application Key (or press Bridge button)",
-            "Pair Philips Hue Bridge",
+            "Notes",
+            "Optional",
         ),
         IntegrationApp::Wiz => (
             "#32ADE6",
-            "WiZ Home / Mesh Name",
-            "WiZ Home Mesh",
-            "UDP Broadcast Address",
-            "255.255.255.255:38899",
-            "Bulb Group",
-            "Local Wi-Fi UDP Smart Bulbs",
-            "Optional Room Filter",
-            "Connect WiZ Lights",
+            "#FFFFFF",
+            "Home Name",
+            "Home",
+            "Broadcast Address",
+            "192.168.1.255",
+            "Notes",
+            "Optional",
         ),
     };
 
-    let text_on_accent = if app == IntegrationApp::Spotify || app == IntegrationApp::PhilipsHue {
-        "#08100A"
-    } else {
-        "#FFFFFF"
+    let field = |label: &str, name: &str, placeholder: &str, required: bool| {
+        format!(
+            "<div class=\"field\"><label>{}</label><input name=\"{name}\" placeholder=\"{}\" maxlength=\"{MAX_FIELD_CHARS}\" autocomplete=\"off\"{}></div>",
+            html_escape(label),
+            html_escape(placeholder),
+            if required { " required" } else { "" }
+        )
     };
 
-    format!(
-        r#"<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Sign In · {title}</title>
-<style>
-*{{box-sizing:border-box;}}
-body{{margin:0;padding:24px 16px 40px;background:#000;color:#f5f7fa;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;}}
-.wrap{{max-width:440px;margin:0 auto;}}
-.badge{{display:inline-block;padding:5px 12px;border-radius:999px;background:#1c1c1e;color:#98989f;font-size:13px;font-weight:600;margin-bottom:12px;}}
-h1{{font-size:28px;margin:0 0 6px;letter-spacing:-0.4px;}}
-.sub{{color:#98989f;font-size:15px;line-height:1.45;margin:0 0 22px;}}
-.group-label{{color:#8e8e93;font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:0.6px;margin:18px 0 8px 14px;}}
-.card{{background:#1c1c1e;border-radius:16px;padding:4px 16px;}}
-.field{{padding:12px 0;border-bottom:1px solid rgba(255,255,255,0.08);}}
-.field:last-child{{border-bottom:none;}}
-label{{display:block;color:#98989f;font-size:12px;font-weight:600;margin-bottom:5px;}}
-input{{width:100%;background:transparent;border:none;color:#fff;font-size:16px;outline:none;padding:2px 0;}}
-button{{margin-top:24px;width:100%;padding:16px;border:none;border-radius:14px;background:{accent};color:{text_on_accent};font-size:17px;font-weight:700;cursor:pointer;}}
-.foot{{margin-top:16px;color:#636366;font-size:12px;text-align:center;line-height:1.4;}}
-</style></head>
-<body><div class="wrap">
-<div class="badge">Homeview Local Wi-Fi · Code {code}</div>
-<h1>{title}</h1>
-<p class="sub">{subtitle}</p>
-<form method="POST" action="/pair/{slug}/submit">
-  <div class="group-label">Account Details</div>
-  <div class="card">
-    <div class="field"><label>{f1_label}</label><input name="display_name" placeholder="{f1_ph}" required></div>
-    <div class="field"><label>{f2_label}</label><input name="account_id" placeholder="{f2_ph}" required></div>
-    <div class="field"><label>{f3_label}</label><input name="plan_or_detail" value="{f3_ph}"></div>
-    <div class="field"><label>{secret_label}</label><input type="password" name="auth_secret" placeholder="Stored locally on Raspberry Pi"></div>
-  </div>
-  <button type="submit">{cta}</button>
-</form>
-<div class="foot">Direct LAN connection to your Homeview display. Credentials never leave your home network.</div>
-</div></body></html>"#,
-        title = html_escape(app.title()),
-        subtitle = html_escape(app.subtitle()),
-        slug = app.slug(),
-        code = html_escape(code),
+    page(
+        &format!("Set Up {}", app.title()),
+        &format!(
+            "<h1>{title}</h1>\
+             <p class=\"sub\">Tell your Homeview display which {title} setup to use.</p>\
+             <form method=\"POST\" action=\"/pair/{slug}/submit\">\
+             <input type=\"hidden\" name=\"code\" value=\"{code}\">\
+             <div class=\"group-label\">Details</div>\
+             <div class=\"card\">{f1}{f2}{f3}</div>\
+             <button type=\"submit\" style=\"background:{accent};color:{on_accent}\">Save</button>\
+             </form>\
+             <div class=\"foot\">These details are stored only on your Homeview display. \
+             No password is needed, and none is stored.</div>",
+            title = html_escape(app.title()),
+            slug = app.slug(),
+            code = html_escape(code),
+            f1 = field(f1_label, "display_name", f1_ph, true),
+            f2 = field(f2_label, "account_id", f2_ph, true),
+            f3 = field(f3_label, "plan_or_detail", f3_ph, false),
+        ),
     )
 }
 
 fn render_success_html(account: &ConnectedAccount) -> String {
-    format!(
-        r#"<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Connected · {app}</title>
-<style>
-body{{margin:0;padding:48px 20px;background:#000;color:#f5f7fa;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;text-align:center;}}
-.wrap{{max-width:400px;margin:0 auto;background:#1c1c1e;border-radius:22px;padding:32px 24px;}}
-.ok{{width:64px;height:64px;border-radius:999px;background:#30d158;color:#051409;font-size:34px;font-weight:800;line-height:64px;margin:0 auto 18px;}}
-h1{{font-size:24px;margin:0 0 8px;}}
-p{{color:#98989f;font-size:15px;line-height:1.45;margin:0;}}
-.acct{{margin-top:18px;padding:12px 16px;border-radius:12px;background:#2c2c2e;color:#fff;font-weight:600;font-size:15px;}}
-</style></head>
-<body><div class="wrap">
-<div class="ok">✓</div>
-<h1>{app} Connected</h1>
-<p>Your Homeview 10.1" display has been updated automatically. You may close this tab on your phone.</p>
-<div class="acct">{name} · {id}</div>
-</div></body></html>"#,
-        app = html_escape(account.app.title()),
-        name = html_escape(&account.display_name),
-        id = html_escape(&account.account_id),
+    page(
+        "Saved",
+        &format!(
+            "<div class=\"center\"><div class=\"ok\">✓</div><h1>Saved</h1>\
+             <p class=\"sub\">Your Homeview display has been updated. You can close this page.</p>\
+             <div class=\"acct\">{} · {}</div></div>",
+            html_escape(&account.display_name),
+            html_escape(&account.account_id)
+        ),
     )
 }

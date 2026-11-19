@@ -155,9 +155,27 @@ fn build_top_header<'a>(
     .style(frosted_pill_style)
     .on_press(Message::OpenLightsOverview);
 
+    // Device data comes from the built-in simulator in this build; say so on the Home Screen.
+    let preview_chip = container(
+        text("Preview data")
+            .size(access.px(13.0))
+            .font(theme::FONT_SEMIBOLD)
+            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.86)),
+    )
+    .padding([9, 14])
+    .style(|_theme| container::Style {
+        background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.30))),
+        border: Border {
+            radius: 999.0.into(),
+            ..Border::default()
+        },
+        ..container::Style::default()
+    });
+
     row![
         clock_col,
         Space::with_width(Length::Fill),
+        preview_chip,
         sonos_pill,
         lights_pill,
     ]
@@ -176,9 +194,9 @@ fn build_apple_weather_widget_panel<'a>(
     let is_rainy = weather.condition.precip_intensity() > 0.0
         || matches!(weather.condition, WeatherCondition::Cloudy);
 
-    let cur_str = format!("{:.0}°", unit.convert(weather.current_temp_c));
-    let hi_str = format!("{:.0}°", unit.convert(weather.high_c));
-    let lo_str = format!("{:.0}°", unit.convert(weather.low_c));
+    let cur_str = unit.whole(weather.current_temp_c);
+    let hi_str = unit.whole(weather.high_c);
+    let lo_str = unit.whole(weather.low_c);
 
     // Top row: Location + Big Thin Temp on left, Condition Glyph + Condition + H/L on right
     let top_hero = row![
@@ -241,7 +259,7 @@ fn build_apple_weather_widget_panel<'a>(
         let bot = match item.solar_event {
             Some(SolarEventKind::Sunrise) => "Sunrise".to_string(),
             Some(SolarEventKind::Sunset) => "Sunset".to_string(),
-            None => format!("{:.0}°", unit.convert(item.temp_c)),
+            None => unit.whole(item.temp_c),
         };
 
         hourly_strip = hourly_strip.push(
@@ -308,14 +326,14 @@ fn build_apple_weather_widget_panel<'a>(
                         .color(Color::WHITE)
                         .width(Length::Fixed(64.0)),
                     rain_or_icon,
-                    text(format!("{:.0}°", unit.convert(day.low_c)))
+                    text(unit.whole(day.low_c))
                         .size(access.px(16.0))
                         .font(theme::FONT_SEMIBOLD)
                         .color(Color::from_rgba(1.0, 1.0, 1.0, 0.72))
                         .width(Length::Fixed(40.0))
                         .align_x(Alignment::End),
                     range_bar,
-                    text(format!("{:.0}°", unit.convert(day.high_c)))
+                    text(unit.whole(day.high_c))
                         .size(access.px(16.0))
                         .font(theme::FONT_BOLD)
                         .color(Color::WHITE)
@@ -331,9 +349,9 @@ fn build_apple_weather_widget_panel<'a>(
 
     let footer_hint = row![
         text(if weather.live_from_network {
-            format!("Apple Weather · Live ({})", weather.updated_at)
+            format!("Weather · Open-Meteo · {}", weather.updated_at)
         } else {
-            "Apple Weather".to_string()
+            "Weather · Offline sample".to_string()
         })
         .size(access.px(12.0))
         .font(theme::FONT_SEMIBOLD)

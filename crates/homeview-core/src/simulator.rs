@@ -13,7 +13,10 @@ use crate::models::{
     HomeStateSnapshot, HvacMode, LightBackend, LightDevice, RgbaFrame, SensorReading, SonosState,
     SpotifyCatalog, SpotifyPlaylist, SpotifyTrack, TransportAction, TransportState,
 };
-use crate::qr_portal::{build_pairing_session, spawn_qr_portal_server, DEFAULT_PORTAL_PORT};
+use crate::qr_portal::{
+    build_pairing_session, hub_url, render_qr_rgba, spawn_qr_portal_server, PairingRegistry,
+    PairingTarget, SharedPairing, DEFAULT_PORTAL_PORT,
+};
 use crate::weather::{build_simulated_weather, SavedLocation};
 
 pub fn build_initial_snapshot(cfg: &HomeviewConfig) -> HomeStateSnapshot {
@@ -284,14 +287,16 @@ pub fn spawn_simulator(
     accounts_path: Option<PathBuf>,
     lan_ip: String,
 ) {
-    if let Some(ref path) = accounts_path {
-        spawn_qr_portal_server(
-            DEFAULT_PORTAL_PORT,
-            Arc::clone(&accounts),
-            path.clone(),
-            bus.clone(),
-        );
-    }
+    let pairing: SharedPairing = Arc::new(Mutex::new(PairingRegistry::default()));
+    let (portal_active_tx, portal_active_rx) = tokio::sync::watch::channel(false);
+    spawn_qr_portal_server(
+        DEFAULT_PORTAL_PORT,
+        Arc::clone(&accounts),
+        accounts_path.clone(),
+        Arc::clone(&pairing),
+        portal_active_rx,
+        bus.clone(),
+    );
 
     tokio::spawn(async move {
         let mut state = build_initial_snapshot(&cfg);
@@ -302,7 +307,6 @@ pub fn spawn_simulator(
         let mut track_idx: usize = 0;
         let mut active_doorbell: Option<DoorbellAlert> = None;
         let mut frame_seq: u64 = 0;
-        let mut qr_nonce: u64 = 2026;
 
         bus.publish_event(HomeEvent::SnapshotReady(Box::new(state.clone())));
 
@@ -322,7 +326,8 @@ pub fn spawn_simulator(
                         &accounts,
                         accounts_path.as_deref(),
                         &lan_ip,
-                        &mut qr_nonce,
+                        &pairing,
+                        &portal_active_tx,
                     );
                 }
                 _ = video_tick.tick() => {
@@ -395,7 +400,8 @@ fn handle_command(
     accounts: &Arc<Mutex<AccountStore>>,
     accounts_path: Option<&std::path::Path>,
     lan_ip: &str,
-    qr_nonce: &mut u64,
+    pairing: &SharedPairing,
+    portal_active: &tokio::sync::watch::Sender<bool>,
 ) {
     match cmd {
         HomeCommand::ToggleLight { id } => {
@@ -565,10 +571,29 @@ fn handle_command(
             state.climate.mode = mode;
             bus.publish_event(HomeEvent::ClimateUpdated(Box::new(state.climate.clone())));
         }
+        HomeCommand::SetPairingPortalActive(active) => {
+            if !active {
+                // Leaving setup invalidates every code that was on screen.
+                pairing.lock().expect("pairing registry poisoned").clear();
+            }
+            let _ = portal_active.send(active);
+        }
         HomeCommand::RefreshPairingQr { app } => {
-            *qr_nonce = qr_nonce.wrapping_add(1);
-            let session = build_pairing_session(app, lan_ip, DEFAULT_PORTAL_PORT, *qr_nonce);
+            let code = pairing
+                .lock()
+                .expect("pairing registry poisoned")
+                .issue(PairingTarget::App(app));
+            let session = build_pairing_session(app, lan_ip, DEFAULT_PORTAL_PORT, &code);
             bus.publish_event(HomeEvent::PairingSessionUpdated(session));
+        }
+        HomeCommand::RefreshHubQr => {
+            let code = pairing
+                .lock()
+                .expect("pairing registry poisoned")
+                .issue(PairingTarget::Hub);
+            let url = hub_url(lan_ip, DEFAULT_PORTAL_PORT, &code);
+            let qr_frame = render_qr_rgba(&url, 220);
+            bus.publish_event(HomeEvent::HubPairingUpdated { url, qr_frame });
         }
         HomeCommand::SimulateAppLogin { app } => {
             let store_snap = {
@@ -594,8 +619,11 @@ fn handle_command(
                 guard.clone()
             };
             sync_snapshot_with_accounts(state, &store_snap);
-            *qr_nonce = qr_nonce.wrapping_add(1);
-            let fresh_qr = build_pairing_session(app, lan_ip, DEFAULT_PORTAL_PORT, *qr_nonce);
+            let code = pairing
+                .lock()
+                .expect("pairing registry poisoned")
+                .issue(PairingTarget::App(app));
+            let fresh_qr = build_pairing_session(app, lan_ip, DEFAULT_PORTAL_PORT, &code);
             bus.publish_event(HomeEvent::PairingSessionUpdated(fresh_qr));
             bus.publish_event(HomeEvent::AccountsUpdated(store_snap));
             bus.publish_event(HomeEvent::SpotifyUpdated(Box::new(state.spotify.clone())));

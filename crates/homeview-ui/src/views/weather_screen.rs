@@ -121,9 +121,9 @@ fn build_top_nav_bar<'a>(
 
     let status_badge = container(
         text(if report.live_from_network {
-            format!("● Live · {}", report.updated_at)
+            format!("Open-Meteo · {}", report.updated_at)
         } else {
-            format!("Simulated · {}", report.updated_at)
+            format!("Offline sample · {}", report.updated_at)
         })
         .size(access.px(12.0))
         .font(theme::FONT_SEMIBOLD)
@@ -224,9 +224,9 @@ fn build_hero_header<'a>(
         report.location.region_or_country.to_uppercase()
     };
 
-    let cur_str = format!("{:.0}°", unit.convert(report.current_temp_c));
-    let hi_str = format!("{:.0}°", unit.convert(report.high_c));
-    let lo_str = format!("{:.0}°", unit.convert(report.low_c));
+    let cur_str = unit.whole(report.current_temp_c);
+    let hi_str = unit.whole(report.high_c);
+    let lo_str = unit.whole(report.low_c);
 
     container(
         column![
@@ -364,7 +364,7 @@ fn build_hourly_slot<'a>(
     let bottom_lbl_str = match item.solar_event {
         Some(SolarEventKind::Sunrise) => "Sunrise".to_string(),
         Some(SolarEventKind::Sunset) => "Sunset".to_string(),
-        None => format!("{:.0}°", unit.convert(item.temp_c)),
+        None => unit.whole(item.temp_c),
     };
 
     column![
@@ -481,14 +481,14 @@ fn build_ten_day_card<'a>(
                     .color(Color::WHITE)
                     .width(Length::Fixed(68.0)),
                 glyph_cell,
-                text(format!("{:.0}°", unit.convert(day.low_c)))
+                text(unit.whole(day.low_c))
                     .size(access.px(16.0))
                     .font(theme::FONT_SEMIBOLD)
                     .color(Color::from_rgba(1.0, 1.0, 1.0, 0.68))
                     .width(Length::Fixed(42.0))
                     .align_x(Alignment::End),
                 range_bar,
-                text(format!("{:.0}°", unit.convert(day.high_c)))
+                text(unit.whole(day.high_c))
                     .size(access.px(16.0))
                     .font(theme::FONT_SEMIBOLD)
                     .color(Color::WHITE)
@@ -686,7 +686,7 @@ fn build_feels_like_card<'a>(
     container(
         column![
             bento_header(IconKind::Thermometer, "FEELS LIKE", access),
-            text(format!("{:.0}°", unit.convert(report.feels_like_c)))
+            text(unit.whole(report.feels_like_c))
                 .size(access.px(38.0))
                 .font(theme::FONT_SEMIBOLD)
                 .line_height(1.0)
@@ -714,7 +714,7 @@ fn build_humidity_card<'a>(
     unit: TempUnit,
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
-    let dew_str = format!("{:.0}°", unit.convert(report.dew_point_c));
+    let dew_str = unit.whole(report.dew_point_c);
     container(
         column![
             bento_header(IconKind::Droplet, "HUMIDITY", access),
@@ -751,7 +751,7 @@ fn build_pressure_card<'a>(
             container(
                 canvas(PressureDialGauge {
                     pressure_hpa: report.pressure_hpa,
-                    rising: report.pressure_rising,
+                    trend: report.pressure_trend,
                 })
                 .width(Length::Fixed(122.0))
                 .height(Length::Fixed(104.0)),

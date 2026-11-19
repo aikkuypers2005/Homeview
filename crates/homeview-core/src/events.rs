@@ -10,39 +10,85 @@ use crate::weather::{SavedLocation, WeatherReport};
 #[derive(Debug, Clone)]
 pub enum HomeCommand {
     // Lighting (Philips Hue & WiZ)
-    ToggleLight { id: String },
-    SetLightPower { id: String, on: bool },
-    SetLightBrightness { id: String, brightness: u8 },
-    SetLightKelvin { id: String, kelvin: u16 },
-    SetLightRgb { id: String, rgb: [u8; 3] },
-    SetRoomPower { room: String, on: bool },
+    ToggleLight {
+        id: String,
+    },
+    SetLightPower {
+        id: String,
+        on: bool,
+    },
+    SetLightBrightness {
+        id: String,
+        brightness: u8,
+    },
+    SetLightKelvin {
+        id: String,
+        kelvin: u16,
+    },
+    SetLightRgb {
+        id: String,
+        rgb: [u8; 3],
+    },
+    SetRoomPower {
+        room: String,
+        on: bool,
+    },
 
     // Sonos Soundbar
-    SetSonosVolume { volume: u8 },
-    SetSonosMute { muted: bool },
-    SeekSonosPosition { position_secs: u32 },
+    SetSonosVolume {
+        volume: u8,
+    },
+    SetSonosMute {
+        muted: bool,
+    },
+    SeekSonosPosition {
+        position_secs: u32,
+    },
     SonosTransport(TransportAction),
 
     // Spotify -> Sonos Soundbar
-    PlaySpotifyPlaylist { playlist_id: String },
-    PlaySpotifyTrack { track_id: String },
+    PlaySpotifyPlaylist {
+        playlist_id: String,
+    },
+    PlaySpotifyTrack {
+        track_id: String,
+    },
 
     // Anker / Eufy Cameras & Doorbell
-    SelectActiveCamera { camera_id: Option<String> },
+    SelectActiveCamera {
+        camera_id: Option<String>,
+    },
     TriggerMockDoorbell,
     MuteDoorbellChime,
     DismissDoorbell,
 
     // Climate & Thermostat Setpoint
-    SetTargetTemperature { celsius: f32 },
-    AdjustTargetTemperature { delta: f32 },
-    SetHvacMode { mode: HvacMode },
+    SetTargetTemperature {
+        celsius: f32,
+    },
+    AdjustTargetTemperature {
+        delta: f32,
+    },
+    SetHvacMode {
+        mode: HvacMode,
+    },
 
     // Accounts, QR Pairing, & System Settings
-    RefreshPairingQr { app: IntegrationApp },
-    SimulateAppLogin { app: IntegrationApp },
-    SignOutApp { app: IntegrationApp },
-    SetTemperatureUnit { unit: TempUnit },
+    /// Opens or closes the LAN pairing portal. It should only be open while a setup screen shows.
+    SetPairingPortalActive(bool),
+    RefreshPairingQr {
+        app: IntegrationApp,
+    },
+    RefreshHubQr,
+    SimulateAppLogin {
+        app: IntegrationApp,
+    },
+    SignOutApp {
+        app: IntegrationApp,
+    },
+    SetTemperatureUnit {
+        unit: TempUnit,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -62,8 +108,16 @@ pub enum HomeEvent {
     ClimateUpdated(Box<ClimateState>),
     AccountsUpdated(AccountStore),
     PairingSessionUpdated(PairingSession),
+    HubPairingUpdated {
+        url: String,
+        qr_frame: RgbaFrame,
+    },
     WeatherUpdated(Box<WeatherReport>),
-    WeatherSearchResults(Vec<SavedLocation>),
+    /// Results for `query`; the UI drops them if the search box has moved on.
+    WeatherSearchResults {
+        query: String,
+        results: Vec<SavedLocation>,
+    },
     ServiceStatus {
         service: ServiceKind,
         online: bool,

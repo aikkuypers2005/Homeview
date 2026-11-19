@@ -4,7 +4,7 @@ pub mod weather_api;
 
 #[cfg(test)]
 mod tests {
-    use homeview_core::weather::{SavedLocation, WeatherCondition};
+    use homeview_core::weather::{PressureTrend, SavedLocation, SolarEventKind, WeatherCondition};
 
     use super::pi_sensor::parse_pi_sensor_raw;
     use super::weather_api::parse_open_meteo_json;
@@ -22,32 +22,36 @@ mod tests {
         assert!(parse_pi_sensor_raw(bad).is_err());
     }
 
-    #[test]
-    fn parses_open_meteo_forecast_payload_with_solar_milestones() {
-        let sample_json = r#"{
-            "current": {
-                "time": "2026-11-18T16:00",
+    /// Open-Meteo payload in the shape the live API returns, for a given "now".
+    fn sample_payload(now: &str, is_day: u8) -> String {
+        format!(
+            r#"{{
+            "current": {{
+                "time": "{now}",
                 "temperature_2m": 13.4,
-                "relative_humidity_2m": 74.0,
+                "relative_humidity_2m": 74,
                 "apparent_temperature": 11.6,
-                "is_day": 1,
+                "is_day": {is_day},
                 "precipitation": 0.0,
                 "weather_code": 2,
-                "surface_pressure": 1017.5,
+                "pressure_msl": 1017.5,
                 "wind_speed_10m": 18.5,
                 "wind_direction_10m": 240,
                 "wind_gusts_10m": 29.0
-            },
-            "hourly": {
-                "time": ["2026-11-18T15:00", "2026-11-18T16:00", "2026-11-18T17:00", "2026-11-18T18:00"],
-                "temperature_2m": [14.0, 13.4, 12.1, 11.3],
-                "precipitation_probability": [10, 15, 40, 50],
-                "weather_code": [2, 2, 61, 61],
-                "visibility": [16000.0, 16000.0, 12000.0, 10000.0],
-                "uv_index": [1.8, 1.1, 0.0, 0.0],
-                "is_day": [1, 1, 0, 0]
-            },
-            "daily": {
+            }},
+            "hourly": {{
+                "time": ["2026-11-18T13:00", "2026-11-18T14:00", "2026-11-18T15:00", "2026-11-18T16:00",
+                         "2026-11-18T17:00", "2026-11-18T18:00", "2026-11-18T19:00", "2026-11-18T20:00",
+                         "2026-11-18T21:00"],
+                "temperature_2m": [14.2, 14.1, 14.0, 13.4, 12.1, 11.3, 10.8, 10.1, 9.7],
+                "precipitation_probability": [5, 8, 10, 15, 40, 50, 20, 10, 5],
+                "weather_code": [2, 2, 2, 2, 61, 61, 3, 3, 0],
+                "visibility": [16000.0, 16000.0, 16000.0, 16000.0, 12000.0, 10000.0, 14000.0, 15000.0, 16000.0],
+                "uv_index": [1.9, 1.9, 1.8, 1.1, 0.0, 0.0, 0.0, 0.0, 0.0],
+                "is_day": [1, 1, 1, 1, 0, 0, 0, 0, 0],
+                "pressure_msl": [1019.4, 1019.0, 1018.6, 1017.6, 1016.9, 1016.0, 1015.2, 1014.8, 1014.1]
+            }},
+            "daily": {{
                 "time": ["2026-11-18", "2026-11-19", "2026-11-20"],
                 "weather_code": [2, 61, 0],
                 "temperature_2m_max": [15.2, 12.8, 14.6],
@@ -57,20 +61,63 @@ mod tests {
                 "uv_index_max": [2.4, 1.5, 2.8],
                 "precipitation_sum": [0.2, 4.8, 0.0],
                 "precipitation_probability_max": [20, 75, 5]
-            }
-        }"#;
+            }}
+        }}"#
+        )
+    }
 
+    #[test]
+    fn parses_open_meteo_forecast_payload_with_solar_milestones() {
         let loc = SavedLocation::default_amsterdam();
-        let report =
-            parse_open_meteo_json(sample_json, &loc, &[loc.clone()]).expect("valid Open-Meteo");
+        let report = parse_open_meteo_json(
+            &sample_payload("2026-11-18T16:00", 1),
+            &loc,
+            std::slice::from_ref(&loc),
+        )
+        .expect("valid Open-Meteo");
+
         assert_eq!(report.condition, WeatherCondition::PartlyCloudy);
         assert!(report.live_from_network);
         assert_eq!(report.hourly[0].label, "Now");
-        assert!(
-            report.hourly.iter().any(|h| h.solar_event.is_some()),
-            "Sunset milestone should be inserted after 16:00 slot"
-        );
         assert_eq!(report.daily_10[0].day_label, "Today");
+
+        // Sunset at 16:45 is still ahead, so it is the next event and sits right after "Now".
+        assert!(report.next_solar_is_sunset);
         assert_eq!(report.sunset_hhmm, "16:45");
+        assert_eq!(report.hourly[1].solar_event, Some(SolarEventKind::Sunset));
+        assert_eq!(report.hourly[1].label, "16:45");
+        // The sunrise shown alongside it is tomorrow's, not this morning's.
+        assert_eq!(report.sunrise_hhmm, "08:05");
+    }
+
+    #[test]
+    fn after_sunset_the_next_events_are_tomorrows() {
+        let loc = SavedLocation::default_amsterdam();
+        let report = parse_open_meteo_json(
+            &sample_payload("2026-11-18T20:30", 0),
+            &loc,
+            std::slice::from_ref(&loc),
+        )
+        .expect("valid Open-Meteo");
+
+        assert!(!report.next_solar_is_sunset);
+        assert_eq!(report.sunrise_hhmm, "08:05");
+        assert_eq!(report.sunset_hhmm, "16:44");
+        // Today's sunset has passed and must not reappear in the hourly strip.
+        assert!(report.hourly.iter().all(|h| h.label != "16:45"));
+    }
+
+    #[test]
+    fn pressure_trend_compares_against_three_hours_ago() {
+        let loc = SavedLocation::default_amsterdam();
+        // At 16:00 pressure is 1017.5; three hours earlier it was 1019.4.
+        let report = parse_open_meteo_json(
+            &sample_payload("2026-11-18T16:00", 1),
+            &loc,
+            std::slice::from_ref(&loc),
+        )
+        .expect("valid Open-Meteo");
+        assert_eq!(report.pressure_trend, PressureTrend::Falling);
+        assert!((report.pressure_hpa - 1017.5).abs() < 0.01);
     }
 }

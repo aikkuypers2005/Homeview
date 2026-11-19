@@ -28,7 +28,7 @@ impl SettingsPane {
     pub fn title(self) -> &'static str {
         match self {
             Self::General => "General",
-            Self::WifiNetwork => "Wi-Fi & Pairing",
+            Self::WifiNetwork => "Network & Setup",
             Self::DisplayBrightness => "Display & Brightness",
             Self::SoundsChime => "Sounds & Chime",
             Self::ClimateSensors => "Climate & Sensors",
@@ -73,7 +73,8 @@ pub fn view<'a>(
     search_query: &'a str,
     accounts: &'a AccountStore,
     qr_sessions: &'a HashMap<IntegrationApp, (PairingSession, image::Handle)>,
-    hub_qr_handle: &'a image::Handle,
+    hub_qr: Option<&'a (String, image::Handle)>,
+    dev_mode: bool,
     confirm_sign_out: Option<IntegrationApp>,
     prefs: &'a SystemPreferences,
     snapshot: &'a HomeStateSnapshot,
@@ -89,7 +90,8 @@ pub fn view<'a>(
         selected_pane,
         accounts,
         qr_sessions,
-        hub_qr_handle,
+        hub_qr,
+        dev_mode,
         confirm_sign_out,
         prefs,
         snapshot,
@@ -152,15 +154,13 @@ fn build_sidebar<'a>(
                         .size(access.px(17.0))
                         .font(theme::FONT_SEMIBOLD)
                         .color(Color::WHITE),
-                    text(format!(
-                        "Apple Home Hub · {connected_total} of 5 Apps Signed In"
-                    ))
-                    .size(access.px(13.0))
-                    .color(if hub_selected {
-                        Color::from_rgba(1.0, 1.0, 1.0, 0.85)
-                    } else {
-                        theme::IOS_GRAY
-                    }),
+                    text(format!("{connected_total} of 5 Integrations Set Up"))
+                        .size(access.px(13.0))
+                        .color(if hub_selected {
+                            Color::from_rgba(1.0, 1.0, 1.0, 0.85)
+                        } else {
+                            theme::IOS_GRAY
+                        }),
                 ]
                 .spacing(2)
                 .width(Length::Fill),
@@ -407,7 +407,8 @@ fn build_detail_pane<'a>(
     selected_pane: SettingsPane,
     accounts: &'a AccountStore,
     qr_sessions: &'a HashMap<IntegrationApp, (PairingSession, image::Handle)>,
-    hub_qr_handle: &'a image::Handle,
+    hub_qr: Option<&'a (String, image::Handle)>,
+    dev_mode: bool,
     confirm_sign_out: Option<IntegrationApp>,
     prefs: &'a SystemPreferences,
     snapshot: &'a HomeStateSnapshot,
@@ -434,7 +435,7 @@ fn build_detail_pane<'a>(
 
     let body: Element<'a, Message> = match selected_pane {
         SettingsPane::General => build_general_pane(accounts, prefs, snapshot, access),
-        SettingsPane::WifiNetwork => build_wifi_pane(prefs, hub_qr_handle, access),
+        SettingsPane::WifiNetwork => build_wifi_pane(prefs, hub_qr, access),
         SettingsPane::DisplayBrightness => build_display_pane(prefs, access),
         SettingsPane::SoundsChime => build_sounds_pane(prefs, access),
         SettingsPane::ClimateSensors => build_climate_pane(prefs, snapshot, access),
@@ -443,7 +444,7 @@ fn build_detail_pane<'a>(
             accounts.get(app),
             qr_sessions.get(&app),
             confirm_sign_out == Some(app),
-            prefs,
+            dev_mode,
             snapshot,
             access,
         ),
@@ -488,25 +489,21 @@ fn build_general_pane<'a>(
         vec![
             kv_row("Name", prefs.device_name.clone(), access),
             kv_row(
-                "Software Version",
-                "Homeview OS 1.0 (Pure Rust)".into(),
+                "Version",
+                format!("Homeview {}", env!("CARGO_PKG_VERSION")),
                 access,
             ),
             kv_row(
-                "Target Board",
-                "Raspberry Pi 4 Model B · 4 GB".into(),
+                "Running On",
+                format!("{} · {}", std::env::consts::OS, std::env::consts::ARCH),
                 access,
             ),
             kv_row(
-                "Touch Display",
-                "10.1\" IPS · 1920 × 1200 (16:10)".into(),
+                "Integrations Set Up",
+                format!("{} of 5", accounts.connected_count()),
                 access,
             ),
-            kv_row(
-                "Signed-In Integrations",
-                format!("{} of 5 Connected", accounts.connected_count()),
-                access,
-            ),
+            kv_row("Device Data", "Simulated preview".into(), access),
         ],
         access,
     );
@@ -514,7 +511,7 @@ fn build_general_pane<'a>(
     let time_group = inset_group_card(
         vec![toggle_table_row(
             "24-Hour Time",
-            Some("Formats the Home Screen clock as 15:45 instead of 3:45 PM"),
+            Some("Shows the Home Screen clock as 15:45 instead of 3:45 PM"),
             prefs.use_24h_time,
             Message::ToggleUse24hTime,
             access,
@@ -524,7 +521,7 @@ fn build_general_pane<'a>(
 
     let quick_lights_group = inset_group_card(
         vec![action_nav_row(
-            "Philips Hue & WiZ Lighting",
+            "Lighting",
             format!("{lights_on} of {lights_total} Lights On"),
             Message::OpenLightsFromSettings,
             access,
@@ -533,14 +530,14 @@ fn build_general_pane<'a>(
     );
 
     column![
-        labeled_section("ABOUT", about_group, None, access),
-        labeled_section("DATE & TIME", time_group, None, access),
         labeled_section(
-            "ACCESSORIES",
-            quick_lights_group,
-            Some("Manage individual bulb brightness, Kelvin warmth, and RGB scenes on the Home Screen or under Philips Hue & WiZ in the Apps sidebar."),
+            "ABOUT",
+            about_group,
+            Some("Lights, speaker, music and cameras show simulated preview data in this build. Weather is live whenever the network is available."),
             access,
         ),
+        labeled_section("DATE & TIME", time_group, None, access),
+        labeled_section("ACCESSORIES", quick_lights_group, None, access),
     ]
     .spacing(24)
     .width(Length::Fill)
@@ -549,69 +546,86 @@ fn build_general_pane<'a>(
 
 fn build_wifi_pane<'a>(
     prefs: &'a SystemPreferences,
-    hub_qr_handle: &'a image::Handle,
+    hub_qr: Option<&'a (String, image::Handle)>,
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
-    let portal_url = format!("http://{}:{}", prefs.lan_ip, prefs.portal_port);
+    let has_network = prefs.lan_ip != "127.0.0.1" && !prefs.lan_ip.is_empty();
 
     let net_group = inset_group_card(
         vec![
-            kv_row_colored(
-                "Wi-Fi Status",
-                "● Connected".into(),
-                theme::SYSTEM_GREEN,
-                access,
-            ),
-            kv_row("Local IPv4 Address", prefs.lan_ip.clone(), access),
-            kv_row("QR Pairing Server", portal_url.clone(), access),
             kv_row(
-                "Credential Storage",
-                "Local Only (config/accounts.json)".into(),
+                "Local IP Address",
+                if has_network {
+                    prefs.lan_ip.clone()
+                } else {
+                    "No network found".into()
+                },
                 access,
             ),
+            kv_row("Setup Details File", "config/accounts.json".into(), access),
         ],
         access,
     );
 
+    let qr_box: Element<'a, Message> = match hub_qr {
+        Some((_, handle)) => container(
+            image(handle.clone())
+                .width(Length::Fixed(186.0))
+                .height(Length::Fixed(186.0)),
+        )
+        .padding(10)
+        .style(|_theme| container::Style {
+            background: Some(Background::Color(Color::WHITE)),
+            border: Border {
+                radius: 16.0.into(),
+                ..Border::default()
+            },
+            ..container::Style::default()
+        })
+        .into(),
+        None => container(icon(IconKind::QrCode, 72.0, theme::IOS_GRAY))
+            .width(Length::Fixed(206.0))
+            .height(Length::Fixed(206.0))
+            .center_x(Length::Fixed(206.0))
+            .center_y(Length::Fixed(206.0))
+            .into(),
+    };
+
+    let url_line: Element<'a, Message> = match hub_qr {
+        Some((url, _)) => container(
+            text(url.as_str())
+                .size(access.px(14.0))
+                .font(theme::FONT_SEMIBOLD)
+                .color(theme::SYSTEM_BLUE),
+        )
+        .padding([8, 14])
+        .style(|_theme| container::Style {
+            background: Some(Background::Color(Color::from_rgba(0.04, 0.52, 1.0, 0.14))),
+            border: Border {
+                radius: 10.0.into(),
+                ..Border::default()
+            },
+            ..container::Style::default()
+        })
+        .into(),
+        None => text("Preparing code…")
+            .size(access.px(14.0))
+            .color(theme::IOS_GRAY)
+            .into(),
+    };
+
     let portal_qr_card = container(
         row![
-            container(
-                image(hub_qr_handle.clone())
-                    .width(Length::Fixed(186.0))
-                    .height(Length::Fixed(186.0)),
-            )
-            .padding(10)
-            .style(|_theme| container::Style {
-                background: Some(Background::Color(Color::WHITE)),
-                border: Border {
-                    radius: 16.0.into(),
-                    ..Border::default()
-                },
-                ..container::Style::default()
-            }),
+            qr_box,
             column![
-                text("Phone Companion Setup Hub")
+                text("Set Up from Your Phone")
                     .size(access.px(20.0))
                     .font(theme::FONT_BOLD)
                     .color(Color::WHITE),
-                text("Scan this QR code with your iPhone or Android camera on the same Wi-Fi network to open the master Homeview setup directory for all 5 integrations.")
+                text("Scan this code with a phone on the same Wi-Fi to enter setup details for any integration. The code works for 10 minutes, and the setup page closes when you leave this screen.")
                     .size(access.px(15.0))
                     .color(theme::TEXT_SECONDARY),
-                container(
-                    text(portal_url)
-                        .size(access.px(14.0))
-                        .font(theme::FONT_SEMIBOLD)
-                        .color(theme::SYSTEM_BLUE),
-                )
-                .padding([8, 14])
-                .style(|_theme| container::Style {
-                    background: Some(Background::Color(Color::from_rgba(0.04, 0.52, 1.0, 0.14))),
-                    border: Border {
-                        radius: 10.0.into(),
-                        ..Border::default()
-                    },
-                    ..container::Style::default()
-                }),
+                url_line,
             ]
             .spacing(12)
             .width(Length::Fill),
@@ -626,9 +640,9 @@ fn build_wifi_pane<'a>(
     column![
         labeled_section("LOCAL NETWORK", net_group, None, access),
         labeled_section(
-            "UNIVERSAL QR COMPANION PORTAL",
+            "PHONE SETUP",
             portal_qr_card.into(),
-            Some("You can also select any individual app under APPS on the left to scan a dedicated single-app QR code."),
+            Some("Setup records which account or device each integration should use. It does not sign in to any service, and no password is requested or stored."),
             access,
         ),
     ]
@@ -895,14 +909,10 @@ fn build_climate_pane<'a>(
 
     let sensors_group = inset_group_card(
         vec![
+            kv_row("Hallway Sensor", format!("{pi_temp} · Simulated"), access),
             kv_row(
-                "Raspberry Pi 1-Wire (DS18B20)",
-                format!("{pi_temp} · Online"),
-                access,
-            ),
-            kv_row(
-                "External Zone Sensor Feed",
-                format!("{ext_indoor} · Pluggable API"),
+                "Living Room Sensor",
+                format!("{ext_indoor} · Simulated"),
                 access,
             ),
             kv_row(
@@ -937,12 +947,12 @@ fn build_climate_pane<'a>(
                 if snapshot.weather.live_from_network {
                     format!("Open-Meteo Live · Updated {}", snapshot.weather.updated_at)
                 } else {
-                    "Offline Fallback Forecast".into()
+                    "Sample forecast (offline)".into()
                 },
                 access,
             ),
             action_nav_row(
-                "Open Apple Weather App & City Search",
+                "Open Weather",
                 "Launch".into(),
                 Message::OpenWeatherApp,
                 access,
@@ -953,11 +963,11 @@ fn build_climate_pane<'a>(
 
     column![
         labeled_section("TEMPERATURE UNIT", unit_card, None, access),
-        labeled_section("APPLE WEATHER & LOCATION", weather_group, None, access),
+        labeled_section("WEATHER", weather_group, None, access),
         labeled_section(
-            "INDOOR SENSORS & EXTERNAL API",
+            "INDOOR SENSORS",
             sensors_group,
-            Some("Homeview blends the local Raspberry Pi DS18B20 sensor with your external climate API provider."),
+            Some("Sensor readings are simulated in this build. The Raspberry Pi temperature sensor and your external temperature source are not connected yet."),
             access,
         ),
     ]
@@ -971,7 +981,7 @@ fn build_app_detail_pane<'a>(
     account: Option<&'a ConnectedAccount>,
     qr_entry: Option<&'a (PairingSession, image::Handle)>,
     confirming_sign_out: bool,
-    prefs: &'a SystemPreferences,
+    dev_mode: bool,
     snapshot: &'a HomeStateSnapshot,
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
@@ -994,18 +1004,14 @@ fn build_app_detail_pane<'a>(
                     ..container::Style::default()
                 }
             }),
-            text(if is_connected {
-                "Signed In"
-            } else {
-                "Not Signed In"
-            })
-            .size(access.px(14.0))
-            .font(theme::FONT_SEMIBOLD)
-            .color(if is_connected {
-                theme::SYSTEM_GREEN
-            } else {
-                theme::IOS_GRAY
-            }),
+            text(if is_connected { "Set Up" } else { "Not Set Up" })
+                .size(access.px(14.0))
+                .font(theme::FONT_SEMIBOLD)
+                .color(if is_connected {
+                    theme::SYSTEM_GREEN
+                } else {
+                    theme::IOS_GRAY
+                }),
         ]
         .spacing(8)
         .align_y(Alignment::Center),
@@ -1050,14 +1056,14 @@ fn build_app_detail_pane<'a>(
     if let Some(acct) = account {
         let acct_group = inset_group_card(
             vec![
-                kv_row_colored("Account", acct.display_name.clone(), Color::WHITE, access),
+                kv_row_colored("Name", acct.display_name.clone(), Color::WHITE, access),
                 kv_row(app.account_field_label(), acct.account_id.clone(), access),
                 kv_row(
                     app.detail_field_label(),
                     acct.plan_or_detail.clone(),
                     access,
                 ),
-                kv_row("Signed In", acct.connected_at.clone(), access),
+                kv_row("Saved", acct.connected_at.clone(), access),
             ],
             access,
         );
@@ -1068,12 +1074,12 @@ fn build_app_detail_pane<'a>(
         let sign_out_section: Element<'a, Message> = if confirming_sign_out {
             container(
                 column![
-                    text(format!("Sign out of {}?", app.title()))
+                    text(format!("Remove {} setup?", app.title()))
                         .size(access.px(18.0))
                         .font(theme::FONT_BOLD)
                         .color(Color::WHITE),
                     text(format!(
-                        "This removes {} ({}) from this Homeview display. You can sign back in anytime using a QR code.",
+                        "This removes {} ({}) from this display. You can set it up again at any time.",
                         acct.display_name, acct.account_id
                     ))
                     .size(access.px(14.0))
@@ -1094,7 +1100,7 @@ fn build_app_detail_pane<'a>(
                         .on_press(Message::CancelSignOut),
                         button(
                             container(
-                                text(format!("Sign Out of {}", app.title()))
+                                text("Remove")
                                     .size(access.px(16.0))
                                     .font(theme::FONT_BOLD),
                             )
@@ -1118,7 +1124,7 @@ fn build_app_detail_pane<'a>(
             container(
                 button(
                     container(
-                        text(format!("Sign Out of {}", app.title()))
+                        text(format!("Remove {} Setup", app.title()))
                             .size(access.px(17.0))
                             .font(theme::FONT_SEMIBOLD)
                             .color(theme::SYSTEM_RED),
@@ -1139,12 +1145,17 @@ fn build_app_detail_pane<'a>(
 
         column![
             hero_header,
-            labeled_section("SIGNED-IN ACCOUNT", acct_group, None, access),
-            labeled_section("INTEGRATION SETTINGS", app_settings_group, None, access),
+            labeled_section("SETUP DETAILS", acct_group, None, access),
             labeled_section(
-                "ACCOUNT ACCESS",
+                "PREVIEW",
+                app_settings_group,
+                Some("This integration is a simulated preview in this build. The details above are saved, but Homeview does not connect to the service yet."),
+                access,
+            ),
+            labeled_section(
+                "REMOVE",
                 sign_out_section,
-                Some("Signing out immediately deletes local OAuth tokens and pairing keys from config/accounts.json."),
+                Some("Removing deletes these details from config/accounts.json on this display."),
                 access,
             ),
         ]
@@ -1152,16 +1163,10 @@ fn build_app_detail_pane<'a>(
         .width(Length::Fill)
         .into()
     } else {
-        // Disconnected State -> Prominent Apple QR Code Setup View
-        let fallback_url = format!(
-            "http://{}:{}/pair/{}",
-            prefs.lan_ip,
-            prefs.portal_port,
-            app.slug()
-        );
+        // Not set up yet: show the QR code for phone setup.
         let (code_str, pair_url) = qr_entry
             .map(|(s, _)| (s.code.as_str(), s.pair_url.clone()))
-            .unwrap_or(("------", fallback_url));
+            .unwrap_or(("······", "Preparing code…".to_string()));
 
         let qr_box: Element<'a, Message> = if let Some((_, handle)) = qr_entry {
             container(
@@ -1180,7 +1185,7 @@ fn build_app_detail_pane<'a>(
             })
             .into()
         } else {
-            container(icon(IconKind::QrCode, 96.0, Color::BLACK))
+            container(icon(IconKind::QrCode, 96.0, theme::IOS_GRAY))
                 .width(Length::Fixed(240.0))
                 .height(Length::Fixed(240.0))
                 .center_x(Length::Fixed(240.0))
@@ -1218,6 +1223,29 @@ fn build_app_detail_pane<'a>(
                 ]
                 .spacing(12)
                 .align_y(Alignment::Center),
+            );
+        }
+
+        let mut actions = row![button(
+            text("New QR Code")
+                .size(access.px(15.0))
+                .font(theme::FONT_SEMIBOLD),
+        )
+        .padding([11, 20])
+        .style(theme::action_button(false, theme::SYSTEM_WHITE))
+        .on_press(Message::RefreshPairingQr(app))]
+        .spacing(12);
+        if dev_mode {
+            // Developer shortcut (`--dev`): skip the phone and save sample details.
+            actions = actions.push(
+                button(
+                    text("Simulate Phone Setup")
+                        .size(access.px(15.0))
+                        .font(theme::FONT_SEMIBOLD),
+                )
+                .padding([11, 22])
+                .style(theme::action_button(false, theme::SYSTEM_WHITE))
+                .on_press(Message::SimulateAppLogin(app)),
             );
         }
 
@@ -1267,30 +1295,7 @@ fn build_app_detail_pane<'a>(
                         ..container::Style::default()
                     }),
                     Space::with_height(Length::Fixed(4.0)),
-                    row![
-                        button(
-                            text("New QR Code")
-                                .size(access.px(15.0))
-                                .font(theme::FONT_SEMIBOLD),
-                        )
-                        .padding([11, 20])
-                        .style(theme::action_button(false, theme::SYSTEM_WHITE))
-                        .on_press(Message::RefreshPairingQr(app)),
-                        button(
-                            row![
-                                icon(IconKind::Checkmark, 16.0, Color::WHITE),
-                                text("Simulate Phone Login")
-                                    .size(access.px(15.0))
-                                    .font(theme::FONT_BOLD),
-                            ]
-                            .spacing(8)
-                            .align_y(Alignment::Center),
-                        )
-                        .padding([11, 22])
-                        .style(theme::action_button(true, theme::SYSTEM_BLUE))
-                        .on_press(Message::SimulateAppLogin(app)),
-                    ]
-                    .spacing(12),
+                    actions,
                 ]
                 .spacing(14)
                 .width(Length::Fill),
@@ -1305,9 +1310,9 @@ fn build_app_detail_pane<'a>(
         column![
             hero_header,
             labeled_section(
-                "SIGN IN & SETUP",
+                "SET UP",
                 qr_login_card.into(),
-                Some("Scanning the QR code opens Homeview's local Wi-Fi setup page on your phone so you never have to type passwords on the wall touchscreen."),
+                Some("The code opens a setup page served by this display, so you can type on your phone instead of the wall panel. It works for 10 minutes. No password is requested or stored."),
                 access,
             ),
         ]
@@ -1317,34 +1322,39 @@ fn build_app_detail_pane<'a>(
     }
 }
 
+/// Rows shown under a set-up integration. Device data is simulated in this build, so every
+/// value here is labelled as a preview rather than as a live connection.
 fn build_connected_app_settings_rows<'a>(
     app: IntegrationApp,
     snapshot: &'a HomeStateSnapshot,
     access: UiAccessSettings,
 ) -> Vec<Element<'a, Message>> {
+    let lights_of = |backend: LightBackend| {
+        snapshot
+            .lights
+            .iter()
+            .filter(|l| l.backend == backend)
+            .count()
+    };
+
     match app {
         IntegrationApp::Spotify => vec![
+            kv_row("Plays On", snapshot.sonos.speaker_name.clone(), access),
             kv_row(
-                "Default Output Speaker",
-                snapshot.sonos.speaker_name.clone(),
-                access,
-            ),
-            kv_row(
-                "Synced Playlists",
-                format!("{} Playlists", snapshot.spotify.playlists.len()),
+                "Preview Playlists",
+                snapshot.spotify.playlists.len().to_string(),
                 access,
             ),
             action_nav_row(
-                "Open Spotify Music Browser",
-                "Launch".into(),
+                "Open Music",
+                String::new(),
                 Message::OpenSpotifyFromSettings,
                 access,
             ),
         ],
         IntegrationApp::Sonos => vec![
-            kv_row("Control Protocol", "Local UPnP SOAP (:1400)".into(), access),
             kv_row(
-                "Current Volume",
+                "Preview Volume",
                 if snapshot.sonos.muted {
                     "Muted".into()
                 } else {
@@ -1353,68 +1363,56 @@ fn build_connected_app_settings_rows<'a>(
                 access,
             ),
             action_nav_row(
-                "Open Sonos Soundbar Sheet",
-                "Launch".into(),
+                "Open Speaker Controls",
+                String::new(),
                 Message::OpenSonosFromSettings,
                 access,
             ),
         ],
         IntegrationApp::Eufy => vec![
             kv_row(
-                "Connected Cameras",
-                format!("{} Feeds Online", snapshot.cameras.len()),
+                "Preview Cameras",
+                snapshot.cameras.len().to_string(),
                 access,
             ),
             kv_row(
-                "Doorbell Ring Takeover",
-                "Automatic Fullscreen + Pi Chime".into(),
+                "When the Doorbell Rings",
+                "Show camera and play chime".into(),
                 access,
             ),
             action_nav_row(
-                "Open Live Camera Feeds",
-                "Launch".into(),
+                "Open Cameras",
+                String::new(),
                 Message::OpenEufyFromSettings,
                 access,
             ),
         ],
-        IntegrationApp::PhilipsHue => {
-            let hue_count = snapshot
-                .lights
-                .iter()
-                .filter(|l| l.backend == LightBackend::PhilipsHue)
-                .count();
-            vec![
-                kv_row("Bridge API", "HTTPS CLIP v2 + EventStream".into(), access),
-                kv_row(
-                    "Registered Hue Lights",
-                    format!("{hue_count} Lights"),
-                    access,
-                ),
-                action_nav_row(
-                    "Open Lighting Controls",
-                    "Launch".into(),
-                    Message::OpenLightsFromSettings,
-                    access,
-                ),
-            ]
-        }
-        IntegrationApp::Wiz => {
-            let wiz_count = snapshot
-                .lights
-                .iter()
-                .filter(|l| l.backend == LightBackend::Wiz)
-                .count();
-            vec![
-                kv_row("Local Transport", "Wi-Fi UDP :38899 JSON".into(), access),
-                kv_row("Discovered WiZ Bulbs", format!("{wiz_count} Bulbs"), access),
-                action_nav_row(
-                    "Open Lighting Controls",
-                    "Launch".into(),
-                    Message::OpenLightsFromSettings,
-                    access,
-                ),
-            ]
-        }
+        IntegrationApp::PhilipsHue => vec![
+            kv_row(
+                "Preview Lights",
+                lights_of(LightBackend::PhilipsHue).to_string(),
+                access,
+            ),
+            action_nav_row(
+                "Open Lighting",
+                String::new(),
+                Message::OpenLightsFromSettings,
+                access,
+            ),
+        ],
+        IntegrationApp::Wiz => vec![
+            kv_row(
+                "Preview Lights",
+                lights_of(LightBackend::Wiz).to_string(),
+                access,
+            ),
+            action_nav_row(
+                "Open Lighting",
+                String::new(),
+                Message::OpenLightsFromSettings,
+                access,
+            ),
+        ],
     }
 }
 

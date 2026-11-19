@@ -8,7 +8,7 @@ use homeview_core::config::HomeviewConfig;
 use iced::{window, Size};
 use tracing_subscriber::EnvFilter;
 
-use crate::app::{HomeviewApp, SmokeTestPlan};
+use crate::app::{HomeviewApp, RunFlags, SmokeTestPlan};
 
 fn main() -> iced::Result {
     tracing_subscriber::fmt()
@@ -31,6 +31,11 @@ fn main() -> iced::Result {
         }
     }
 
+    let flags = RunFlags {
+        demo: args.iter().any(|a| a == "--demo"),
+        dev: args.iter().any(|a| a == "--dev"),
+    };
+
     let win_size = Size::new(cfg.display.width as f32, cfg.display.height as f32);
     let decorations = !cfg.display.fullscreen;
 
@@ -45,5 +50,5 @@ fn main() -> iced::Result {
             resizable: true,
             ..window::Settings::default()
         })
-        .run_with(move || HomeviewApp::boot(cfg, smoke_test))
+        .run_with(move || HomeviewApp::boot(cfg, smoke_test, flags))
 }

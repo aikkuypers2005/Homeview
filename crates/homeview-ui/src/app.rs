@@ -14,11 +14,10 @@ use homeview_core::events::{EventBus, HomeCommand, HomeEvent};
 use homeview_core::models::{
     DoorbellAlert, HomeStateSnapshot, HvacMode, RgbaFrame, TransportAction, TransportState,
 };
-use homeview_core::qr_portal::{
-    build_all_pairing_sessions, detect_lan_ipv4, render_qr_rgba, DEFAULT_PORTAL_PORT,
-};
+use homeview_core::prefs_store::PersistedPrefs;
+use homeview_core::qr_portal::{detect_lan_ipv4, PairingTarget, DEFAULT_PORTAL_PORT};
 use homeview_core::simulator::{build_initial_snapshot, spawn_simulator};
-use homeview_core::weather::{build_simulated_weather, SavedLocation};
+use homeview_core::weather::{build_simulated_weather_at, SavedLocation};
 use iced::keyboard;
 use iced::widget::{image, shader, stack};
 use iced::{Element, Length, Subscription, Task, Theme};
@@ -89,6 +88,7 @@ pub enum Message {
     OpenWeatherApp,
     CloseWeatherApp,
     SelectWeatherCity(SavedLocation),
+    RemoveWeatherCity(String),
     WeatherCitySearchChanged(String),
 
     // Fullscreen Apple iPadOS Settings & Accounts
@@ -123,6 +123,15 @@ pub enum Message {
     ScreenshotCaptured(String, iced::window::Screenshot),
 }
 
+/// Command-line switches that change what the app shows.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RunFlags {
+    /// `--demo`: start with sample accounts so connected screens can be previewed.
+    pub demo: bool,
+    /// `--dev`: show developer shortcuts such as "Simulate Phone Setup".
+    pub dev: bool,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SmokeTestPlan {
     pub enabled: bool,
@@ -152,9 +161,17 @@ pub struct HomeviewApp {
     settings_search: String,
     accounts: AccountStore,
     qr_sessions: HashMap<IntegrationApp, (PairingSession, image::Handle)>,
-    hub_qr_handle: image::Handle,
+    /// URL and QR image for the setup hub page, present only while the Wi-Fi pane is open.
+    hub_qr: Option<(String, image::Handle)>,
+    /// What the pairing portal is currently open for; `None` means the portal is closed.
+    pairing_target: Option<PairingTarget>,
     confirm_sign_out: Option<IntegrationApp>,
     prefs: SystemPreferences,
+    /// Last preferences written to disk, to detect changes worth saving.
+    persisted: PersistedPrefs,
+    /// False until the weather service has reported its city list for the first time.
+    weather_synced: bool,
+    flags: RunFlags,
 
     spotify_search: String,
     access: UiAccessSettings,
@@ -169,17 +186,42 @@ pub struct HomeviewApp {
 }
 
 impl HomeviewApp {
-    pub fn boot(cfg: HomeviewConfig, smoke_test: SmokeTestPlan) -> (Self, Task<Message>) {
+    pub fn boot(
+        cfg: HomeviewConfig,
+        smoke_test: SmokeTestPlan,
+        flags: RunFlags,
+    ) -> (Self, Task<Message>) {
         let (bus, cmd_rx) = EventBus::new();
         let evt_rx = bus.subscribe();
-        let chime_player = ChimePlayer::spawn(cfg.audio.chime.clone());
-        let backlight = BacklightController::new(
-            &cfg.display.backlight_sysfs_path,
-            cfg.display.idle_dim_seconds,
-        );
-
         let lan_ip = detect_lan_ipv4();
         let portal_port = DEFAULT_PORTAL_PORT;
+
+        // Saved preferences win over the config file; the config only supplies first-run values.
+        let prefs_path = Path::new(PersistedPrefs::DEFAULT_PATH);
+        let has_saved_prefs = !smoke_test.enabled && prefs_path.exists();
+        let persisted = if has_saved_prefs {
+            PersistedPrefs::load(prefs_path)
+        } else {
+            PersistedPrefs::default()
+        };
+        let mut prefs = persisted.system.clone();
+        if !has_saved_prefs {
+            prefs.chime_enabled = cfg.audio.chime.enabled;
+            prefs.chime_volume_percent =
+                (cfg.audio.chime.volume.clamp(0.0, 1.0) * 100.0).round() as u8;
+            prefs.idle_dim_seconds = cfg.display.idle_dim_seconds;
+        }
+        prefs.lan_ip = lan_ip.clone();
+        prefs.portal_port = portal_port;
+
+        let chime_player = ChimePlayer::spawn(cfg.audio.chime.clone());
+        // Screenshot runs must stay silent.
+        chime_player.set_enabled(prefs.chime_enabled && !smoke_test.enabled);
+        chime_player.set_volume(prefs.chime_volume_percent as f32 / 100.0);
+
+        let mut backlight =
+            BacklightController::new(&cfg.display.backlight_sysfs_path, prefs.idle_dim_seconds);
+        backlight.set_brightness_percent(prefs.brightness_percent);
 
         let accounts_path = Path::new(AccountStore::DEFAULT_PATH);
         let initial_accounts = if smoke_test.enabled {
@@ -189,37 +231,7 @@ impl HomeviewApp {
             demo.set_account(IntegrationApp::PhilipsHue.sample_connected_account());
             demo
         } else {
-            AccountStore::load_or_seed(accounts_path, cfg.runtime.simulator_mode)
-        };
-
-        let raw_sessions = build_all_pairing_sessions(&lan_ip, portal_port, 2026);
-        let qr_sessions: HashMap<IntegrationApp, (PairingSession, image::Handle)> = raw_sessions
-            .into_iter()
-            .map(|(app, sess)| {
-                let handle = image::Handle::from_rgba(
-                    sess.qr_frame.width,
-                    sess.qr_frame.height,
-                    sess.qr_frame.data.as_ref().clone(),
-                );
-                (app, (sess, handle))
-            })
-            .collect();
-
-        let hub_url = format!("http://{lan_ip}:{portal_port}/");
-        let hub_qr = render_qr_rgba(&hub_url, 220);
-        let hub_qr_handle =
-            image::Handle::from_rgba(hub_qr.width, hub_qr.height, hub_qr.data.as_ref().clone());
-
-        let prefs = SystemPreferences {
-            device_name: "Living Room Homeview".into(),
-            temp_unit: TempUnit::Celsius,
-            use_24h_time: true,
-            chime_enabled: cfg.audio.chime.enabled,
-            chime_volume_percent: (cfg.audio.chime.volume.clamp(0.0, 1.0) * 100.0).round() as u8,
-            brightness_percent: 90,
-            idle_dim_seconds: cfg.display.idle_dim_seconds,
-            lan_ip: lan_ip.clone(),
-            portal_port,
+            AccountStore::load_or_seed(accounts_path, flags.demo)
         };
 
         let initial_snapshot = build_initial_snapshot(&cfg);
@@ -239,7 +251,12 @@ impl HomeviewApp {
         }
 
         let fullscreen = cfg.display.fullscreen;
-        let weather_service = WeatherServiceHandle::spawn(bus.clone(), !smoke_test.enabled);
+        let weather_service = WeatherServiceHandle::spawn(
+            bus.clone(),
+            !smoke_test.enabled,
+            persisted.weather_cities.clone(),
+            persisted.active_city.clone(),
+        );
         let shared_accounts = Arc::new(Mutex::new(initial_accounts.clone()));
         let persist_path = if smoke_test.enabled {
             None
@@ -274,12 +291,20 @@ impl HomeviewApp {
             settings_pane: SettingsPane::General,
             settings_search: String::new(),
             accounts: initial_accounts,
-            qr_sessions,
-            hub_qr_handle,
+            qr_sessions: HashMap::new(),
+            hub_qr: None,
+            pairing_target: None,
             confirm_sign_out: None,
             prefs,
             spotify_search: String::new(),
-            access: UiAccessSettings::default(),
+            access: UiAccessSettings {
+                reduce_motion: persisted.reduce_motion,
+                high_contrast: persisted.high_contrast,
+                large_text: persisted.large_text,
+            },
+            persisted,
+            weather_synced: false,
+            flags,
             boot_instant: now,
             last_tick: now,
             frame_count: 0,
@@ -317,6 +342,94 @@ impl HomeviewApp {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let is_tick = matches!(message, Message::Tick(_));
+        let task = self.handle_message(message);
+        self.sync_pairing_portal();
+        if is_tick && self.frame_count % 30 == 0 {
+            self.save_prefs_if_changed();
+        }
+        task
+    }
+
+    /// Opens the LAN pairing portal only while a setup screen is showing, and closes it
+    /// (invalidating every code) as soon as the user leaves.
+    fn sync_pairing_portal(&mut self) {
+        let desired = match (self.active_screen, self.settings_pane) {
+            (ActiveScreen::Settings, SettingsPane::WifiNetwork) => Some(PairingTarget::Hub),
+            (ActiveScreen::Settings, SettingsPane::App(app))
+                if !self.accounts.is_connected(app) =>
+            {
+                Some(PairingTarget::App(app))
+            }
+            _ => None,
+        };
+        if desired == self.pairing_target {
+            return;
+        }
+
+        let was_open = self.pairing_target.is_some();
+        self.pairing_target = desired;
+        match desired {
+            Some(target) => {
+                // Screenshot runs draw the QR but never open a network port.
+                if !was_open && !self.smoke_test.enabled {
+                    self.bus
+                        .send_command(HomeCommand::SetPairingPortalActive(true));
+                }
+                self.bus.send_command(match target {
+                    PairingTarget::Hub => HomeCommand::RefreshHubQr,
+                    PairingTarget::App(app) => HomeCommand::RefreshPairingQr { app },
+                });
+            }
+            None => {
+                self.bus
+                    .send_command(HomeCommand::SetPairingPortalActive(false));
+                self.qr_sessions.clear();
+                self.hub_qr = None;
+            }
+        }
+    }
+
+    fn current_prefs(&self) -> PersistedPrefs {
+        // Until the weather service has reported, keep the city list that was loaded from disk.
+        let (weather_cities, active_city) = if self.weather_synced {
+            (
+                self.snapshot.weather.saved_locations.clone(),
+                Some(self.snapshot.weather.location.name.clone()),
+            )
+        } else {
+            (
+                self.persisted.weather_cities.clone(),
+                self.persisted.active_city.clone(),
+            )
+        };
+        PersistedPrefs {
+            system: self.prefs.clone(),
+            reduce_motion: self.access.reduce_motion,
+            high_contrast: self.access.high_contrast,
+            large_text: self.access.large_text,
+            weather_cities,
+            active_city,
+        }
+    }
+
+    fn save_prefs_if_changed(&mut self) {
+        if self.smoke_test.enabled {
+            return;
+        }
+        let current = self.current_prefs();
+        if current == self.persisted {
+            return;
+        }
+        // Remember the attempt either way, so a read-only disk logs once per change rather than
+        // twice a second.
+        if let Err(err) = current.save(Path::new(PersistedPrefs::DEFAULT_PATH)) {
+            tracing::warn!("Could not save preferences: {err:#}");
+        }
+        self.persisted = current;
+    }
+
+    fn handle_message(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::NoOp => {}
             Message::EscapePressed => {
@@ -515,6 +628,10 @@ impl HomeviewApp {
                 self.weather_search_results.clear();
                 self.weather_service.select_city(loc);
             }
+            Message::RemoveWeatherCity(name) => {
+                self.backlight.record_activity();
+                self.weather_service.remove_city(name);
+            }
             Message::WeatherCitySearchChanged(q) => {
                 self.backlight.record_activity();
                 self.weather_search_query = q.clone();
@@ -653,30 +770,112 @@ impl HomeviewApp {
                 }
                 if self.smoke_test.enabled {
                     self.smoke_test.stage += 1;
-                    self.smoke_test.wait_until_frame = self.frame_count + 8;
-                    let presets = SavedLocation::default_presets();
-                    match self.smoke_test.stage {
-                        1 => {
-                            self.active_screen = ActiveScreen::Weather;
-                            self.snapshot.weather = build_simulated_weather(&presets[0], &presets);
-                        }
-                        2 => {
-                            self.active_screen = ActiveScreen::Weather;
-                            // London -> Rainy Slate Storm Sky + Rain Streaks
-                            self.snapshot.weather = build_simulated_weather(&presets[3], &presets);
-                        }
-                        3 => {
-                            self.active_screen = ActiveScreen::Weather;
-                            // Tokyo -> Starry Clear Midnight Sky
-                            self.snapshot.weather = build_simulated_weather(&presets[4], &presets);
-                        }
-                        _ => {
-                            self.chime_player.stop();
-                            return iced::exit();
-                        }
-                    }
+                    self.smoke_test.wait_until_frame = self.frame_count + 10;
+                    return self.enter_smoke_stage();
                 }
             }
+        }
+        Task::none()
+    }
+
+    /// Every screen, sheet and accessibility variant captured by `--smoke-test-dir`.
+    const SMOKE_STAGES: [&'static str; 23] = [
+        "home",
+        "weather_day",
+        "weather_rain",
+        "weather_night",
+        "settings_general",
+        "settings_wifi",
+        "settings_display",
+        "settings_sounds",
+        "settings_climate",
+        "settings_app_setup",
+        "settings_app_connected",
+        "sheet_sonos",
+        "sheet_spotify",
+        "sheet_lights",
+        "sheet_light_detail",
+        "sheet_cameras",
+        "doorbell",
+        "home_large_text",
+        "weather_large_text",
+        "home_high_contrast",
+        "weather_high_contrast",
+        "home_1080p",
+        "weather_1080p",
+    ];
+
+    /// Puts the app into the state the current smoke stage wants to photograph.
+    fn enter_smoke_stage(&mut self) -> Task<Message> {
+        let Some(name) = Self::SMOKE_STAGES.get(self.smoke_test.stage as usize) else {
+            self.chime_player.stop();
+            return iced::exit();
+        };
+
+        // Start every stage from a clean Home screen.
+        self.active_screen = ActiveScreen::Home;
+        self.active_modal = ActiveModal::None;
+        self.access = UiAccessSettings::default();
+        self.confirm_sign_out = None;
+        if self.active_doorbell.is_some() {
+            self.active_doorbell = None;
+            self.bus.send_command(HomeCommand::DismissDoorbell);
+        }
+
+        // Fixed clock times keep the captures comparable between runs.
+        let presets = SavedLocation::default_presets();
+        let at = |hour: u32, minute: u32| {
+            chrono::NaiveDate::from_ymd_opt(2026, 11, 18)
+                .and_then(|d| d.and_hms_opt(hour, minute, 0))
+                .expect("valid smoke-test time")
+        };
+        self.snapshot.weather = build_simulated_weather_at(&presets[0], &presets, at(14, 10));
+        let set_weather = |app: &mut Self, idx: usize, hour: u32| {
+            app.active_screen = ActiveScreen::Weather;
+            app.snapshot.weather =
+                build_simulated_weather_at(&presets[idx], &presets, at(hour, 10));
+        };
+        let settings = |app: &mut Self, pane: SettingsPane| {
+            app.active_screen = ActiveScreen::Settings;
+            app.settings_pane = pane;
+        };
+
+        match *name {
+            "weather_day" => set_weather(self, 0, 14),
+            "weather_rain" => set_weather(self, 3, 11),
+            "weather_night" => set_weather(self, 4, 22),
+            "settings_general" => settings(self, SettingsPane::General),
+            "settings_wifi" => settings(self, SettingsPane::WifiNetwork),
+            "settings_display" => settings(self, SettingsPane::DisplayBrightness),
+            "settings_sounds" => settings(self, SettingsPane::SoundsChime),
+            "settings_climate" => settings(self, SettingsPane::ClimateSensors),
+            "settings_app_setup" => settings(self, SettingsPane::App(IntegrationApp::Eufy)),
+            "settings_app_connected" => settings(self, SettingsPane::App(IntegrationApp::Spotify)),
+            "sheet_sonos" => self.active_modal = ActiveModal::SonosDetail,
+            "sheet_spotify" => self.active_modal = ActiveModal::SpotifyDrawer,
+            "sheet_lights" => self.active_modal = ActiveModal::LightsOverview,
+            "sheet_light_detail" => {
+                self.active_modal = ActiveModal::LightDetail("hue_living_gradient".into());
+            }
+            "sheet_cameras" => self.active_modal = ActiveModal::CameraFullscreen("all".into()),
+            "doorbell" => self.bus.send_command(HomeCommand::TriggerMockDoorbell),
+            "home_large_text" => self.access.large_text = true,
+            "weather_large_text" => {
+                self.access.large_text = true;
+                set_weather(self, 0, 14);
+            }
+            "home_high_contrast" => self.access.high_contrast = true,
+            "weather_high_contrast" => {
+                self.access.high_contrast = true;
+                set_weather(self, 0, 14);
+            }
+            "home_1080p" => {
+                self.smoke_test.wait_until_frame = self.frame_count + 30;
+                return iced::window::get_latest()
+                    .and_then(|id| iced::window::resize(id, iced::Size::new(1920.0, 1080.0)));
+            }
+            "weather_1080p" => set_weather(self, 0, 14),
+            _ => {}
         }
         Task::none()
     }
@@ -687,12 +886,9 @@ impl HomeviewApp {
             return Task::none();
         }
         let dir = self.smoke_test.output_dir.clone();
-        match self.smoke_test.stage {
-            0 => capture_window_png(format!("{dir}/homeview_apple_weather_home.png")),
-            1 => capture_window_png(format!("{dir}/homeview_apple_weather_day.png")),
-            2 => capture_window_png(format!("{dir}/homeview_apple_weather_rain.png")),
-            3 => capture_window_png(format!("{dir}/homeview_apple_weather_night.png")),
-            _ => Task::none(),
+        match Self::SMOKE_STAGES.get(self.smoke_test.stage as usize) {
+            Some(name) => capture_window_png(format!("{dir}/{name}.png")),
+            None => Task::none(),
         }
     }
 
@@ -768,10 +964,22 @@ impl HomeviewApp {
                 // Keep smoke-test deterministic once past stage 0
                 if !(self.smoke_test.enabled && self.smoke_test.stage > 0) {
                     self.snapshot.weather = *report;
+                    self.weather_synced = true;
                 }
             }
-            HomeEvent::WeatherSearchResults(results) => {
-                self.weather_search_results = results;
+            HomeEvent::WeatherSearchResults { query, results } => {
+                // Ignore answers to a query the search box has already moved past.
+                if query == self.weather_search_query.trim() {
+                    self.weather_search_results = results;
+                }
+            }
+            HomeEvent::HubPairingUpdated { url, qr_frame } => {
+                let handle = image::Handle::from_rgba(
+                    qr_frame.width,
+                    qr_frame.height,
+                    qr_frame.data.as_ref().clone(),
+                );
+                self.hub_qr = Some((url, handle));
             }
             HomeEvent::ServiceStatus {
                 service,
@@ -829,7 +1037,8 @@ impl HomeviewApp {
                     &self.settings_search,
                     &self.accounts,
                     &self.qr_sessions,
-                    &self.hub_qr_handle,
+                    self.hub_qr.as_ref(),
+                    self.flags.dev,
                     self.confirm_sign_out,
                     &self.prefs,
                     &self.snapshot,
@@ -865,7 +1074,8 @@ impl HomeviewApp {
                     &self.settings_search,
                     &self.accounts,
                     &self.qr_sessions,
-                    &self.hub_qr_handle,
+                    self.hub_qr.as_ref(),
+                    self.flags.dev,
                     self.confirm_sign_out,
                     &self.prefs,
                     &self.snapshot,

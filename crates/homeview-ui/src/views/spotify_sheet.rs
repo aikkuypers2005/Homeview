@@ -35,11 +35,11 @@ pub fn view<'a>(
                 icon(IconKind::SpeakerWave, 15.0, theme::TEXT_SECONDARY),
                 text(if catalog.authenticated {
                     format!(
-                        "{} · Signed in as {}",
+                        "{} · Set up for {}",
                         sonos.speaker_name, catalog.account_label
                     )
                 } else {
-                    format!("{} · Not Signed In", sonos.speaker_name)
+                    format!("{} · Not set up", sonos.speaker_name)
                 })
                 .size(access.px(14.0))
                 .color(theme::TEXT_SECONDARY),
@@ -51,9 +51,9 @@ pub fn view<'a>(
         Space::with_width(Length::Fill),
         button(
             text(if catalog.authenticated {
-                "Account"
+                "Setup"
             } else {
-                "Sign In (QR)"
+                "Set Up"
             })
             .size(access.px(14.0))
             .font(theme::FONT_SEMIBOLD),

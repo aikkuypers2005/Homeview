@@ -1,5 +1,7 @@
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
+use homeview_core::weather::{range_bar_fractions, PressureTrend};
+
 use iced::mouse;
 use iced::widget::canvas::{self, Frame, Geometry, LineCap, LineJoin, Path, Stroke, Text};
 use iced::{Color, Font, Point, Rectangle, Renderer, Size, Theme};
@@ -72,12 +74,16 @@ impl<Message> canvas::Program<Message> for TempRangeBar {
         frame.fill(&track, Color::from_rgba(0.0, 0.0, 0.0, 0.28));
 
         let span = (self.overall_max_c - self.overall_min_c).max(1.0);
-        let f0 = ((self.day_low_c - self.overall_min_c) / span).clamp(0.0, 1.0);
-        let f1 = ((self.day_high_c - self.overall_min_c) / span).clamp(f0 + 0.06, 1.0);
+        let (f0, f1) = range_bar_fractions(
+            self.day_low_c,
+            self.day_high_c,
+            self.overall_min_c,
+            self.overall_max_c,
+        );
 
-        let x0 = f0 * w;
-        let x1 = (f1 * w).min(w);
-        let seg_w = (x1 - x0).max(bar_h);
+        // Keep even a one-degree day visible as a short pill, without leaving the track.
+        let seg_w = ((f1 - f0) * w).max(bar_h * 2.0).min(w);
+        let x0 = (f0 * w).min(w - seg_w);
 
         // Smooth multi-step color interpolation along the active temperature bar
         let steps = 14usize;
@@ -462,7 +468,7 @@ impl<Message> canvas::Program<Message> for WindCompassGauge {
 #[derive(Debug, Clone, Copy)]
 pub struct PressureDialGauge {
     pub pressure_hpa: f32,
-    pub rising: bool,
+    pub trend: PressureTrend,
 }
 
 impl<Message> canvas::Program<Message> for PressureDialGauge {
@@ -524,7 +530,11 @@ impl<Message> canvas::Program<Message> for PressureDialGauge {
                 .with_line_join(LineJoin::Round),
         );
 
-        let trend = if self.rising { "↑" } else { "↓" };
+        let trend = match self.trend {
+            PressureTrend::Rising => "↑",
+            PressureTrend::Falling => "↓",
+            PressureTrend::Steady => "=",
+        };
         frame.fill_text(Text {
             content: trend.to_string(),
             position: Point::new(center.x, center.y - 16.0),

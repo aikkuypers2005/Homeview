@@ -4,11 +4,16 @@ use anyhow::Context;
 use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, Timelike};
 use homeview_core::events::{EventBus, HomeEvent};
 use homeview_core::weather::{
-    build_simulated_weather, compute_dew_point_celsius, short_weekday_name, DailyForecastItem,
-    HourlyForecastItem, SavedLocation, SolarEventKind, WeatherCondition, WeatherReport,
+    build_simulated_weather, compute_dew_point_celsius, short_weekday_name,
+    solar_progress_fraction, whole_degrees, DailyForecastItem, HourlyForecastItem, PressureTrend,
+    SavedLocation, SolarEventKind, WeatherCondition, WeatherReport,
 };
 use serde::Deserialize;
 use tokio::sync::mpsc;
+
+/// How long typing must pause before a city search is sent.
+const SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
+const REFRESH_INTERVAL: Duration = Duration::from_secs(600);
 
 #[derive(Clone)]
 pub struct WeatherServiceHandle {
@@ -17,69 +22,126 @@ pub struct WeatherServiceHandle {
 
 enum WeatherCmd {
     SelectCity(SavedLocation),
+    RemoveCity(String),
     SearchCity(String),
     Refresh,
 }
 
 impl WeatherServiceHandle {
-    pub fn spawn(bus: EventBus, enable_network: bool) -> Self {
+    /// Starts the background weather task.
+    ///
+    /// `saved` is the persisted city list (falls back to the presets when empty) and
+    /// `active_city` the name of the city to show first.
+    pub fn spawn(
+        bus: EventBus,
+        enable_network: bool,
+        saved: Vec<SavedLocation>,
+        active_city: Option<String>,
+    ) -> Self {
         let (tx, mut rx) = mpsc::unbounded_channel::<WeatherCmd>();
 
         tokio::spawn(async move {
             let http = reqwest::Client::builder()
                 .timeout(Duration::from_secs(6))
-                .user_agent("Homeview-AppleWeather/1.0")
+                .user_agent("Homeview/0.1")
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new());
 
-            let mut saved = SavedLocation::default_presets();
-            let mut active = saved[0].clone();
+            let mut saved = if saved.is_empty() {
+                SavedLocation::default_presets()
+            } else {
+                saved
+            };
+            let mut active = active_city
+                .and_then(|name| {
+                    saved
+                        .iter()
+                        .find(|c| c.name.eq_ignore_ascii_case(&name))
+                        .cloned()
+                })
+                .unwrap_or_else(|| saved[0].clone());
 
-            // Initial fetch on startup (live Open-Meteo if online, else simulated fallback)
-            let initial = fetch_or_simulate(&http, &active, &saved, enable_network).await;
-            bus.publish_event(HomeEvent::WeatherUpdated(Box::new(initial)));
+            let mut last_report = fetch_or_simulate(&http, &active, &saved, enable_network).await;
+            bus.publish_event(HomeEvent::WeatherUpdated(Box::new(last_report.clone())));
 
-            let mut poll_interval = tokio::time::interval(Duration::from_secs(600));
-            // Consume immediate first tick
-            poll_interval.tick().await;
+            let mut poll_interval = tokio::time::interval(REFRESH_INTERVAL);
+            poll_interval.tick().await; // the first tick fires immediately
+
+            let mut pending_search: Option<(String, tokio::time::Instant)> = None;
 
             loop {
+                let search_deadline = pending_search.as_ref().map(|(_, at)| *at);
+                let search_timer = async move {
+                    match search_deadline {
+                        Some(at) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                };
+
                 tokio::select! {
-                    Some(cmd) = rx.recv() => {
+                    cmd = rx.recv() => {
+                        let Some(cmd) = cmd else { break };
                         match cmd {
                             WeatherCmd::SelectCity(loc) => {
                                 if !saved.iter().any(|s| s.name.eq_ignore_ascii_case(&loc.name)) {
                                     saved.push(loc.clone());
                                 }
                                 active = loc;
-                                let report = fetch_or_simulate(&http, &active, &saved, enable_network).await;
-                                bus.publish_event(HomeEvent::WeatherUpdated(Box::new(report)));
+                                last_report =
+                                    fetch_or_simulate(&http, &active, &saved, enable_network).await;
+                                bus.publish_event(HomeEvent::WeatherUpdated(Box::new(
+                                    last_report.clone(),
+                                )));
+                            }
+                            WeatherCmd::RemoveCity(name) => {
+                                let is_active = active.name.eq_ignore_ascii_case(&name);
+                                if !is_active && saved.len() > 1 {
+                                    saved.retain(|c| !c.name.eq_ignore_ascii_case(&name));
+                                    last_report.saved_locations = saved.clone();
+                                    bus.publish_event(HomeEvent::WeatherUpdated(Box::new(
+                                        last_report.clone(),
+                                    )));
+                                }
                             }
                             WeatherCmd::SearchCity(query) => {
                                 let q = query.trim().to_string();
-                                if q.len() < 2 {
-                                    bus.publish_event(HomeEvent::WeatherSearchResults(Vec::new()));
+                                if q.chars().count() < 2 {
+                                    pending_search = None;
+                                    bus.publish_event(HomeEvent::WeatherSearchResults {
+                                        query: q,
+                                        results: Vec::new(),
+                                    });
                                 } else {
-                                    let results = if enable_network {
-                                        match search_open_meteo_cities(&http, &q).await {
-                                            Ok(list) if !list.is_empty() => list,
-                                            _ => filter_preset_cities(&saved, &q),
-                                        }
-                                    } else {
-                                        filter_preset_cities(&saved, &q)
-                                    };
-                                    bus.publish_event(HomeEvent::WeatherSearchResults(results));
+                                    let at = tokio::time::Instant::now() + SEARCH_DEBOUNCE;
+                                    pending_search = Some((q, at));
                                 }
                             }
                             WeatherCmd::Refresh => {
-                                let report = fetch_or_simulate(&http, &active, &saved, enable_network).await;
-                                bus.publish_event(HomeEvent::WeatherUpdated(Box::new(report)));
+                                last_report =
+                                    fetch_or_simulate(&http, &active, &saved, enable_network).await;
+                                bus.publish_event(HomeEvent::WeatherUpdated(Box::new(
+                                    last_report.clone(),
+                                )));
                             }
                         }
                     }
+                    _ = search_timer => {
+                        if let Some((q, _)) = pending_search.take() {
+                            let results = if enable_network {
+                                match search_open_meteo_cities(&http, &q).await {
+                                    Ok(list) if !list.is_empty() => list,
+                                    _ => filter_saved_cities(&saved, &q),
+                                }
+                            } else {
+                                filter_saved_cities(&saved, &q)
+                            };
+                            bus.publish_event(HomeEvent::WeatherSearchResults { query: q, results });
+                        }
+                    }
                     _ = poll_interval.tick() => {
-                        let report = fetch_or_simulate(&http, &active, &saved, enable_network).await;
-                        bus.publish_event(HomeEvent::WeatherUpdated(Box::new(report)));
+                        last_report =
+                            fetch_or_simulate(&http, &active, &saved, enable_network).await;
+                        bus.publish_event(HomeEvent::WeatherUpdated(Box::new(last_report.clone())));
                     }
                 }
             }
@@ -90,6 +152,10 @@ impl WeatherServiceHandle {
 
     pub fn select_city(&self, loc: SavedLocation) {
         let _ = self.tx.send(WeatherCmd::SelectCity(loc));
+    }
+
+    pub fn remove_city(&self, name: String) {
+        let _ = self.tx.send(WeatherCmd::RemoveCity(name));
     }
 
     pub fn search_city(&self, query: String) {
@@ -111,7 +177,7 @@ async fn fetch_or_simulate(
         match fetch_open_meteo_report(http, active, saved).await {
             Ok(report) => {
                 tracing::info!(
-                    "Fetched live Open-Meteo Apple Weather forecast for {} ({:.1}°C, {:?})",
+                    "Fetched Open-Meteo forecast for {} ({:.1}°C, {:?})",
                     active.name,
                     report.current_temp_c,
                     report.condition
@@ -119,8 +185,8 @@ async fn fetch_or_simulate(
                 return report;
             }
             Err(err) => {
-                tracing::debug!(
-                    "Open-Meteo live fetch unavailable for {} ({err:#}); using offline forecast",
+                tracing::warn!(
+                    "Open-Meteo fetch failed for {} ({err:#}); showing the offline forecast",
                     active.name
                 );
             }
@@ -129,13 +195,12 @@ async fn fetch_or_simulate(
     build_simulated_weather(active, saved)
 }
 
-fn filter_preset_cities(saved: &[SavedLocation], q: &str) -> Vec<SavedLocation> {
-    let ql = q.to_ascii_lowercase();
+fn filter_saved_cities(saved: &[SavedLocation], q: &str) -> Vec<SavedLocation> {
+    let ql = q.to_lowercase();
     saved
         .iter()
         .filter(|c| {
-            c.name.to_ascii_lowercase().contains(&ql)
-                || c.region_or_country.to_ascii_lowercase().contains(&ql)
+            c.name.to_lowercase().contains(&ql) || c.region_or_country.to_lowercase().contains(&ql)
         })
         .cloned()
         .collect()
@@ -147,7 +212,14 @@ pub async fn fetch_open_meteo_report(
     saved_locations: &[SavedLocation],
 ) -> anyhow::Result<WeatherReport> {
     let url = format!(
-        "https://api.open-meteo.com/v1/forecast?latitude={:.4}&longitude={:.4}&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,surface_pressure,wind_speed_10m,wind_direction_10m,wind_gusts_10m&hourly=temperature_2m,precipitation_probability,weather_code,visibility,uv_index,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_sum,precipitation_probability_max&forecast_days=10&timezone=auto",
+        "https://api.open-meteo.com/v1/forecast?latitude={:.4}&longitude={:.4}\
+         &current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,\
+         weather_code,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m\
+         &hourly=temperature_2m,precipitation_probability,weather_code,visibility,uv_index,is_day,\
+         pressure_msl\
+         &daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,\
+         precipitation_sum,precipitation_probability_max\
+         &forecast_days=10&timezone=auto",
         location.latitude, location.longitude
     );
 
@@ -242,9 +314,9 @@ struct OpenMeteoCurrent {
     #[serde(default)]
     precipitation: f32,
     weather_code: u16,
-    surface_pressure: f32,
+    pressure_msl: f32,
     wind_speed_10m: f32,
-    wind_direction_10m: u16,
+    wind_direction_10m: f32,
     #[serde(default)]
     wind_gusts_10m: f32,
 }
@@ -254,7 +326,7 @@ struct OpenMeteoHourly {
     time: Vec<String>,
     temperature_2m: Vec<f32>,
     #[serde(default)]
-    precipitation_probability: Vec<Option<u8>>,
+    precipitation_probability: Vec<Option<f32>>,
     weather_code: Vec<u16>,
     #[serde(default)]
     visibility: Vec<Option<f32>>,
@@ -262,6 +334,8 @@ struct OpenMeteoHourly {
     uv_index: Vec<Option<f32>>,
     #[serde(default)]
     is_day: Vec<u8>,
+    #[serde(default)]
+    pressure_msl: Vec<Option<f32>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -277,7 +351,11 @@ struct OpenMeteoDaily {
     #[serde(default)]
     precipitation_sum: Vec<Option<f32>>,
     #[serde(default)]
-    precipitation_probability_max: Vec<Option<u8>>,
+    precipitation_probability_max: Vec<Option<f32>>,
+}
+
+fn percent(value: Option<f32>) -> u8 {
+    value.unwrap_or(0.0).round().clamp(0.0, 100.0) as u8
 }
 
 pub fn parse_open_meteo_json(
@@ -289,6 +367,7 @@ pub fn parse_open_meteo_json(
         serde_json::from_str(raw).context("invalid Open-Meteo forecast JSON")?;
 
     let cur = &data.current;
+    let now_iso = cur.time.as_str();
     let condition = WeatherCondition::from_wmo_code(cur.weather_code);
     let is_day = cur.is_day == 1;
     let humidity_pct = cur.relative_humidity_2m.round().clamp(1.0, 100.0) as u8;
@@ -307,12 +386,36 @@ pub fn parse_open_meteo_json(
         .copied()
         .unwrap_or(cur.temperature_2m - 3.0);
 
-    let sunrise_raw = data.daily.sunrise.first().cloned().unwrap_or_default();
-    let sunset_raw = data.daily.sunset.first().cloned().unwrap_or_default();
-    let sunrise_hhmm = extract_hhmm(&sunrise_raw).unwrap_or_else(|| "07:45".into());
-    let sunset_hhmm = extract_hhmm(&sunset_raw).unwrap_or_else(|| "17:15".into());
+    // Sunrise and sunset for the next few days, in time order. ISO timestamps sort as text.
+    let mut solar_events: Vec<(&str, SolarEventKind)> = Vec::new();
+    for iso in data.daily.sunrise.iter().take(3) {
+        solar_events.push((iso.as_str(), SolarEventKind::Sunrise));
+    }
+    for iso in data.daily.sunset.iter().take(3) {
+        solar_events.push((iso.as_str(), SolarEventKind::Sunset));
+    }
+    solar_events.sort_by(|a, b| a.0.cmp(b.0));
+    let upcoming: Vec<(&str, SolarEventKind)> = solar_events
+        .iter()
+        .copied()
+        .filter(|(iso, _)| *iso > now_iso)
+        .collect();
 
-    let cur_hour_prefix = cur.time.get(0..13).unwrap_or("");
+    let next_of = |kind: SolarEventKind, fallback: &str| -> String {
+        upcoming
+            .iter()
+            .find(|(_, k)| *k == kind)
+            .and_then(|(iso, _)| extract_hhmm(iso))
+            .unwrap_or_else(|| fallback.to_string())
+    };
+    let sunrise_hhmm = next_of(SolarEventKind::Sunrise, "07:45");
+    let sunset_hhmm = next_of(SolarEventKind::Sunset, "17:15");
+    let next_solar_is_sunset = upcoming
+        .first()
+        .map(|(_, kind)| *kind == SolarEventKind::Sunset)
+        .unwrap_or(is_day);
+
+    let cur_hour_prefix = now_iso.get(0..13).unwrap_or("");
     let start_idx = data
         .hourly
         .time
@@ -348,16 +451,15 @@ pub fn parse_open_meteo_json(
         .and_then(|v| *v)
         .unwrap_or(cur.precipitation);
 
-    let sunrise_hour: Option<u32> = sunrise_hhmm
-        .split(':')
-        .next()
-        .and_then(|h| h.parse::<u32>().ok());
-    let sunset_hour: Option<u32> = sunset_hhmm
-        .split(':')
-        .next()
-        .and_then(|h| h.parse::<u32>().ok());
+    // Barometer trend: sea-level pressure now against three hours ago.
+    let pressure_trend = start_idx
+        .checked_sub(3)
+        .and_then(|idx| data.hourly.pressure_msl.get(idx).copied().flatten())
+        .map(|past| PressureTrend::from_delta_hpa(cur.pressure_msl - past))
+        .unwrap_or(PressureTrend::Steady);
 
-    let mut hourly = Vec::with_capacity(14);
+    const HOURLY_SLOTS: usize = 14;
+    let mut hourly = Vec::with_capacity(HOURLY_SLOTS);
     for offset in 0..13usize {
         let idx = start_idx + offset;
         let Some(time_str) = data.hourly.time.get(idx) else {
@@ -369,12 +471,6 @@ pub fn parse_open_meteo_json(
             .get(idx)
             .copied()
             .unwrap_or(cur.temperature_2m);
-        let slot_prob = data
-            .hourly
-            .precipitation_probability
-            .get(idx)
-            .and_then(|v| *v)
-            .unwrap_or(0);
         let slot_code = data
             .hourly
             .weather_code
@@ -387,42 +483,48 @@ pub fn parse_open_meteo_json(
             .get(idx)
             .map(|&d| d == 1)
             .unwrap_or(is_day);
-
-        let hour_num = extract_hour(time_str);
-        let label = if offset == 0 {
-            "Now".to_string()
-        } else {
-            format!("{hour_num:02}")
-        };
+        let slot_condition = WeatherCondition::from_wmo_code(slot_code);
 
         hourly.push(HourlyForecastItem {
-            label,
+            label: if offset == 0 {
+                "Now".to_string()
+            } else {
+                format!("{:02}", extract_hour(time_str))
+            },
             solar_event: None,
-            temp_c: slot_temp,
-            precip_prob_pct: slot_prob,
-            condition: WeatherCondition::from_wmo_code(slot_code),
-            is_day: slot_day,
+            temp_c: if offset == 0 {
+                cur.temperature_2m
+            } else {
+                slot_temp
+            },
+            precip_prob_pct: percent(
+                data.hourly
+                    .precipitation_probability
+                    .get(idx)
+                    .copied()
+                    .flatten(),
+            ),
+            condition: if offset == 0 {
+                condition
+            } else {
+                slot_condition
+            },
+            is_day: if offset == 0 { is_day } else { slot_day },
         });
 
-        // Insert Apple Weather inline Sunrise / Sunset milestone right after its matching hour
-        if Some(hour_num) == sunset_hour && hourly.len() < 14 {
-            hourly.push(HourlyForecastItem {
-                label: sunset_hhmm.clone(),
-                solar_event: Some(SolarEventKind::Sunset),
-                temp_c: slot_temp,
-                precip_prob_pct: 0,
-                condition: WeatherCondition::from_wmo_code(slot_code),
-                is_day: false,
-            });
-        } else if Some(hour_num) == sunrise_hour && offset > 0 && hourly.len() < 14 {
-            hourly.push(HourlyForecastItem {
-                label: sunrise_hhmm.clone(),
-                solar_event: Some(SolarEventKind::Sunrise),
-                temp_c: slot_temp,
-                precip_prob_pct: 0,
-                condition: WeatherCondition::from_wmo_code(slot_code),
-                is_day: true,
-            });
+        // A sunrise or sunset that falls inside this hour gets its own slot, as in Apple Weather.
+        let hour_prefix = time_str.get(0..13).unwrap_or("");
+        for (iso, kind) in &upcoming {
+            if hourly.len() < HOURLY_SLOTS && iso.starts_with(hour_prefix) {
+                hourly.push(HourlyForecastItem {
+                    label: extract_hhmm(iso).unwrap_or_default(),
+                    solar_event: Some(*kind),
+                    temp_c: slot_temp,
+                    precip_prob_pct: 0,
+                    condition: slot_condition,
+                    is_day: *kind == SolarEventKind::Sunrise,
+                });
+            }
         }
     }
 
@@ -436,42 +538,54 @@ pub fn parse_open_meteo_json(
             format!("Day {}", i + 1)
         };
 
-        let code = data.daily.weather_code.get(i).copied().unwrap_or(2);
-        let prob = data
-            .daily
-            .precipitation_probability_max
-            .get(i)
-            .and_then(|v| *v)
-            .unwrap_or(0);
-        let lo = data
-            .daily
-            .temperature_2m_min
-            .get(i)
-            .copied()
-            .unwrap_or(low_c);
-        let hi = data
-            .daily
-            .temperature_2m_max
-            .get(i)
-            .copied()
-            .unwrap_or(high_c);
-
         daily_10.push(DailyForecastItem {
             day_label,
-            condition: WeatherCondition::from_wmo_code(code),
-            precip_prob_pct: prob,
-            low_c: lo,
-            high_c: hi,
+            condition: WeatherCondition::from_wmo_code(
+                data.daily.weather_code.get(i).copied().unwrap_or(2),
+            ),
+            precip_prob_pct: percent(
+                data.daily
+                    .precipitation_probability_max
+                    .get(i)
+                    .copied()
+                    .flatten(),
+            ),
+            low_c: data
+                .daily
+                .temperature_2m_min
+                .get(i)
+                .copied()
+                .unwrap_or(low_c),
+            high_c: data
+                .daily
+                .temperature_2m_max
+                .get(i)
+                .copied()
+                .unwrap_or(high_c),
         });
     }
 
-    let solar_progress = compute_solar_progress(&cur.time, &sunrise_raw, &sunset_raw, is_day);
+    let minutes_of = |iso: &str| -> Option<f32> {
+        let dt = NaiveDateTime::parse_from_str(iso, "%Y-%m-%dT%H:%M").ok()?;
+        Some((dt.hour() * 60 + dt.minute()) as f32)
+    };
+    let solar_progress = match (
+        minutes_of(now_iso),
+        data.daily.sunrise.first().and_then(|s| minutes_of(s)),
+        data.daily.sunset.first().and_then(|s| minutes_of(s)),
+    ) {
+        (Some(now), Some(rise), Some(set)) => solar_progress_fraction(now, rise, set),
+        _ if is_day => 0.55,
+        _ => 0.88,
+    };
+
+    let gusts = cur.wind_gusts_10m.max(cur.wind_speed_10m);
     let summary_line = format!(
-        "{} currently. High of {:.0}° and low of {:.0}° today, with wind gusts up to {:.0} km/h.",
+        "{} now. High of {}° and low of {}° today, with gusts up to {:.0} km/h.",
         condition.label(is_day),
-        high_c,
-        low_c,
-        cur.wind_gusts_10m.max(cur.wind_speed_10m)
+        whole_degrees(high_c),
+        whole_degrees(low_c),
+        gusts
     );
 
     let saved = if saved_locations.is_empty() {
@@ -495,17 +609,17 @@ pub fn parse_open_meteo_json(
         uv_index: uv_now,
         uv_max_today,
         wind_kph: cur.wind_speed_10m,
-        wind_gusts_kph: cur.wind_gusts_10m.max(cur.wind_speed_10m),
-        wind_direction_deg: cur.wind_direction_10m % 360,
+        wind_gusts_kph: gusts,
+        wind_direction_deg: (cur.wind_direction_10m.round().rem_euclid(360.0)) as u16,
         humidity_pct,
         dew_point_c,
-        pressure_hpa: cur.surface_pressure,
-        pressure_rising: cur.surface_pressure >= 1014.0,
+        pressure_hpa: cur.pressure_msl,
+        pressure_trend,
         visibility_km,
         precip_last_24h_mm: precip_today,
         sunrise_hhmm,
         sunset_hhmm,
-        next_solar_is_sunset: is_day,
+        next_solar_is_sunset,
         solar_progress,
         live_from_network: true,
         updated_at: Local::now().format("%H:%M").to_string(),
@@ -518,37 +632,8 @@ fn extract_hhmm(iso: &str) -> Option<String> {
 }
 
 fn extract_hour(iso: &str) -> u32 {
-    if let Ok(dt) = NaiveDateTime::parse_from_str(iso, "%Y-%m-%dT%H:%M") {
-        return dt.hour();
-    }
     iso.split_once('T')
         .and_then(|(_, t)| t.get(0..2))
         .and_then(|h| h.parse::<u32>().ok())
         .unwrap_or(12)
-}
-
-fn compute_solar_progress(cur_iso: &str, rise_iso: &str, set_iso: &str, is_day: bool) -> f32 {
-    let parse_mins = |s: &str| -> Option<f32> {
-        let dt = NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M").ok()?;
-        Some(dt.hour() as f32 * 60.0 + dt.minute() as f32)
-    };
-    if let (Some(c), Some(r), Some(s)) = (
-        parse_mins(cur_iso),
-        parse_mins(rise_iso),
-        parse_mins(set_iso),
-    ) {
-        if s > r && c >= r && c <= s {
-            // Map sunrise..sunset into 0.20..0.80 of the full 24h cosine wave
-            return 0.20 + ((c - r) / (s - r)) * 0.60;
-        } else if c < r {
-            return (c / r.max(1.0)) * 0.18;
-        } else {
-            return 0.82 + ((c - s) / (1440.0 - s).max(1.0)).clamp(0.0, 1.0) * 0.16;
-        }
-    }
-    if is_day {
-        0.55
-    } else {
-        0.88
-    }
 }

@@ -52,122 +52,101 @@ impl IntegrationApp {
             Self::Sonos => "Sonos",
             Self::Eufy => "Eufy Security",
             Self::PhilipsHue => "Philips Hue",
-            Self::Wiz => "WiZ Connected",
+            Self::Wiz => "WiZ",
         }
     }
 
     pub fn subtitle(self) -> &'static str {
         match self {
-            Self::Spotify => "Spotify Connect & Playlists on Sonos",
-            Self::Sonos => "UPnP Soundbar Volume & Transport",
-            Self::Eufy => "Doorbell Takeover & Live 2K Cameras",
-            Self::PhilipsHue => "Hue Bridge CLIP v2 Local Lighting",
-            Self::Wiz => "WiZ Local Wi-Fi UDP Smart Bulbs",
+            Self::Spotify => "Music",
+            Self::Sonos => "Soundbar",
+            Self::Eufy => "Doorbell and cameras",
+            Self::PhilipsHue => "Lighting",
+            Self::Wiz => "Lighting",
         }
     }
 
     pub fn account_field_label(self) -> &'static str {
         match self {
-            Self::Spotify => "Apple / Spotify ID",
-            Self::Sonos => "Speaker Host",
+            Self::Spotify => "Spotify Account",
+            Self::Sonos => "IP Address",
             Self::Eufy => "Eufy Account",
-            Self::PhilipsHue => "Bridge IP",
-            Self::Wiz => "Broadcast Subnet",
+            Self::PhilipsHue => "IP Address",
+            Self::Wiz => "Broadcast Address",
         }
     }
 
     pub fn detail_field_label(self) -> &'static str {
         match self {
-            Self::Spotify => "Subscription",
-            Self::Sonos => "Audio Protocol",
-            Self::Eufy => "Connected Devices",
-            Self::PhilipsHue => "Paired Lights",
-            Self::Wiz => "Discovered Bulbs",
+            Self::Spotify => "Plan",
+            Self::Sonos => "Notes",
+            Self::Eufy => "Cameras",
+            Self::PhilipsHue => "Notes",
+            Self::Wiz => "Notes",
         }
     }
 
     pub fn scan_headline(self) -> &'static str {
         match self {
-            Self::Spotify => "Sign In to Spotify with QR Code",
-            Self::Sonos => "Link Sonos Soundbar with QR Code",
-            Self::Eufy => "Sign In to Eufy Security with QR Code",
-            Self::PhilipsHue => "Pair Philips Hue Bridge with QR Code",
-            Self::Wiz => "Setup WiZ Smart Lighting with QR Code",
+            Self::Spotify => "Set Up Spotify from Your Phone",
+            Self::Sonos => "Set Up Sonos from Your Phone",
+            Self::Eufy => "Set Up Eufy Security from Your Phone",
+            Self::PhilipsHue => "Set Up Philips Hue from Your Phone",
+            Self::Wiz => "Set Up WiZ from Your Phone",
         }
     }
 
     pub fn scan_steps(self) -> [&'static str; 3] {
-        match self {
-            Self::Spotify => [
-                "Open the Camera app on your iPhone or Android phone (on the same Wi-Fi).",
-                "Scan the QR code to launch the local Homeview Spotify OAuth sign-in page.",
-                "Approve access on your phone — this display will sign in automatically.",
-            ],
-            Self::Sonos => [
-                "Connect your phone to the same home Wi-Fi network as your Sonos Soundbar.",
-                "Scan the QR code to confirm your Sonos Household & speaker IP address.",
-                "Tap Link Speaker on your phone to bind hardware volume & transport controls.",
-            ],
-            Self::Eufy => [
-                "Scan the QR code with your phone camera over local home Wi-Fi.",
-                "Sign in with your Anker / Eufy Security email, password manager, & 2FA code.",
-                "Credentials stay strictly on this Raspberry Pi and enable live doorbell feeds.",
-            ],
-            Self::PhilipsHue => [
-                "Press the physical round link button on top of your Philips Hue Bridge.",
-                "Scan the QR code with your phone to confirm the Bridge IP and generate a key.",
-                "Your rooms and scenes will sync immediately over local HTTPS CLIP v2.",
-            ],
-            Self::Wiz => [
-                "Ensure your WiZ smart lights are powered on and joined to 2.4 GHz Wi-Fi.",
-                "Scan the QR code to confirm your local broadcast subnet (:38899 UDP).",
-                "Tap Connect on your phone to register discovered WiZ bulbs with Homeview.",
-            ],
-        }
+        let detail = match self {
+            Self::Spotify => "Scan the code and enter the Spotify account this display should use.",
+            Self::Sonos => "Scan the code and enter your soundbar's name and IP address.",
+            Self::Eufy => "Scan the code and enter the Eufy account and cameras to show.",
+            Self::PhilipsHue => "Scan the code and enter your Hue Bridge's name and IP address.",
+            Self::Wiz => "Scan the code and enter the network your WiZ bulbs are on.",
+        };
+        [
+            "Open the camera on a phone connected to the same Wi-Fi as this display.",
+            detail,
+            "Tap Save on your phone. This screen updates straight away.",
+        ]
     }
-
     pub fn sample_connected_account(self) -> ConnectedAccount {
         let now = Local::now().format("%b %-d, %Y · %H:%M").to_string();
         match self {
             Self::Spotify => ConnectedAccount {
                 app: self,
-                display_name: "Aik Kuypers".into(),
-                account_id: "aik.kuypers@spotify.family".into(),
-                plan_or_detail: "Spotify Premium · Lossless Ready".into(),
+                display_name: "Demo Listener".into(),
+                account_id: "demo@example.com".into(),
+                plan_or_detail: "Spotify Premium".into(),
                 connected_at: now,
-                auth_secret: "sim_oauth_spotify_pkce_token".into(),
             },
             Self::Sonos => ConnectedAccount {
                 app: self,
                 display_name: "Living Room Sonos Arc".into(),
                 account_id: "192.168.1.60:1400".into(),
-                plan_or_detail: "Sonos S2 · HDMI eARC + Spotify".into(),
+                plan_or_detail: "Demo".into(),
                 connected_at: now,
-                auth_secret: "RINCON_5CAAFD00123401400".into(),
             },
             Self::Eufy => ConnectedAccount {
                 app: self,
                 display_name: "HomeBase 3 Security".into(),
-                account_id: "security@homeview.local".into(),
-                plan_or_detail: "Front Doorbell + Garden Cam (2K)".into(),
+                account_id: "demo@example.com".into(),
+                plan_or_detail: "Front Doorbell, Garden".into(),
                 connected_at: now,
-                auth_secret: "sim_eufy_ws_session".into(),
             },
             Self::PhilipsHue => ConnectedAccount {
                 app: self,
                 display_name: "Philips Hue Bridge Pro".into(),
                 account_id: "192.168.1.50".into(),
-                plan_or_detail: "3 Hue Color & Gradient Lights".into(),
+                plan_or_detail: "Demo".into(),
                 connected_at: now,
-                auth_secret: "hue_clip_v2_app_key_local".into(),
             },
             Self::Wiz => ConnectedAccount {
                 app: self,
                 display_name: "WiZ Home Mesh".into(),
                 account_id: "192.168.1.255:38899".into(),
-                plan_or_detail: "3 WiZ Tunable & RGB Bulbs".into(),
+                plan_or_detail: "Demo".into(),
                 connected_at: now,
-                auth_secret: "wiz_local_udp_38899".into(),
             },
         }
     }
@@ -180,8 +159,6 @@ pub struct ConnectedAccount {
     pub account_id: String,
     pub plan_or_detail: String,
     pub connected_at: String,
-    #[serde(default)]
-    pub auth_secret: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -192,6 +169,8 @@ pub struct AccountStore {
 impl AccountStore {
     pub const DEFAULT_PATH: &'static str = "config/accounts.json";
 
+    /// Loads saved setup details. With `seed_demo` (the `--demo` flag) and no saved file,
+    /// starts with sample accounts so the connected screens can be previewed.
     pub fn load_or_seed(path: &Path, seed_demo: bool) -> Self {
         if path.exists() {
             match std::fs::read_to_string(path)
@@ -214,7 +193,6 @@ impl AccountStore {
 
         let mut store = Self::default();
         if seed_demo {
-            // Seed Spotify & Sonos as signed-in, leaving Eufy/Hue/WiZ ready to demonstrate QR login
             store.set_account(IntegrationApp::Spotify.sample_connected_account());
             store.set_account(IntegrationApp::Sonos.sample_connected_account());
             store.set_account(IntegrationApp::PhilipsHue.sample_connected_account());
@@ -228,8 +206,10 @@ impl AccountStore {
                 std::fs::create_dir_all(parent)?;
             }
         }
-        let json = serde_json::to_string_pretty(self)?;
-        std::fs::write(path, json)?;
+        // Write to a temporary file first so a power cut cannot leave a half-written file.
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
+        std::fs::rename(&tmp, path)?;
         Ok(())
     }
 
@@ -283,22 +263,34 @@ impl TempUnit {
         }
     }
 
-    pub fn format_with_unit(self, celsius: f32) -> String {
-        match self {
-            Self::Celsius => format!("{celsius:.1}°C"),
-            Self::Fahrenheit => format!("{:.0}°F", self.convert(celsius)),
-        }
+    /// Whole degrees with no unit letter, e.g. `14°`. Used for weather.
+    pub fn whole(self, celsius: f32) -> String {
+        format!("{}°", crate::weather::whole_degrees(self.convert(celsius)))
     }
 
+    /// Indoor readings and the thermostat setpoint, with the unit letter: `20.5°C` or `69°F`.
+    pub fn format_with_unit(self, celsius: f32) -> String {
+        format!("{}{}", self.precise_number(celsius), self.symbol())
+    }
+
+    /// As `format_with_unit` without the unit letter: `20.5°` or `69°`.
     pub fn format_degree_only(self, celsius: f32) -> String {
+        format!("{}°", self.precise_number(celsius))
+    }
+
+    /// Half-degree precision in Celsius, whole degrees in Fahrenheit, never "-0".
+    fn precise_number(self, celsius: f32) -> String {
         match self {
-            Self::Celsius => format!("{celsius:.1}°"),
-            Self::Fahrenheit => format!("{:.0}°", self.convert(celsius)),
+            Self::Celsius => {
+                let tenths = (celsius * 10.0).round() / 10.0;
+                format!("{:.1}", if tenths == 0.0 { 0.0 } else { tenths })
+            }
+            Self::Fahrenheit => crate::weather::whole_degrees(self.convert(celsius)).to_string(),
         }
     }
 }
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SystemPreferences {
     pub device_name: String,
     pub temp_unit: TempUnit,
@@ -307,7 +299,10 @@ pub struct SystemPreferences {
     pub chime_volume_percent: u8,
     pub brightness_percent: u8,
     pub idle_dim_seconds: u64,
+    /// Detected at startup, never read from disk.
+    #[serde(skip)]
     pub lan_ip: String,
+    #[serde(skip)]
     pub portal_port: u16,
 }
 
