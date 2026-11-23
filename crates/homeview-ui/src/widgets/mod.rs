@@ -2,6 +2,7 @@ pub mod aura_background;
 pub mod cached;
 pub mod icon;
 pub mod motion;
+pub mod now_playing;
 pub mod pill_slider;
 pub mod spinner;
 pub mod switch;

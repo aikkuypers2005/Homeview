@@ -56,6 +56,10 @@ pub enum IconKind {
     Eye,
     Gauge,
     LocationArrow,
+    // --- media icons ---
+    Tv,
+    SpeakerLow,
+    Alert,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -878,6 +882,49 @@ impl<Message> canvas::Program<Message> for VectorIcon {
                         b.close();
                     });
                     frame.fill(&arrow, self.color);
+                }
+                // --- media icons ---
+                IconKind::Tv => {
+                    let screen = Path::rounded_rectangle(
+                        p(2.8, 4.8),
+                        Size::new(18.4 * s, 11.8 * s),
+                        (2.2 * s).into(),
+                    );
+                    frame.stroke(&screen, stroke());
+                    frame.stroke(&Path::line(p(12.0, 16.6), p(12.0, 19.8)), stroke());
+                    frame.stroke(&Path::line(p(8.0, 19.8), p(16.0, 19.8)), stroke());
+                }
+                IconKind::SpeakerLow => {
+                    let cone = Path::new(|b| {
+                        b.move_to(p(6.0, 9.5));
+                        b.line_to(p(10.0, 9.5));
+                        b.line_to(p(15.0, 5.5));
+                        b.line_to(p(15.0, 18.5));
+                        b.line_to(p(10.0, 14.5));
+                        b.line_to(p(6.0, 14.5));
+                        b.close();
+                    });
+                    frame.fill(&cone, self.color);
+                    let wave = Path::new(|b| {
+                        b.arc(canvas::path::Arc {
+                            center: p(15.5, 12.0),
+                            radius: 3.8 * s,
+                            start_angle: iced::Radians(-FRAC_PI_4),
+                            end_angle: iced::Radians(FRAC_PI_4),
+                        });
+                    });
+                    frame.stroke(&wave, stroke());
+                }
+                IconKind::Alert => {
+                    let triangle = Path::new(|b| {
+                        b.move_to(p(12.0, 4.0));
+                        b.line_to(p(21.0, 19.4));
+                        b.line_to(p(3.0, 19.4));
+                        b.close();
+                    });
+                    frame.stroke(&triangle, stroke());
+                    frame.stroke(&Path::line(p(12.0, 9.8), p(12.0, 13.6)), stroke());
+                    frame.fill(&Path::circle(p(12.0, 16.4), 1.25 * s), self.color);
                 }
             }
         })]
