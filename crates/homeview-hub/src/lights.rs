@@ -87,10 +87,17 @@ impl Hub {
     // ---- Starting and stopping -----------------------------------------------------------
 
     pub(crate) fn start_hue(&mut self) {
-        let (Some(account), Some(key)) = (
-            self.account(IntegrationApp::PhilipsHue),
-            self.secrets.hue_app_key.clone(),
-        ) else {
+        let Some(account) = self.account(IntegrationApp::PhilipsHue) else {
+            return;
+        };
+        let Some(key) = self.secrets.hue_app_key.clone() else {
+            self.set_link(
+                IntegrationApp::PhilipsHue,
+                LinkStatus::Offline(
+                    "The key for the Hue Bridge is missing. Remove Philips Hue and set it up again."
+                        .into(),
+                ),
+            );
             return;
         };
         let client = match &self.endpoints.hue_base_url {

@@ -43,7 +43,6 @@ pub enum IconKind {
     ChevronRight,
     Wifi,
     SunBrightness,
-    QrCode,
     WeatherSunny,
     WeatherClearNight,
     WeatherPartlyCloudyNight,
@@ -683,21 +682,6 @@ impl<Message> canvas::Program<Message> for VectorIcon {
                         let y2 = 12.0 + ang.sin() * 9.4;
                         frame.stroke(&Path::line(p(x1, y1), p(x2, y2)), thin_stroke());
                     }
-                }
-                IconKind::QrCode => {
-                    for (rx, ry) in [(4.0, 4.0), (14.0, 4.0), (4.0, 14.0)] {
-                        let sq = Path::rounded_rectangle(
-                            p(rx, ry),
-                            Size::new(6.0 * s, 6.0 * s),
-                            (1.2 * s).into(),
-                        );
-                        frame.stroke(&sq, thin_stroke());
-                        frame.fill(&Path::circle(p(rx + 3.0, ry + 3.0), 1.3 * s), self.color);
-                    }
-                    frame.fill(&Path::circle(p(15.2, 15.2), 1.3 * s), self.color);
-                    frame.fill(&Path::circle(p(18.8, 15.2), 1.3 * s), self.color);
-                    frame.fill(&Path::circle(p(15.2, 18.8), 1.3 * s), self.color);
-                    frame.fill(&Path::circle(p(18.8, 18.8), 1.3 * s), self.color);
                 }
                 IconKind::WeatherSunny => {
                     let gold = Color::from_rgb8(255, 214, 10);

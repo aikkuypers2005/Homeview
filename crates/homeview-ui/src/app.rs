@@ -483,7 +483,16 @@ impl HomeviewApp {
     fn spinner_is_visible(&self) -> bool {
         use homeview_core::models::FeedState;
         match self.active_screen {
-            ActiveScreen::Settings => self.setup.values().any(SetupState::is_busy),
+            ActiveScreen::Settings => {
+                let connecting = IntegrationApp::ALL
+                    .into_iter()
+                    .any(|app| self.snapshot.link(app) == LinkStatus::Connecting);
+                // The selected integration's QR code has been asked for and is on its way.
+                let awaiting_code = self
+                    .pairing_target
+                    .is_some_and(|app| !self.qr_sessions.contains_key(&app));
+                connecting || awaiting_code || self.setup.values().any(SetupState::is_busy)
+            }
             ActiveScreen::Weather => self.weather_search_pending,
             ActiveScreen::Home => {
                 let searching_music = matches!(self.active_modal, ActiveModal::SpotifyDrawer)
@@ -1801,7 +1810,12 @@ impl HomeviewApp {
                 enabled: self.osk_enabled,
                 target: self.osk.target,
             },
-            phase: self.shader_time,
+            // Spinners and pulses stand still with Reduce Motion.
+            phase: if self.access.reduce_motion {
+                0.0
+            } else {
+                self.shader_time
+            },
             ..self.access
         };
 
