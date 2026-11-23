@@ -50,6 +50,11 @@ fn main() -> iced::Result {
     let flags = RunFlags {
         start_screen,
         demo: args.iter().any(|a| a == "--demo"),
+        capture: args
+            .iter()
+            .position(|a| a == "--capture")
+            .and_then(|pos| args.get(pos + 1))
+            .cloned(),
         osk: if args.iter().any(|a| a == "--osk") {
             Some(true)
         } else if args.iter().any(|a| a == "--no-osk") {

@@ -757,17 +757,17 @@ fn room_card<'a>(
                 .size(access.px(type_scale::TITLE - 4.0))
                 .font(theme::FONT_BOLD)
                 .color(theme::TEXT_PRIMARY),
-            container(
-                text(
-                    "Connect a temperature sensor to this display and the room temperature \
-                     appears here."
-                )
-                .size(access.px(type_scale::BODY))
-                .color(theme::TEXT_SECONDARY)
-                .width(Length::Fill)
-                .align_x(Alignment::Center),
-            )
-            .max_width(420),
+            // Two short lines: wrapped lines are not centred one by one.
+            column![
+                text("Connect a temperature sensor to this display")
+                    .size(access.px(type_scale::BODY))
+                    .color(theme::TEXT_SECONDARY),
+                text("and the room temperature appears here.")
+                    .size(access.px(type_scale::BODY))
+                    .color(theme::TEXT_SECONDARY),
+            ]
+            .spacing(2)
+            .align_x(Alignment::Center),
             pressable(
                 button(
                     text("Climate Settings")

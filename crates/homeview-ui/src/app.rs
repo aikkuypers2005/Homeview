@@ -157,8 +157,10 @@ pub struct Toast {
 }
 
 /// Command-line switches that change what the app shows.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct RunFlags {
+    /// `--capture FILE`: save one picture of the real screen after a few seconds and exit.
+    pub capture: Option<String>,
     /// `--demo`: show a sample home instead of connecting to real devices. Nothing is saved.
     pub demo: bool,
     /// `--osk` / `--no-osk`: force the on-screen keyboard on or off. Unset means automatic.
@@ -391,11 +393,11 @@ impl HomeviewApp {
             },
             persisted,
             weather_synced: false,
+            osk_enabled: flags.osk.unwrap_or(cfg!(target_os = "linux")),
             flags,
             modal_anim: 0.0,
             modal_closing: false,
             camera_preview_on: false,
-            osk_enabled: flags.osk.unwrap_or(cfg!(target_os = "linux")),
             osk: KeyboardState::default(),
             viewport,
             last_tick: now,
@@ -869,6 +871,11 @@ impl HomeviewApp {
                 if self.smoke_test.enabled {
                     return self.advance_smoke_test();
                 }
+                if self.frame_count == CAPTURE_AFTER_FRAMES {
+                    if let Some(path) = self.flags.capture.clone() {
+                        return capture_window_png(path);
+                    }
+                }
             }
             Message::Home(event) => self.apply_home_event(event),
             Message::BusLagged => self.bus.send_command(HomeCommand::RequestSnapshot),
@@ -1215,6 +1222,9 @@ impl HomeviewApp {
                 if self.smoke_test.enabled {
                     self.smoke_test.stage += 1;
                     return self.enter_smoke_stage();
+                }
+                if self.flags.capture.is_some() {
+                    return iced::exit();
                 }
             }
         }
@@ -2097,6 +2107,8 @@ const SETTLED: f32 = 0.004;
 const SHEET_OPEN_SECS: f32 = 0.25;
 const SHEET_CLOSE_SECS: f32 = 0.18;
 const SCREEN_PUSH_SECS: f32 = 0.42;
+/// `--capture` takes its picture after this many frames, once the first data has arrived.
+const CAPTURE_AFTER_FRAMES: u64 = 200;
 const SHADER_CLOCK_WRAP_SECS: f32 = 21_600.0;
 /// How much smaller the Home Screen is drawn behind an open sheet.
 const HOME_RECEDE: f32 = 0.045;
