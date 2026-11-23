@@ -1,23 +1,92 @@
-use homeview_core::models::LightDevice;
-use iced::widget::{button, column, container, row, text, Space};
-use iced::{Alignment, Background, Border, Color, Element, Length};
+use homeview_core::accounts::{AccountStore, IntegrationApp};
+use homeview_core::models::{HomeStateSnapshot, LightDevice};
+use homeview_core::setup::LinkStatus;
+use iced::widget::{button, column, container, row, scrollable, text, Space};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 use crate::app::Message;
 use crate::theme::{self, space, type_scale, UiAccessSettings};
-use crate::views::modal_sheet_frame;
+use crate::views::light_modal::light_icon;
+use crate::views::{empty_state, modal_sheet_frame};
 use crate::widgets::icon::{icon, icon_badge, IconKind};
+use crate::widgets::motion::pressable;
 
-const COLUMNS: usize = 3;
+const COLUMNS: usize = 4;
+const SHEET_WIDTH: f32 = 1180.0;
+const TILE_HEIGHT: f32 = 148.0;
+/// The room list scrolls once it is taller than this.
+const LIST_MAX_HEIGHT: f32 = 700.0;
+const LIGHT_YELLOW: Color = Color::from_rgb(1.0, 0.8, 0.0);
 
+/// The lighting sheet: every light grouped by room, or what to do when there are none.
 pub fn view<'a>(
-    snapshot: &'a homeview_core::models::HomeStateSnapshot,
-    _accounts: &'a homeview_core::accounts::AccountStore,
+    snapshot: &'a HomeStateSnapshot,
+    accounts: &'a AccountStore,
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
     let lights = &snapshot.lights[..];
-    let on_count = lights.iter().filter(|l| l.on).count();
+    let set_up = [IntegrationApp::PhilipsHue, IntegrationApp::Wiz]
+        .into_iter()
+        .any(|app| accounts.is_connected(app));
 
-    let header_button = |label: &'static str, prominent: bool, message: Message| {
+    let body: Element<'a, Message> = if !set_up {
+        column![
+            header(None, access),
+            empty_state(
+                IconKind::Lightbulb,
+                LIGHT_YELLOW,
+                "No Lights Yet",
+                "Connect a Philips Hue Bridge or WiZ lights in Settings and they appear here, \
+                 grouped by room.",
+                Some((
+                    "Set Up Lights",
+                    Message::OpenAppSettings(IntegrationApp::PhilipsHue)
+                )),
+                access,
+            ),
+        ]
+        .into()
+    } else if lights.is_empty() {
+        column![
+            header(None, access),
+            problems(snapshot, accounts, access),
+            empty_state(
+                IconKind::Lightbulb,
+                theme::TEXT_TERTIARY,
+                "No Lights Found",
+                "Lighting is set up, but no lights have been reported yet. Check that the lights \
+                 have power and are on the same Wi-Fi as this display.",
+                Some((
+                    "Lighting Settings",
+                    Message::OpenAppSettings(IntegrationApp::PhilipsHue)
+                )),
+                access,
+            ),
+        ]
+        .spacing(space::L)
+        .into()
+    } else {
+        column![
+            header(Some(lights), access),
+            problems(snapshot, accounts, access),
+            container(scrollable(rooms(lights, access)).width(Length::Fill))
+                .max_height(LIST_MAX_HEIGHT),
+        ]
+        .spacing(space::L)
+        .width(Length::Fill)
+        .into()
+    };
+
+    modal_sheet_frame(body, SHEET_WIDTH, access, Message::CloseModal)
+}
+
+fn capsule<'a>(
+    label: &'a str,
+    prominent: bool,
+    message: Message,
+    access: UiAccessSettings,
+) -> Element<'a, Message> {
+    pressable(
         button(
             text(label)
                 .size(access.px(type_scale::BODY))
@@ -25,88 +94,172 @@ pub fn view<'a>(
         )
         .padding([space::M, 22.0])
         .style(theme::action_button(prominent, theme::SYSTEM_WHITE))
-        .on_press(message)
-    };
+        .on_press(message),
+        !access.reduce_motion,
+    )
+}
 
-    let header = row![
-        icon_badge(
-            IconKind::Lightbulb,
-            48.0,
-            24.0,
-            Color::from_rgb(0.10, 0.08, 0.0),
-            Color::from_rgb8(255, 204, 0),
-        ),
-        column![
-            text("Lighting")
-                .size(access.px(24.0))
-                .font(theme::FONT_BOLD)
-                .color(theme::TEXT_PRIMARY),
-            text(format!("{on_count} of {} on", lights.len()))
-                .size(access.px(type_scale::FOOTNOTE))
-                .color(theme::TEXT_SECONDARY),
-        ]
-        .spacing(2),
-        Space::with_width(Length::Fill),
-        header_button(
-            "All On",
-            false,
-            Message::SetRoomPower("All".to_string(), true)
-        ),
-        header_button(
-            "All Off",
-            false,
-            Message::SetRoomPower("All".to_string(), false)
-        ),
-        header_button("Done", true, Message::CloseModal),
-    ]
+/// Title, how many lights are on, and the whole-home switches. With `lights` absent only the
+/// title and Done are shown.
+fn header<'a>(lights: Option<&'a [LightDevice]>, access: UiAccessSettings) -> Element<'a, Message> {
+    let mut title = column![text("Lighting")
+        .size(access.px(type_scale::TITLE - 4.0))
+        .font(theme::FONT_BOLD)
+        .color(theme::TEXT_PRIMARY)]
+    .spacing(2);
+    let mut bar = row![icon_badge(
+        IconKind::Lightbulb,
+        48.0,
+        24.0,
+        Color::from_rgb(0.10, 0.08, 0.0),
+        LIGHT_YELLOW,
+    )]
     .spacing(space::M)
     .align_y(Alignment::Center);
 
-    let mut grid = column![].spacing(space::L);
-    for chunk in lights.chunks(COLUMNS) {
-        let mut tiles = row![]
-            .spacing(space::L)
-            .height(Length::Fixed(access.px(168.0)));
-        for light in chunk {
-            tiles = tiles.push(light_tile(light, access));
-        }
-        for _ in chunk.len()..COLUMNS {
-            tiles = tiles.push(Space::with_width(Length::FillPortion(1)));
-        }
-        grid = grid.push(tiles);
+    if let Some(lights) = lights {
+        let on_count = lights.iter().filter(|l| l.on).count();
+        title = title.push(
+            text(format!("{on_count} of {} on", lights.len()))
+                .size(access.px(type_scale::FOOTNOTE))
+                .color(theme::TEXT_SECONDARY),
+        );
+        bar = bar
+            .push(title)
+            .push(Space::with_width(Length::Fill))
+            .push(capsule(
+                "All On",
+                false,
+                Message::SetRoomPower("All".to_string(), true),
+                access,
+            ))
+            .push(capsule(
+                "All Off",
+                false,
+                Message::SetRoomPower("All".to_string(), false),
+                access,
+            ));
+    } else {
+        bar = bar.push(title).push(Space::with_width(Length::Fill));
     }
-
-    let body = column![header, grid].spacing(space::XL).width(Length::Fill);
-    modal_sheet_frame(body.into(), 920.0, access, Message::CloseModal)
+    bar.push(capsule("Done", true, Message::CloseModal, access))
+        .into()
 }
 
-fn light_icon(light: &LightDevice) -> IconKind {
-    if light.id.contains("desk") || light.id.contains("bloom") {
-        IconKind::DeskLamp
-    } else if light.id.contains("pendant") {
-        IconKind::PendantLamp
-    } else if light.id.contains("sofa") {
-        IconKind::LampFloor
-    } else {
-        IconKind::Lightbulb
+/// One line per lighting system that is set up but cannot be reached, with the reason.
+fn problems<'a>(
+    snapshot: &'a HomeStateSnapshot,
+    accounts: &'a AccountStore,
+    access: UiAccessSettings,
+) -> Element<'a, Message> {
+    let mut lines = column![].spacing(space::S);
+    for app in [IntegrationApp::PhilipsHue, IntegrationApp::Wiz] {
+        if !accounts.is_connected(app) {
+            continue;
+        }
+        if let LinkStatus::Offline(reason) = snapshot.link(app) {
+            lines = lines.push(
+                container(
+                    row![
+                        icon(IconKind::Wifi, 18.0, theme::SYSTEM_ORANGE),
+                        text(format!("{}: {reason}", app.title()))
+                            .size(access.px(type_scale::FOOTNOTE))
+                            .color(theme::TEXT_PRIMARY),
+                    ]
+                    .spacing(space::M)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([space::M, space::L])
+                .style(|_theme| container::Style {
+                    background: Some(Background::Color(Color {
+                        a: 0.14,
+                        ..theme::SYSTEM_ORANGE
+                    })),
+                    border: Border {
+                        radius: theme::radius::CONTROL.into(),
+                        ..Border::default()
+                    },
+                    ..container::Style::default()
+                }),
+            );
+        }
     }
+    lines.into()
+}
+
+/// Every room as a heading with its own switch, followed by its lights.
+fn rooms<'a>(lights: &'a [LightDevice], access: UiAccessSettings) -> Element<'a, Message> {
+    // The list arrives sorted by room, so each room's lights are next to each other.
+    let mut sections = column![].spacing(space::XL).padding(Padding {
+        right: space::M,
+        ..Padding::ZERO
+    });
+    for group in lights.chunk_by(|a, b| a.room == b.room) {
+        let room = group[0].room.as_str();
+        let on_count = group.iter().filter(|l| l.on).count();
+        let any_on = on_count > 0;
+
+        let heading = row![
+            text(room)
+                .size(access.px(type_scale::HEADLINE))
+                .font(theme::FONT_SEMIBOLD)
+                .color(theme::TEXT_PRIMARY),
+            text(match on_count {
+                0 => "All off".to_string(),
+                n if n == group.len() => "All on".to_string(),
+                n => format!("{n} on"),
+            })
+            .size(access.px(type_scale::FOOTNOTE))
+            .color(theme::TEXT_SECONDARY),
+            Space::with_width(Length::Fill),
+            button(
+                text(if any_on { "Turn Off" } else { "Turn On" })
+                    .size(access.px(type_scale::FOOTNOTE))
+                    .font(theme::FONT_SEMIBOLD)
+                    .color(theme::SYSTEM_BLUE),
+            )
+            .padding([space::S, space::M])
+            .style(theme::settings_nav_back_button)
+            .on_press(Message::SetRoomPower(room.to_string(), !any_on)),
+        ]
+        .spacing(space::M)
+        .align_y(Alignment::Center);
+
+        let mut grid = column![].spacing(space::L);
+        for chunk in group.chunks(COLUMNS) {
+            let mut tiles = row![]
+                .spacing(space::L)
+                .height(Length::Fixed(access.px(TILE_HEIGHT)));
+            for light in chunk {
+                tiles = tiles.push(light_tile(light, access));
+            }
+            for _ in chunk.len()..COLUMNS {
+                tiles = tiles.push(Space::with_width(Length::FillPortion(1)));
+            }
+            grid = grid.push(tiles);
+        }
+        sections = sections.push(column![heading, grid].spacing(space::M));
+    }
+    sections.into()
 }
 
 /// One light: tap the tile to switch it, tap the corner button to adjust it.
 fn light_tile<'a>(light: &'a LightDevice, access: UiAccessSettings) -> Element<'a, Message> {
     let rgb = light.display_rgb();
     let glow = Color::from_rgb8(rgb[0], rgb[1], rgb[2]);
-    let (icon_fg, badge_bg) = if light.on {
+    let lit = light.on && light.reachable;
+    let (icon_fg, badge_bg) = if lit {
         (glow, Color { a: 0.20, ..glow })
     } else {
         (theme::TEXT_TERTIARY, Color::from_rgba(1.0, 1.0, 1.0, 0.06))
     };
 
-    let badge = container(icon(light_icon(light), 26.0, icon_fg))
-        .width(Length::Fixed(48.0))
-        .height(Length::Fixed(48.0))
-        .center_x(Length::Fixed(48.0))
-        .center_y(Length::Fixed(48.0))
+    let badge = container(icon(light_icon(light), 24.0, icon_fg))
+        .width(Length::Fixed(44.0))
+        .height(Length::Fixed(44.0))
+        .center_x(Length::Fixed(44.0))
+        .center_y(Length::Fixed(44.0))
         .style(move |_theme| container::Style {
             background: Some(Background::Color(badge_bg)),
             border: Border {
@@ -130,11 +283,11 @@ fn light_tile<'a>(light: &'a LightDevice, access: UiAccessSettings) -> Element<'
     .on_press(Message::OpenLightModal(light.id.clone()));
 
     let state = if !light.reachable {
-        "No response".to_string()
+        "Not responding".to_string()
     } else if light.on {
-        format!("{} · {}%", light.room, light.brightness)
+        format!("On · {}%", light.brightness)
     } else {
-        format!("{} · Off", light.room)
+        "Off".to_string()
     };
 
     let content = column![
@@ -143,27 +296,32 @@ fn light_tile<'a>(light: &'a LightDevice, access: UiAccessSettings) -> Element<'
         text(&light.name)
             .size(access.px(type_scale::BODY))
             .font(theme::FONT_SEMIBOLD)
-            .color(if light.on {
+            .color(if light.reachable {
                 theme::TEXT_PRIMARY
             } else {
                 theme::TEXT_SECONDARY
-            }),
+            })
+            .wrapping(text::Wrapping::None),
         text(state)
             .size(access.px(type_scale::FOOTNOTE))
-            .color(theme::TEXT_SECONDARY),
+            .color(if light.reachable {
+                theme::TEXT_SECONDARY
+            } else {
+                theme::SYSTEM_ORANGE
+            }),
     ]
-    .spacing(space::XS)
-    .height(Length::Fill);
+    .spacing(2);
 
-    button(content)
-        .width(Length::FillPortion(1))
+    let tile = button(content)
+        .width(Length::Fill)
         .height(Length::Fill)
         .padding(space::L)
-        .style(theme::light_tile_button(
-            light.on,
-            rgb,
-            access.high_contrast,
-        ))
-        .on_press(Message::ToggleLight(light.id.clone()))
+        .style(theme::light_tile_button(lit, rgb, access.high_contrast))
+        .on_press(Message::ToggleLight(light.id.clone()));
+
+    container(pressable(tile, !access.reduce_motion))
+        .width(Length::FillPortion(1))
+        .height(Length::Fill)
+        .clip(true)
         .into()
 }

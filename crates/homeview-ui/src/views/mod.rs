@@ -52,6 +52,7 @@ pub fn empty_state<'a>(
             text(message)
                 .size(access.px(type_scale::BODY))
                 .color(theme::TEXT_SECONDARY)
+                .width(Length::Fill)
                 .align_x(Alignment::Center),
         )
         .max_width(520),

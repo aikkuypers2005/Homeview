@@ -1,68 +1,48 @@
+# Homeview installation settings.
+#
+# Copy this file to config/homeview.toml to change anything. Every setting is optional; the
+# values shown are the defaults. Devices and accounts (Hue, WiZ, Sonos, Spotify, Eufy) are NOT
+# set up here: use Settings on the display.
+
 [display]
 title = "Homeview"
 width = 1920
 height = 1200
 fullscreen = false
+# Dim the screen after this many seconds without a touch.
 idle_dim_seconds = 300
+# Where Linux exposes the panel's backlight. Ignored when the file does not exist.
 backlight_sysfs_path = "/sys/class/backlight/10-0045/brightness"
-
-[runtime]
-# Keep true during Windows UI development; set to false (or per-integration) for live hardware
-simulator_mode = true
-
-[lighting.hue]
-enabled = false
-bridge_ip = "192.168.1.50"
-application_key = ""
-
-[lighting.wiz]
-enabled = false
-broadcast_addr = "255.255.255.255:38899"
-poll_interval_secs = 10
-
-[audio.sonos]
-enabled = false
-speaker_ip = "192.168.1.60"
-speaker_name = "Living Room Soundbar"
-
-[audio.spotify]
-enabled = false
-client_id = ""
-redirect_uri = "http://127.0.0.1:8888/callback"
 
 [audio.chime]
 enabled = true
 volume = 0.85
-# Optional custom .wav file; when empty, Homeview synthesizes a warm Apple-style harmonic chime
+# A .wav file to play when the doorbell rings. Empty uses the built-in chime.
 custom_wav_path = ""
 
 [cameras]
-enabled = false
-# Optional eufy-security-ws endpoint for instant doorbell ring push events & P2P stream wake
-eufy_ws_url = "ws://127.0.0.1:3000"
+# How long the doorbell screen stays up when nobody touches it (at least 10).
 doorbell_auto_dismiss_secs = 45
+# The program that turns camera video into pictures. Install it with: sudo apt install ffmpeg
+ffmpeg_path = "ffmpeg"
 
-[[cameras.feeds]]
-id = "front_door"
-name = "Front Doorbell"
-is_doorbell = true
-rtsp_url = "rtsp://127.0.0.1:8554/front_door"
-
-[[cameras.feeds]]
-id = "backyard"
-name = "Garden Camera"
-is_doorbell = false
-rtsp_url = "rtsp://127.0.0.1:8554/backyard"
+# Cameras that offer an RTSP stream directly can be added here. They are shown next to the
+# Eufy cameras. Remove the leading "#" and fill in your own values.
+# [[cameras.feeds]]
+# id = "driveway"
+# name = "Driveway"
+# is_doorbell = false
+# rtsp_url = "rtsp://user:password@192.168.1.80:554/stream1"
 
 [climate]
-# Local Raspberry Pi sensor (e.g., 1-Wire DS18B20 or I2C thermal sysfs path)
-pi_sensor_enabled = false
-pi_sensor_path = "/sys/bus/w1/devices/28-000000000000/w1_slave"
-pi_sensor_label = "Hallway Panel (Pi)"
-
-# External temperature & thermostat setpoint API (to be wired once endpoint details are provided)
-external_api_enabled = false
-external_api_url = "http://192.168.1.70/api/climate"
+# A temperature file to read. Leave empty to use the first DS18B20 sensor found on the Pi's
+# 1-Wire pin (/sys/bus/w1/devices/28-*/w1_slave).
+pi_sensor_path = ""
+pi_sensor_label = "This Room"
+# Address of a thermostat API. While this is empty the display shows the room temperature only
+# and has no thermostat dial. The API is expected to answer GET <url> with a JSON list of
+# sensor readings and accept POST <url>/setpoint with {"target_celsius": 21.0, "mode": "Auto"}.
+thermostat_api_url = ""
 default_target_celsius = 21.0
 min_target_celsius = 15.0
 max_target_celsius = 28.0

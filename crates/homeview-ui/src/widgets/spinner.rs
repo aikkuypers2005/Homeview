@@ -81,8 +81,10 @@ mod tests {
     fn the_leading_spoke_advances_and_wraps() {
         assert_eq!(leading_spoke(0.0), 0);
         let one_turn = 1.0 / TURNS_PER_SECOND;
-        assert_eq!(leading_spoke(one_turn * 0.5), SPOKES / 2);
-        assert_eq!(leading_spoke(one_turn * 1.5), SPOKES / 2);
+        // Sampled in the middle of a spoke's turn, away from the rounding at its edges.
+        assert_eq!(leading_spoke(one_turn * 0.55), 4);
+        assert_eq!(leading_spoke(one_turn * 1.55), 4);
+        assert_eq!(leading_spoke(one_turn * 0.95), SPOKES - 1);
         // Never out of range, whatever the clock says.
         for step in 0..1000 {
             assert!(leading_spoke(step as f32 * 0.0137) < SPOKES);

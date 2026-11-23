@@ -28,6 +28,7 @@ use tokio::sync::broadcast;
 use crate::backlight::BacklightController;
 use crate::theme::UiAccessSettings;
 use crate::views;
+use crate::views::dashboard::WeatherAvailability;
 use crate::views::keyboard::{KeyPress, KeyboardState, KeyboardTarget, KeyboardUi};
 use crate::views::settings_screen::SettingsPane;
 use crate::widgets::aura_background::HomePodAura;
@@ -113,6 +114,7 @@ pub enum Message {
 
     // Fullscreen Apple iPadOS Settings & Accounts
     OpenSettings,
+    OpenSettingsPane(SettingsPane),
     OpenAppSettings(IntegrationApp),
     CloseSettings,
     SelectSettingsPane(SettingsPane),
@@ -421,6 +423,22 @@ impl HomeviewApp {
         Theme::Dark
     }
 
+    /// The sample home is showing: --demo, or a screenshot run.
+    fn is_demo(&self) -> bool {
+        self.flags.demo || self.smoke_test.enabled
+    }
+
+    /// Whether there is a real forecast to show.
+    fn weather_availability(&self) -> WeatherAvailability {
+        if self.is_demo() || self.snapshot.weather.live_from_network {
+            WeatherAvailability::Ready
+        } else if self.weather_synced {
+            WeatherAvailability::Unavailable
+        } else {
+            WeatherAvailability::Loading
+        }
+    }
+
     /// True when animation should jump straight to its end state.
     fn motion_is_instant(&self) -> bool {
         self.access.reduce_motion || self.smoke_test.enabled
@@ -461,23 +479,25 @@ impl HomeviewApp {
 
     /// True while a spinner is turning somewhere on screen.
     fn spinner_is_visible(&self) -> bool {
+        use homeview_core::models::FeedState;
         match self.active_screen {
             ActiveScreen::Settings => self.setup.values().any(SetupState::is_busy),
+            ActiveScreen::Weather => self.weather_search_pending,
             ActiveScreen::Home => {
-                matches!(self.active_modal, ActiveModal::SpotifyDrawer)
-                    && self.snapshot.spotify.searching
-                    || self
+                let searching_music = matches!(self.active_modal, ActiveModal::SpotifyDrawer)
+                    && self.snapshot.spotify.searching;
+                let camera_waking = (matches!(self.active_modal, ActiveModal::CameraFullscreen(_))
+                    || self.active_doorbell.is_some())
+                    && self
                         .snapshot
                         .cameras
                         .iter()
-                        .any(|c| c.feed == homeview_core::models::FeedState::Connecting)
-                        && (matches!(self.active_modal, ActiveModal::CameraFullscreen(_))
-                            || self.active_doorbell.is_some())
+                        .any(|c| c.feed == FeedState::Connecting);
+                let forecast_loading = self.weather_availability() == WeatherAvailability::Loading;
+                searching_music || camera_waking || forecast_loading
             }
-            ActiveScreen::Weather => self.weather_search_pending,
         }
     }
-
     /// How often the frame clock ticks. Events from devices and touches redraw on their own,
     /// so the clock only has to be fast while something is animating.
     fn tick_interval(&self) -> Duration {
@@ -993,6 +1013,9 @@ impl HomeviewApp {
             }
             Message::OpenWeatherApp => {
                 self.backlight.record_activity();
+                if self.weather_availability() != WeatherAvailability::Ready {
+                    return Task::none();
+                }
                 self.active_modal = ActiveModal::None;
                 self.weather_search_results.clear();
                 self.active_screen = ActiveScreen::Weather;
@@ -1032,10 +1055,13 @@ impl HomeviewApp {
                 self.active_screen = ActiveScreen::Settings;
             }
             Message::OpenAppSettings(app) => {
+                return self.handle_message(Message::OpenSettingsPane(SettingsPane::App(app)));
+            }
+            Message::OpenSettingsPane(pane) => {
                 self.backlight.record_activity();
                 self.active_modal = ActiveModal::None;
                 self.confirm_sign_out = None;
-                self.settings_pane = SettingsPane::App(app);
+                self.settings_pane = pane;
                 self.active_screen = ActiveScreen::Settings;
             }
             Message::CloseSettings => {
@@ -1859,6 +1885,10 @@ impl HomeviewApp {
         with_sheet: bool,
     ) -> Element<'_, Message> {
         match screen {
+            // Without a forecast there is nothing for the Weather screen to show.
+            ActiveScreen::Weather if self.weather_availability() != WeatherAvailability::Ready => {
+                self.home_view(access, with_sheet)
+            }
             ActiveScreen::Weather => views::weather_screen::view(
                 &self.snapshot.weather,
                 self.prefs.temp_unit,
@@ -1879,7 +1909,7 @@ impl HomeviewApp {
                     confirm_sign_out: self.confirm_sign_out,
                     prefs: &self.prefs,
                     snapshot: &self.snapshot,
-                    demo: self.flags.demo || self.smoke_test.enabled,
+                    demo: self.is_demo(),
                     pane_progress: ease_out_cubic(self.pane_anim),
                     access,
                 })
@@ -1952,7 +1982,14 @@ impl HomeviewApp {
             1.0
         };
         let dashboard = transformed(
-            views::dashboard::view(&self.snapshot, &self.prefs, self.viewport, access),
+            views::dashboard::view(
+                &self.snapshot,
+                &self.prefs,
+                self.viewport,
+                self.weather_availability(),
+                self.is_demo(),
+                access,
+            ),
             Vector::ZERO,
             depth,
         );

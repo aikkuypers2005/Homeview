@@ -14,6 +14,9 @@ use tokio::sync::mpsc;
 /// How long typing must pause before a city search is sent.
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(600);
+/// While the weather service cannot be reached it is tried again this often, so the forecast
+/// appears soon after the network comes up.
+const RETRY_INTERVAL: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 pub struct WeatherServiceHandle {
@@ -64,7 +67,9 @@ impl WeatherServiceHandle {
             let mut last_report = fetch_or_simulate(&http, &active, &saved, enable_network).await;
             bus.publish_event(HomeEvent::WeatherUpdated(Box::new(last_report.clone())));
 
-            let mut poll_interval = tokio::time::interval(REFRESH_INTERVAL);
+            let mut last_fetch = tokio::time::Instant::now();
+            let mut poll_interval = tokio::time::interval(RETRY_INTERVAL);
+            poll_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             poll_interval.tick().await; // the first tick fires immediately
 
             let mut pending_search: Option<(String, tokio::time::Instant)> = None;
@@ -139,6 +144,11 @@ impl WeatherServiceHandle {
                         }
                     }
                     _ = poll_interval.tick() => {
+                        let unreachable = enable_network && !last_report.live_from_network;
+                        if !unreachable && last_fetch.elapsed() < REFRESH_INTERVAL {
+                            continue;
+                        }
+                        last_fetch = tokio::time::Instant::now();
                         last_report =
                             fetch_or_simulate(&http, &active, &saved, enable_network).await;
                         bus.publish_event(HomeEvent::WeatherUpdated(Box::new(last_report.clone())));

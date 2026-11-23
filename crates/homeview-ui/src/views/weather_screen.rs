@@ -181,7 +181,7 @@ fn build_top_nav_bar<'a>(
     let source = text(if report.live_from_network {
         format!("Open-Meteo · Updated {}", report.updated_at)
     } else {
-        "Offline sample".to_string()
+        "Sample forecast".to_string()
     })
     .size(access.px(type_scale::CAPTION))
     .font(theme::FONT_SEMIBOLD)
