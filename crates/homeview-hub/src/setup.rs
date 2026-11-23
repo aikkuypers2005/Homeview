@@ -21,7 +21,6 @@ const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(4);
 /// How long the owner has to press the button on the Hue Bridge.
 const HUE_LINK_WINDOW_SECS: u32 = 30;
 const HUE_LINK_RETRY: Duration = Duration::from_secs(2);
-const WIZ_BROADCAST: &str = "255.255.255.255:38899";
 pub(crate) const DEFAULT_EUFY_URL: &str = "ws://127.0.0.1:3000";
 /// How long to wait for the Eufy helper to answer before calling it unreachable.
 const EUFY_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
@@ -117,6 +116,12 @@ fn is_client_id(text: &str) -> bool {
 }
 
 impl Hub {
+    /// Marks pp's search or connection attempt as finished. False means it was cancelled
+    /// in the meantime, and its result must be ignored.
+    fn take_setup_task(&mut self, app: IntegrationApp) -> bool {
+        self.setup_tasks.remove(&app).is_some()
+    }
+
     fn run_setup_task(&mut self, app: IntegrationApp, task: tokio::task::JoinHandle<()>) {
         if let Some(previous) = self.setup_tasks.insert(app, task) {
             previous.abort();
@@ -161,15 +166,18 @@ impl Hub {
             }
             IntegrationApp::Wiz => {
                 self.set_setup(app, SetupState::Searching);
+                let broadcast = self.endpoints.wiz_broadcast.clone();
                 let task = self.spawn_job(async move {
-                    let found = wiz::discover_bulbs(WIZ_BROADCAST, DISCOVERY_TIMEOUT)
+                    let found = wiz::discover_bulbs(&broadcast, DISCOVERY_TIMEOUT)
                         .await
                         .map_err(|e| plain(&e));
                     HubMsg::Setup(SetupMsg::WizFound(found))
                 });
                 self.run_setup_task(app, task);
             }
-            IntegrationApp::Eufy => self.begin_eufy_setup(DEFAULT_EUFY_URL.to_string(), None),
+            IntegrationApp::Eufy => {
+                self.begin_eufy_setup(self.endpoints.eufy_default_url.clone(), None);
+            }
             // Spotify is signed in to from the phone; there is nothing to search for.
             IntegrationApp::Spotify => {}
         }
@@ -195,8 +203,7 @@ impl Hub {
             task.abort();
         }
         if app == IntegrationApp::Eufy && self.eufy_setup.take().is_some() {
-            self.disconnect_eufy();
-            self.set_link(app, LinkStatus::NotSetUp);
+            self.restore_eufy();
         }
         self.set_setup(app, SetupState::Idle);
     }
@@ -282,6 +289,16 @@ impl Hub {
         self.run_setup_task(app, task);
     }
 
+    /// After an attempt that did not work out: goes back to the helper that was set up before,
+    /// if there was one.
+    fn restore_eufy(&mut self) {
+        self.disconnect_eufy();
+        match self.account(IntegrationApp::Eufy) {
+            Some(account) => self.connect_eufy(&account.account_id),
+            None => self.set_link(IntegrationApp::Eufy, LinkStatus::NotSetUp),
+        }
+    }
+
     /// Called when the helper answers (with its device count) or cannot be reached.
     pub(crate) fn finish_eufy_setup(&mut self, outcome: Result<usize, String>) {
         let Some(pending) = self.eufy_setup.take() else {
@@ -307,8 +324,7 @@ impl Hub {
                 }
             }
             Err(message) => {
-                self.disconnect_eufy();
-                self.set_link(app, LinkStatus::NotSetUp);
+                self.restore_eufy();
                 self.set_setup(app, SetupState::Failed(message.clone()));
                 if let Some(reply) = pending.reply {
                     let _ = reply.send(failed(message));
@@ -549,7 +565,9 @@ impl Hub {
         match msg {
             SetupMsg::HueFound(result) => {
                 let app = IntegrationApp::PhilipsHue;
-                self.setup_tasks.remove(&app);
+                if !self.take_setup_task(app) {
+                    return;
+                }
                 self.set_setup(
                     app,
                     match result {
@@ -577,7 +595,9 @@ impl Hub {
                 result,
             } => {
                 let app = IntegrationApp::PhilipsHue;
-                self.setup_tasks.remove(&app);
+                if !self.take_setup_task(app) {
+                    return;
+                }
                 match result {
                     Ok(key) => {
                         self.stop_hue();
@@ -592,7 +612,9 @@ impl Hub {
             }
             SetupMsg::SonosFound(result) => {
                 let app = IntegrationApp::Sonos;
-                self.setup_tasks.remove(&app);
+                if !self.take_setup_task(app) {
+                    return;
+                }
                 self.set_setup(
                     app,
                     match result {
@@ -629,7 +651,9 @@ impl Hub {
             }
             SetupMsg::WizFound(result) => {
                 let app = IntegrationApp::Wiz;
-                self.setup_tasks.remove(&app);
+                if !self.take_setup_task(app) {
+                    return;
+                }
                 match result {
                     Ok(found) if found.is_empty() => {
                         self.set_setup(app, SetupState::NothingFound);

@@ -5,3 +5,4 @@ config/accounts.json
 .DS_Store
 config/preferences.json
 *.json.tmp
+config/secrets.json

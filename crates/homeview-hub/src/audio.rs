@@ -4,6 +4,7 @@
 //! Without one, Spotify's own player state is shown and controlled instead.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -29,6 +30,7 @@ const SPOTIFY_PLAYER_POLL_SECS: u64 = 3;
 const LIBRARY_REFRESH_SECS: u64 = 600;
 /// What the speaker reports for volume is ignored this long after the slider moved.
 const VOLUME_SETTLE: Duration = Duration::from_secs(2);
+const TRANSPORT_SETTLE: Duration = Duration::from_millis(1500);
 /// Typing must pause this long before a search is sent.
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(350);
 const NOW_PLAYING_COVER_PX: u32 = 360;
@@ -60,7 +62,10 @@ pub(crate) enum AudioMsg {
         what: &'static str,
         result: Result<(), String>,
     },
-    SpotifyLoaded(Result<SpotifyLibrary, String>),
+    SpotifyLoaded {
+        generation: u64,
+        result: Result<SpotifyLibrary, String>,
+    },
     ListCover {
         url: String,
         frame: RgbaFrame,
@@ -94,7 +99,13 @@ pub(crate) struct Audio {
     pub(crate) login: Option<PendingLogin>,
     library_loading: bool,
     player_poll_running: bool,
-    search_generation: u64,
+    /// Counts searches. Shared with the waiting search jobs so a superseded one can give up
+    /// before it asks Spotify.
+    search_generation: Arc<AtomicU64>,
+    /// Counts sign-ins, so a library that was being read for an earlier one is not shown.
+    spotify_generation: u64,
+    /// What the speaker reports for play and pause is ignored until this moment.
+    transport_settle_until: Option<Instant>,
     /// Small covers by address, shared between playlists, recent tracks and search results.
     covers: HashMap<String, RgbaFrame>,
     cover_slots: Arc<Semaphore>,
@@ -117,7 +128,9 @@ impl Default for Audio {
             login: None,
             library_loading: false,
             player_poll_running: false,
-            search_generation: 0,
+            search_generation: Arc::new(AtomicU64::new(0)),
+            spotify_generation: 0,
+            transport_settle_until: None,
             covers: HashMap::new(),
             cover_slots: Arc::new(Semaphore::new(4)),
             catalog_dirty: false,
@@ -206,9 +219,16 @@ impl Hub {
             .audio
             .volume_settle_until
             .is_some_and(|until| until > Instant::now());
+        let transport_settling = self
+            .audio
+            .transport_settle_until
+            .is_some_and(|until| until > Instant::now());
+        let before = self.state.sonos.clone();
         let player = &mut self.state.sonos;
         player.online = true;
-        player.transport = poll.now.transport;
+        if !transport_settling {
+            player.transport = poll.now.transport;
+        }
         player.source = poll.now.source;
         player.track_title = poll.now.title;
         player.artist = poll.now.artist;
@@ -221,7 +241,9 @@ impl Hub {
         }
         self.set_now_playing_cover(poll.now.art_url);
         self.set_link(IntegrationApp::Sonos, LinkStatus::Online);
-        self.publish_sonos();
+        if self.state.sonos != before {
+            self.publish_sonos();
+        }
     }
 
     /// Starts loading the cover when the track's cover address changes.
@@ -378,7 +400,9 @@ impl Hub {
             return;
         }
 
-        // Show play and pause at once; the next check confirms it.
+        // Show play and pause at once. An answer the speaker gave just before the command
+        // must not flip it back, so its reports are ignored for a moment.
+        self.audio.transport_settle_until = Some(Instant::now() + TRANSPORT_SETTLE);
         match action {
             TransportAction::Play => self.state.sonos.transport = TransportState::Playing,
             TransportAction::Pause => self.state.sonos.transport = TransportState::Paused,
@@ -415,6 +439,8 @@ impl Hub {
 
     pub(crate) fn stop_spotify(&mut self) {
         self.audio.spotify = None;
+        self.audio.spotify_generation += 1;
+        self.audio.library_loading = false;
         self.audio.login = None;
         self.audio.covers.clear();
         self.state.spotify = SpotifyCatalog {
@@ -437,6 +463,7 @@ impl Hub {
             return;
         }
         self.audio.library_loading = true;
+        let generation = self.audio.spotify_generation;
         self.spawn_job(async move {
             let load = async {
                 let profile = spotify.profile().await?;
@@ -449,7 +476,10 @@ impl Hub {
                     tracks,
                 })
             };
-            HubMsg::Audio(AudioMsg::SpotifyLoaded(load.await.map_err(|e| plain(&e))))
+            HubMsg::Audio(AudioMsg::SpotifyLoaded {
+                generation,
+                result: load.await.map_err(|e| plain(&e)),
+            })
         });
     }
 
@@ -522,8 +552,7 @@ impl Hub {
 
     pub(crate) fn search_spotify(&mut self, query: String) {
         let query = query.trim().to_string();
-        self.audio.search_generation += 1;
-        let generation = self.audio.search_generation;
+        let generation = self.audio.search_generation.fetch_add(1, Ordering::SeqCst) + 1;
         if query.is_empty() || self.audio.spotify.is_none() {
             self.state.spotify.search_query.clear();
             self.state.spotify.search_results.clear();
@@ -538,13 +567,19 @@ impl Hub {
         let Some(spotify) = self.audio.spotify.clone() else {
             return;
         };
+        let latest = Arc::clone(&self.audio.search_generation);
         self.spawn_job(async move {
-            // A newer keystroke bumps the generation; this answer is then dropped on arrival.
             tokio::time::sleep(SEARCH_DEBOUNCE).await;
-            let result = spotify
-                .search_tracks(&query, 10)
-                .await
-                .map_err(|e| plain(&e));
+            // A newer keystroke has bumped the count: leave Spotify alone. The empty answer
+            // carries the old count and is dropped on arrival.
+            let result = if latest.load(Ordering::SeqCst) == generation {
+                spotify
+                    .search_tracks(&query, 10)
+                    .await
+                    .map_err(|e| plain(&e))
+            } else {
+                Ok(Vec::new())
+            };
             HubMsg::Audio(AudioMsg::SpotifySearched {
                 generation,
                 query,
@@ -735,11 +770,11 @@ impl Hub {
                 // Either way, find out what the speaker is doing now.
                 self.audio.recheck_at = Some(Instant::now() + Duration::from_millis(600));
             }
-            AudioMsg::SpotifyLoaded(result) => {
-                self.audio.library_loading = false;
-                if self.audio.spotify.is_none() {
+            AudioMsg::SpotifyLoaded { generation, result } => {
+                if generation != self.audio.spotify_generation || self.audio.spotify.is_none() {
                     return;
                 }
+                self.audio.library_loading = false;
                 self.keep_spotify_tokens();
                 match result {
                     Ok(library) => {
@@ -785,7 +820,7 @@ impl Hub {
                 query,
                 result,
             } => {
-                if generation != self.audio.search_generation {
+                if generation != self.audio.search_generation.load(Ordering::SeqCst) {
                     return;
                 }
                 self.state.spotify.searching = false;

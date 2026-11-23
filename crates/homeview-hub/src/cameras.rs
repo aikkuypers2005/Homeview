@@ -24,7 +24,11 @@ const STREAM_START_TIMEOUT: Duration = Duration::from_secs(25);
 const NO_DECODER: &str = "Live video needs ffmpeg, which is not installed on this device.";
 
 pub(crate) enum CamerasMsg {
-    Eufy(EufyEvent),
+    /// An event from the helper connection numbered connection.
+    Eufy {
+        connection: u64,
+        event: EufyEvent,
+    },
     DecoderChecked(bool),
     /// The first picture of a stream arrived.
     FeedLive(String),
@@ -41,6 +45,8 @@ struct Stream {
 
 pub(crate) struct Cameras {
     eufy: Option<EufyHandle>,
+    /// Counts helper connections, so late events from one that was replaced are ignored.
+    eufy_connection: u64,
     eufy_devices: Vec<EufyDevice>,
     rtsp: Vec<CameraFeedConfig>,
     decoder: DecoderConfig,
@@ -57,6 +63,7 @@ impl Cameras {
     pub(crate) fn new(cfg: &HomeviewConfig) -> Self {
         Self {
             eufy: None,
+            eufy_connection: 0,
             eufy_devices: Vec::new(),
             rtsp: cfg.cameras.feeds.clone(),
             decoder: DecoderConfig {
@@ -95,11 +102,14 @@ impl Hub {
         self.disconnect_eufy();
         let (handle, mut events) = eufy_ws::spawn_eufy_client(url.to_string());
         self.cameras.eufy = Some(handle);
+        self.cameras.eufy_connection += 1;
+        let connection = self.cameras.eufy_connection;
         self.set_link(IntegrationApp::Eufy, LinkStatus::Connecting);
         let tx = self.tx.clone();
         tokio::spawn(async move {
             while let Some(event) = events.recv().await {
-                if tx.send(HubMsg::Cameras(CamerasMsg::Eufy(event))).is_err() {
+                let msg = HubMsg::Cameras(CamerasMsg::Eufy { connection, event });
+                if tx.send(msg).is_err() {
                     break;
                 }
             }
@@ -351,7 +361,11 @@ impl Hub {
                 self.stop_stream(&id, FeedState::Unavailable(reason));
                 self.rebuild_camera_list();
             }
-            CamerasMsg::Eufy(event) => self.on_eufy_event(event),
+            CamerasMsg::Eufy { connection, event } => {
+                if connection == self.cameras.eufy_connection {
+                    self.on_eufy_event(event);
+                }
+            }
         }
     }
 

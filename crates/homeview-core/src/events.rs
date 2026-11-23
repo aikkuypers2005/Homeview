@@ -169,4 +169,23 @@ impl EventBus {
     pub fn subscribe(&self) -> broadcast::Receiver<HomeEvent> {
         self.evt_tx.subscribe()
     }
+
+    /// The publishing half only. Whoever holds just this does not keep the command channel open.
+    pub fn sink(&self) -> EventSink {
+        EventSink {
+            evt_tx: self.evt_tx.clone(),
+        }
+    }
+}
+
+/// Publishes events without being able to send commands.
+#[derive(Clone)]
+pub struct EventSink {
+    evt_tx: broadcast::Sender<HomeEvent>,
+}
+
+impl EventSink {
+    pub fn publish_event(&self, evt: HomeEvent) {
+        let _ = self.evt_tx.send(evt);
+    }
 }

@@ -177,6 +177,8 @@ pub struct SmokeTestPlan {
     pub wait_until_frame: u64,
     /// The first stage has been set up.
     pub started: bool,
+    /// The stage put a doorbell alert on screen itself; the sample home must not clear it.
+    pub holds_doorbell: bool,
 }
 
 pub struct HomeviewApp {
@@ -1304,6 +1306,7 @@ impl HomeviewApp {
         self.setup.clear();
         self.toast = None;
         self.watched_camera = None;
+        self.smoke_test.holds_doorbell = false;
         self.spotify_search.clear();
         if self.active_doorbell.is_some() {
             self.active_doorbell = None;
@@ -1578,6 +1581,7 @@ impl HomeviewApp {
                     });
                 }
                 self.alert_mix = 1.0;
+                self.smoke_test.holds_doorbell = true;
             }
             "home_large_text" => self.access.large_text = true,
             "weather_large_text" => {
@@ -1612,11 +1616,21 @@ impl HomeviewApp {
         if !matches!(self.active_modal, ActiveModal::None) {
             self.modal_anim = 1.0;
         }
+        // An integration's pane asks for its QR code when it opens; give it time to arrive.
+        if self.active_screen == ActiveScreen::Settings
+            && matches!(self.settings_pane, SettingsPane::App(_))
+        {
+            self.smoke_test.wait_until_frame = self.frame_count + 40;
+        }
         Task::none()
     }
 
     fn advance_smoke_test(&mut self) -> Task<Message> {
         if !self.smoke_test.started {
+            // Give the sample home a moment to start listening before the first stage.
+            if self.frame_count < 20 {
+                return Task::none();
+            }
             self.smoke_test.started = true;
             return self.enter_smoke_stage();
         }
@@ -1635,15 +1649,18 @@ impl HomeviewApp {
     fn apply_home_event(&mut self, evt: HomeEvent) {
         // Screenshot stages set the state they want to show; the sample home's own updates
         // must not change it under them. Pictures, the doorbell and QR codes still come through.
+        let held_doorbell =
+            self.smoke_test.holds_doorbell && matches!(evt, HomeEvent::DoorbellUpdated(_));
         if self.smoke_test.enabled
-            && !matches!(
-                evt,
-                HomeEvent::CameraFrame { .. }
-                    | HomeEvent::DoorbellRang(_)
-                    | HomeEvent::DoorbellUpdated(_)
-                    | HomeEvent::PairingSessionUpdated(_)
-                    | HomeEvent::WeatherSearchResults { .. }
-            )
+            && (held_doorbell
+                || !matches!(
+                    evt,
+                    HomeEvent::CameraFrame { .. }
+                        | HomeEvent::DoorbellRang(_)
+                        | HomeEvent::DoorbellUpdated(_)
+                        | HomeEvent::PairingSessionUpdated(_)
+                        | HomeEvent::WeatherSearchResults { .. }
+                ))
         {
             return;
         }

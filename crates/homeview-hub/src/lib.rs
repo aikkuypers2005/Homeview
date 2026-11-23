@@ -19,7 +19,7 @@ use std::time::Duration;
 use chrono::Local;
 use homeview_core::accounts::{AccountStore, ConnectedAccount, IntegrationApp};
 use homeview_core::config::HomeviewConfig;
-use homeview_core::events::{EventBus, HomeCommand, HomeEvent};
+use homeview_core::events::{EventBus, EventSink, HomeCommand, HomeEvent};
 use homeview_core::models::{DoorbellAlert, HomeStateSnapshot};
 use homeview_core::qr_portal::{
     build_pairing_session, spawn_qr_portal_server, PairingRegistry, SharedPairing,
@@ -51,6 +51,10 @@ pub struct HubEndpoints {
     pub spotify_api_url: String,
     /// Port the phone setup page listens on.
     pub portal_port: u16,
+    /// Where the search for WiZ lights is broadcast to.
+    pub wiz_broadcast: String,
+    /// Where the Eufy helper is looked for when no address has been typed.
+    pub eufy_default_url: String,
 }
 
 impl Default for HubEndpoints {
@@ -62,6 +66,8 @@ impl Default for HubEndpoints {
             spotify_accounts_url: "https://accounts.spotify.com".to_string(),
             spotify_api_url: "https://api.spotify.com".to_string(),
             portal_port: DEFAULT_PORTAL_PORT,
+            wiz_broadcast: "255.255.255.255:38899".to_string(),
+            eufy_default_url: setup::DEFAULT_EUFY_URL.to_string(),
         }
     }
 }
@@ -76,7 +82,7 @@ pub(crate) enum HubMsg {
 }
 
 pub(crate) struct Hub {
-    pub(crate) bus: EventBus,
+    pub(crate) bus: EventSink,
     pub(crate) accounts: Arc<Mutex<AccountStore>>,
     pub(crate) secrets: Secrets,
     pub(crate) paths: HubPaths,
@@ -140,6 +146,10 @@ pub fn spawn_live_hub_with(
         portal_active_rx,
         portal_tx,
     );
+
+    // Keep only the publishing half: holding the whole bus would keep the command channel
+    // open, and the hub would never notice that the application has gone.
+    let bus = bus.sink();
 
     tokio::spawn(async move {
         let (tx, mut rx) = mpsc::unbounded_channel::<HubMsg>();

@@ -219,6 +219,11 @@ impl Hub {
                 }
             }
             ClimateMsg::SetpointSent(Err(reason)) => {
+                // Not sent again by itself: the next change of the dial tries afresh.
+                if self.climate.send_setpoint_at.is_none() {
+                    self.state.climate.api_pending_sync = false;
+                    self.publish_climate();
+                }
                 self.notice("Thermostat did not take the change", reason);
             }
         }

@@ -405,12 +405,20 @@ impl Hub {
                         }
                     }
                 }
-                let status = if answered > 0 || saved.is_empty() {
-                    LinkStatus::Online
-                } else {
-                    LinkStatus::Offline("None of the WiZ lights answered.".into())
-                };
-                self.set_link(IntegrationApp::Wiz, status);
+                // One missed answer is not yet a problem; the lights are only called
+                // unreachable once every one of them has stayed silent.
+                let all_silent = saved.iter().all(|bulb| {
+                    self.lights.wiz_misses.get(&bulb.mac).copied().unwrap_or(0)
+                        >= WIZ_MISSES_BEFORE_UNREACHABLE
+                });
+                if answered > 0 || saved.is_empty() {
+                    self.set_link(IntegrationApp::Wiz, LinkStatus::Online);
+                } else if all_silent {
+                    self.set_link(
+                        IntegrationApp::Wiz,
+                        LinkStatus::Offline("None of the WiZ lights answered.".into()),
+                    );
+                }
                 self.publish_lights();
             }
             LightsMsg::Sent { id, result } => {
@@ -484,6 +492,9 @@ impl Hub {
             (a.room.to_lowercase(), a.name.to_lowercase())
                 .cmp(&(b.room.to_lowercase(), b.name.to_lowercase()))
         });
+        if all == self.state.lights {
+            return;
+        }
         self.state.lights = all.clone();
         self.publish(HomeEvent::LightsUpdated(all));
     }

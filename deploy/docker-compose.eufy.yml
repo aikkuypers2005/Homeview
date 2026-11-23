@@ -1,4 +1,17 @@
-# Optional local helper stack for Anker/Eufy cameras & doorbells that do not expose native LAN RTSP
+# The eufy-security-ws helper that Homeview's Eufy integration talks to.
+#
+# Eufy has no official API. This open-source helper signs in to Eufy with your account and
+# offers your doorbell and cameras on a local WebSocket (port 3000). Homeview connects to it at
+# ws://127.0.0.1:3000 and never sees your Eufy password.
+#
+# 1. The helper's documentation recommends a second Eufy account with your devices shared to
+#    it, because staying signed in from the helper can sign the Eufy app on your phone out.
+# 2. Put that account in a file named .env next to this one:
+#      EUFY_USERNAME=you@example.com
+#      EUFY_PASSWORD=your-password
+#      EUFY_COUNTRY=NL
+# 3. Start it:  docker compose -f docker-compose.eufy.yml up -d
+# 4. On the display: Settings, Eufy Security, Connect to Helper.
 services:
   eufy-security-ws:
     image: bropat/eufy-security-ws:latest
@@ -12,11 +25,3 @@ services:
       - PORT=3000
     volumes:
       - ./eufy-data:/data
-
-  go2rtc:
-    image: alexxit/go2rtc:latest
-    container_name: homeview-go2rtc
-    restart: unless-stopped
-    network_mode: host
-    volumes:
-      - ./go2rtc.yaml:/config/go2rtc.yaml

@@ -45,7 +45,7 @@ pub enum ColorMode {
     Rgb,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LightDevice {
     pub id: String,
     pub name: String,
@@ -170,7 +170,7 @@ impl AudioSourceKind {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SonosState {
     pub speaker_name: String,
     pub online: bool,
