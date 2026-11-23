@@ -1,10 +1,11 @@
 use tokio::sync::{broadcast, mpsc};
 
-use crate::accounts::{AccountStore, IntegrationApp, PairingSession, TempUnit};
+use crate::accounts::{AccountStore, IntegrationApp, PairingSession};
 use crate::models::{
     CameraFeedInfo, ClimateState, DoorbellAlert, HomeStateSnapshot, HvacMode, LightDevice,
-    RgbaFrame, ServiceKind, SonosState, SpotifyCatalog, TransportAction,
+    RgbaFrame, SonosState, SpotifyCatalog, TransportAction,
 };
+use crate::setup::{FoundDevice, LinkStatus, SetupState};
 use crate::weather::{SavedLocation, WeatherReport};
 
 #[derive(Debug, Clone)]
@@ -53,6 +54,10 @@ pub enum HomeCommand {
     PlaySpotifyTrack {
         track_id: String,
     },
+    /// Looks up tracks for the search box. An empty query clears the results.
+    SearchSpotify {
+        query: String,
+    },
 
     // Anker / Eufy Cameras & Doorbell
     SelectActiveCamera {
@@ -62,7 +67,8 @@ pub enum HomeCommand {
     SetCameraPreview(bool),
     /// Publish the complete current state again, after the UI has missed events.
     RequestSnapshot,
-    TriggerMockDoorbell,
+    /// Shows the doorbell screen and plays the chime, as a real ring would.
+    TestDoorbell,
     MuteDoorbellChime,
     DismissDoorbell,
 
@@ -83,15 +89,21 @@ pub enum HomeCommand {
     RefreshPairingQr {
         app: IntegrationApp,
     },
-    RefreshHubQr,
-    SimulateAppLogin {
+    /// Looks for this integration's devices on the network.
+    StartDiscovery {
+        app: IntegrationApp,
+    },
+    /// Connects to a device that discovery found.
+    ChooseFoundDevice {
+        app: IntegrationApp,
+        device: FoundDevice,
+    },
+    /// Abandons a search or connection attempt that is under way.
+    CancelSetup {
         app: IntegrationApp,
     },
     SignOutApp {
         app: IntegrationApp,
-    },
-    SetTemperatureUnit {
-        unit: TempUnit,
     },
 }
 
@@ -112,20 +124,24 @@ pub enum HomeEvent {
     ClimateUpdated(Box<ClimateState>),
     AccountsUpdated(AccountStore),
     PairingSessionUpdated(PairingSession),
-    HubPairingUpdated {
-        url: String,
-        qr_frame: RgbaFrame,
-    },
     WeatherUpdated(Box<WeatherReport>),
     /// Results for `query`; the UI drops them if the search box has moved on.
     WeatherSearchResults {
         query: String,
         results: Vec<SavedLocation>,
     },
-    ServiceStatus {
-        service: ServiceKind,
-        online: bool,
-        detail: String,
+    SetupUpdated {
+        app: IntegrationApp,
+        state: SetupState,
+    },
+    LinkStatusChanged {
+        app: IntegrationApp,
+        status: LinkStatus,
+    },
+    /// Something the person at the display should be told, shown briefly as a banner.
+    Notice {
+        title: String,
+        message: String,
     },
 }
 

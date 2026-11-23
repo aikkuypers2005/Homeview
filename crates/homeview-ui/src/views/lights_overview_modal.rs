@@ -9,7 +9,12 @@ use crate::widgets::icon::{icon, icon_badge, IconKind};
 
 const COLUMNS: usize = 3;
 
-pub fn view<'a>(lights: &'a [LightDevice], access: UiAccessSettings) -> Element<'a, Message> {
+pub fn view<'a>(
+    snapshot: &'a homeview_core::models::HomeStateSnapshot,
+    _accounts: &'a homeview_core::accounts::AccountStore,
+    access: UiAccessSettings,
+) -> Element<'a, Message> {
+    let lights = &snapshot.lights[..];
     let on_count = lights.iter().filter(|l| l.on).count();
 
     let header_button = |label: &'static str, prominent: bool, message: Message| {

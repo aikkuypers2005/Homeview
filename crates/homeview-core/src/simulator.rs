@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -14,12 +15,15 @@ use crate::models::{
     SpotifyCatalog, SpotifyPlaylist, SpotifyTrack, TransportAction, TransportState,
 };
 use crate::qr_portal::{
-    build_pairing_session, hub_url, render_qr_rgba, spawn_qr_portal_server, PairingRegistry,
-    PairingTarget, SharedPairing, DEFAULT_PORTAL_PORT,
+    build_pairing_session, spawn_qr_portal_server, PairingRegistry, SharedPairing,
+    DEFAULT_PORTAL_PORT,
 };
+use crate::setup::{LinkStatus, PortalReply, PortalRequest, SetupState};
 use crate::weather::{build_simulated_weather, SavedLocation};
 
+/// The sample home shown with `--demo`. Nothing in it is a real device.
 pub fn build_initial_snapshot(cfg: &HomeviewConfig) -> HomeStateSnapshot {
+    const DEMO_SPEAKER: &str = "Living Room";
     let lights = vec![
         LightDevice {
             id: "hue_living_gradient".into(),
@@ -213,7 +217,7 @@ pub fn build_initial_snapshot(cfg: &HomeviewConfig) -> HomeStateSnapshot {
     let album_art = Some(generate_album_art(first_track.accent_rgb, 180));
 
     let sonos = SonosState {
-        speaker_name: cfg.audio.sonos.speaker_name.clone(),
+        speaker_name: DEMO_SPEAKER.into(),
         online: true,
         volume: 58,
         muted: false,
@@ -231,27 +235,31 @@ pub fn build_initial_snapshot(cfg: &HomeviewConfig) -> HomeStateSnapshot {
     let spotify = SpotifyCatalog {
         authenticated: true,
         account_label: "Home Premium".into(),
-        target_speaker: cfg.audio.sonos.speaker_name.clone(),
+        target_speaker: DEMO_SPEAKER.into(),
         playlists,
         tracks,
+        search_query: String::new(),
+        search_results: Vec::new(),
+        searching: false,
     };
 
-    let cameras = cfg
-        .cameras
-        .feeds
-        .iter()
-        .enumerate()
-        .map(|(idx, feed)| CameraFeedInfo {
-            id: feed.id.clone(),
-            name: feed.name.clone(),
-            is_doorbell: feed.is_doorbell,
-            online: true,
-            battery_percent: if feed.is_doorbell { Some(92) } else { Some(86) },
-            motion_detected: idx == 0,
-            resolution_label: "2K HDR · Eufy".into(),
-            feed: crate::models::FeedState::Live,
-        })
-        .collect();
+    let cameras = [
+        ("front_door", "Front Doorbell", true),
+        ("garden", "Garden", false),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(idx, (id, name, is_doorbell))| CameraFeedInfo {
+        id: id.into(),
+        name: name.into(),
+        is_doorbell,
+        online: true,
+        battery_percent: if is_doorbell { Some(92) } else { Some(86) },
+        motion_detected: idx == 0,
+        resolution_label: "2K HDR · Eufy".into(),
+        feed: crate::models::FeedState::Live,
+    })
+    .collect();
 
     let now_str = Local::now().format("%H:%M").to_string();
     let climate = ClimateState {
@@ -308,6 +316,7 @@ pub fn build_initial_snapshot(cfg: &HomeviewConfig) -> HomeStateSnapshot {
         cameras,
         climate,
         weather,
+        links: HashMap::new(),
     }
 }
 
@@ -321,13 +330,13 @@ pub fn spawn_simulator(
 ) {
     let pairing: SharedPairing = Arc::new(Mutex::new(PairingRegistry::default()));
     let (portal_active_tx, portal_active_rx) = tokio::sync::watch::channel(false);
+    let (portal_tx, mut portal_rx) = mpsc::unbounded_channel::<PortalRequest>();
     spawn_qr_portal_server(
         DEFAULT_PORTAL_PORT,
         Arc::clone(&accounts),
-        accounts_path.clone(),
         Arc::clone(&pairing),
         portal_active_rx,
-        bus.clone(),
+        portal_tx,
     );
 
     tokio::spawn(async move {
@@ -368,6 +377,16 @@ pub fn spawn_simulator(
                         &portal_active_tx,
                         &mut camera_preview,
                     );
+                }
+                Some(request) = portal_rx.recv() => {
+                    // The demo has nothing to connect to; setting up from the phone marks the
+                    // integration as connected with sample details.
+                    let app = request.app;
+                    connect_sample(app, &bus, &mut state, &accounts, accounts_path.as_deref());
+                    let _ = request.reply.send(PortalReply::Done {
+                        heading: "Demo".into(),
+                        detail: format!("{} is shown as connected with sample data.", app.title()),
+                    });
                 }
                 _ = video_tick.tick(), if camera_preview || active_doorbell.is_some() => {
                     frame_seq = frame_seq.wrapping_add(1);
@@ -570,7 +589,27 @@ fn handle_command(
             let store = accounts.lock().expect("account store poisoned").clone();
             bus.publish_event(HomeEvent::AccountsUpdated(store));
         }
-        HomeCommand::TriggerMockDoorbell => {
+        HomeCommand::SearchSpotify { query } => {
+            let needle = query.trim().to_lowercase();
+            state.spotify.search_results = if needle.is_empty() {
+                Vec::new()
+            } else {
+                state
+                    .spotify
+                    .tracks
+                    .iter()
+                    .filter(|t| {
+                        t.title.to_lowercase().contains(&needle)
+                            || t.artist.to_lowercase().contains(&needle)
+                    })
+                    .cloned()
+                    .collect()
+            };
+            state.spotify.search_query = query.trim().to_string();
+            state.spotify.searching = false;
+            bus.publish_event(HomeEvent::SpotifyUpdated(Box::new(state.spotify.clone())));
+        }
+        HomeCommand::TestDoorbell => {
             let doorbell_cam = state
                 .cameras
                 .iter()
@@ -629,32 +668,18 @@ fn handle_command(
             let code = pairing
                 .lock()
                 .expect("pairing registry poisoned")
-                .issue(PairingTarget::App(app));
+                .issue(app);
             let session = build_pairing_session(app, lan_ip, DEFAULT_PORTAL_PORT, &code);
             bus.publish_event(HomeEvent::PairingSessionUpdated(session));
         }
-        HomeCommand::RefreshHubQr => {
-            let code = pairing
-                .lock()
-                .expect("pairing registry poisoned")
-                .issue(PairingTarget::Hub);
-            let url = hub_url(lan_ip, DEFAULT_PORTAL_PORT, &code);
-            let qr_frame = render_qr_rgba(&url, 220);
-            bus.publish_event(HomeEvent::HubPairingUpdated { url, qr_frame });
+        HomeCommand::StartDiscovery { app } | HomeCommand::ChooseFoundDevice { app, .. } => {
+            connect_sample(app, bus, state, accounts, accounts_path);
         }
-        HomeCommand::SimulateAppLogin { app } => {
-            let store_snap = {
-                let mut guard = accounts.lock().expect("account store poisoned");
-                guard.set_account(app.sample_connected_account());
-                if let Some(path) = accounts_path {
-                    let _ = guard.save_to_path(path);
-                }
-                guard.clone()
-            };
-            sync_snapshot_with_accounts(state, &store_snap);
-            bus.publish_event(HomeEvent::AccountsUpdated(store_snap));
-            bus.publish_event(HomeEvent::SpotifyUpdated(Box::new(state.spotify.clone())));
-            bus.publish_event(HomeEvent::SonosUpdated(Box::new(state.sonos.clone())));
+        HomeCommand::CancelSetup { app } => {
+            bus.publish_event(HomeEvent::SetupUpdated {
+                app,
+                state: SetupState::Idle,
+            });
         }
         HomeCommand::SignOutApp { app } => {
             let store_snap = {
@@ -669,18 +694,59 @@ fn handle_command(
             let code = pairing
                 .lock()
                 .expect("pairing registry poisoned")
-                .issue(PairingTarget::App(app));
+                .issue(app);
             let fresh_qr = build_pairing_session(app, lan_ip, DEFAULT_PORTAL_PORT, &code);
             bus.publish_event(HomeEvent::PairingSessionUpdated(fresh_qr));
-            bus.publish_event(HomeEvent::AccountsUpdated(store_snap));
-            bus.publish_event(HomeEvent::SpotifyUpdated(Box::new(state.spotify.clone())));
-            bus.publish_event(HomeEvent::SonosUpdated(Box::new(state.sonos.clone())));
+            publish_account_change(bus, state, store_snap);
         }
-        HomeCommand::SetTemperatureUnit { .. } => {}
     }
 }
 
+/// Marks `app` as connected with sample details, as the demo's stand-in for real setup.
+fn connect_sample(
+    app: IntegrationApp,
+    bus: &EventBus,
+    state: &mut HomeStateSnapshot,
+    accounts: &Arc<Mutex<AccountStore>>,
+    accounts_path: Option<&std::path::Path>,
+) {
+    let store_snap = {
+        let mut guard = accounts.lock().expect("account store poisoned");
+        guard.set_account(app.sample_connected_account());
+        if let Some(path) = accounts_path {
+            let _ = guard.save_to_path(path);
+        }
+        guard.clone()
+    };
+    sync_snapshot_with_accounts(state, &store_snap);
+    bus.publish_event(HomeEvent::SetupUpdated {
+        app,
+        state: SetupState::Idle,
+    });
+    publish_account_change(bus, state, store_snap);
+}
+
+fn publish_account_change(bus: &EventBus, state: &HomeStateSnapshot, store: AccountStore) {
+    bus.publish_event(HomeEvent::AccountsUpdated(store));
+    for app in IntegrationApp::ALL {
+        bus.publish_event(HomeEvent::LinkStatusChanged {
+            app,
+            status: state.link(app),
+        });
+    }
+    bus.publish_event(HomeEvent::SpotifyUpdated(Box::new(state.spotify.clone())));
+    bus.publish_event(HomeEvent::SonosUpdated(Box::new(state.sonos.clone())));
+}
+
 fn sync_snapshot_with_accounts(state: &mut HomeStateSnapshot, store: &AccountStore) {
+    for app in IntegrationApp::ALL {
+        let status = if store.is_connected(app) {
+            LinkStatus::Online
+        } else {
+            LinkStatus::NotSetUp
+        };
+        state.links.insert(app, status);
+    }
     if let Some(sp) = store.get(IntegrationApp::Spotify) {
         state.spotify.authenticated = true;
         state.spotify.account_label = sp.display_name.clone();

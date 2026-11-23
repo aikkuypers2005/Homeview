@@ -6,7 +6,6 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-chrono.workspace = true
 futures.workspace = true
 homeview-core.workspace = true
 serde.workspace = true
@@ -14,3 +13,10 @@ serde_json.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true
 tracing.workspace = true
+
+# Stand-in for ffmpeg, used only by tests/decode.rs.
+[[bin]]
+name = "fake_decoder"
+path = "src/bin/fake_decoder.rs"
+test = false
+doc = false

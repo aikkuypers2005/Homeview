@@ -90,6 +90,8 @@ pub struct UiAccessSettings {
     pub sheet_progress: f32,
     /// Set fresh every frame.
     pub keyboard: crate::views::keyboard::KeyboardUi,
+    /// Seconds on the animation clock, for things that turn or pulse. Set fresh every frame.
+    pub phase: f32,
 }
 
 impl Default for UiAccessSettings {
@@ -100,6 +102,7 @@ impl Default for UiAccessSettings {
             large_text: false,
             sheet_progress: 1.0,
             keyboard: crate::views::keyboard::KeyboardUi::default(),
+            phase: 0.0,
         }
     }
 }

@@ -279,7 +279,7 @@ pub(super) fn build_app_detail_pane<'a>(
                 )
                 .padding([11, 22])
                 .style(theme::action_button(false, theme::SYSTEM_WHITE))
-                .on_press(Message::SimulateAppLogin(app)),
+                .on_press(Message::StartDiscovery(app)),
             );
         }
 

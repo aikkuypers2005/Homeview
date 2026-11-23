@@ -1,4 +1,4 @@
-use homeview_core::models::{SonosState, TransportAction, TransportState};
+use homeview_core::models::{TransportAction, TransportState};
 use iced::widget::{button, canvas, column, container, image, row, text, Space};
 use iced::{Alignment, Color, ContentFit, Element, Length};
 
@@ -9,10 +9,12 @@ use crate::widgets::icon::{icon, icon_badge, IconKind};
 use crate::widgets::pill_slider::PillSlider;
 
 pub fn view<'a>(
-    sonos: &'a SonosState,
+    snapshot: &'a homeview_core::models::HomeStateSnapshot,
+    _accounts: &'a homeview_core::accounts::AccountStore,
     album_art: Option<&'a image::Handle>,
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
+    let sonos = &snapshot.sonos;
     let header = row![
         icon_badge(
             IconKind::HomePod,

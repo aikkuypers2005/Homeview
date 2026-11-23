@@ -1,7 +1,10 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::accounts::IntegrationApp;
+use crate::setup::LinkStatus;
 use crate::weather::WeatherReport;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -221,7 +224,13 @@ pub struct SpotifyCatalog {
     pub account_label: String,
     pub target_speaker: String,
     pub playlists: Vec<SpotifyPlaylist>,
+    /// Recently played tracks.
     pub tracks: Vec<SpotifyTrack>,
+    /// The query search_results answers. Empty when nothing has been searched.
+    pub search_query: String,
+    pub search_results: Vec<SpotifyTrack>,
+    /// A search has been sent and its answer has not arrived yet.
+    pub searching: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -364,16 +373,6 @@ impl ClimateState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum ServiceKind {
-    Hue,
-    Wiz,
-    Sonos,
-    Spotify,
-    Eufy,
-    Climate,
-}
-
 #[derive(Debug, Clone)]
 pub struct HomeStateSnapshot {
     pub lights: Vec<LightDevice>,
@@ -382,4 +381,99 @@ pub struct HomeStateSnapshot {
     pub cameras: Vec<CameraFeedInfo>,
     pub climate: ClimateState,
     pub weather: WeatherReport,
+    /// Whether each integration is reachable right now.
+    pub links: HashMap<IntegrationApp, LinkStatus>,
+}
+
+impl HomeStateSnapshot {
+    pub fn link(&self, app: IntegrationApp) -> LinkStatus {
+        self.links.get(&app).cloned().unwrap_or_default()
+    }
+
+    /// A home with nothing set up yet: no lights, no speaker, no cameras, no sensor reading.
+    pub fn empty(climate: &crate::config::ClimateConfig, weather: WeatherReport) -> Self {
+        Self {
+            lights: Vec::new(),
+            sonos: SonosState::idle(),
+            spotify: SpotifyCatalog::signed_out(),
+            cameras: Vec::new(),
+            climate: ClimateState {
+                target_celsius: climate.default_target_celsius,
+                min_celsius: climate.min_target_celsius,
+                max_celsius: climate.max_target_celsius,
+                mode: HvacMode::Auto,
+                pi_sensor: SensorReading {
+                    id: "pi_sensor".into(),
+                    label: climate.pi_sensor_label.clone(),
+                    source: ClimateSourceKind::RaspberryPiLocal,
+                    temperature_c: 0.0,
+                    humidity_percent: None,
+                    is_outdoor: false,
+                    online: false,
+                    updated_at: String::new(),
+                },
+                external_sensors: Vec::new(),
+                history_24h: Vec::new(),
+                api_pending_sync: false,
+                thermostat_available: false,
+            },
+            weather,
+            links: HashMap::new(),
+        }
+    }
+}
+
+/// Background tint used when nothing is playing.
+pub const NEUTRAL_PALETTE: [[f32; 3]; 3] =
+    [[0.18, 0.32, 0.62], [0.42, 0.24, 0.58], [0.12, 0.42, 0.52]];
+
+impl SonosState {
+    /// No speaker connected, nothing playing.
+    pub fn idle() -> Self {
+        Self {
+            speaker_name: String::new(),
+            online: false,
+            volume: 0,
+            muted: false,
+            transport: TransportState::Stopped,
+            source: AudioSourceKind::LineIn,
+            track_title: String::new(),
+            artist: String::new(),
+            album: String::new(),
+            position_secs: 0,
+            duration_secs: 0,
+            palette: NEUTRAL_PALETTE,
+            album_art: None,
+        }
+    }
+
+    /// Forgets the current track, keeping the speaker and its volume.
+    pub fn clear_track(&mut self) {
+        self.track_title.clear();
+        self.artist.clear();
+        self.album.clear();
+        self.position_secs = 0;
+        self.duration_secs = 0;
+        self.album_art = None;
+        self.palette = NEUTRAL_PALETTE;
+    }
+
+    pub fn has_track(&self) -> bool {
+        !self.track_title.is_empty()
+    }
+}
+
+impl SpotifyCatalog {
+    pub fn signed_out() -> Self {
+        Self {
+            authenticated: false,
+            account_label: String::new(),
+            target_speaker: String::new(),
+            playlists: Vec::new(),
+            tracks: Vec::new(),
+            search_query: String::new(),
+            search_results: Vec::new(),
+            searching: false,
+        }
+    }
 }

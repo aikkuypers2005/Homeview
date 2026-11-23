@@ -4,16 +4,18 @@ pub mod events;
 pub mod models;
 pub mod prefs_store;
 pub mod qr_portal;
+pub mod secrets;
+pub mod setup;
 pub mod simulator;
 pub mod weather;
 
 #[cfg(test)]
 mod tests {
-    use super::accounts::{AccountStore, IntegrationApp, TempUnit};
+    use super::accounts::{AccountStore, ConnectedAccount, IntegrationApp, TempUnit};
     use super::config::HomeviewConfig;
     use super::events::{EventBus, HomeCommand, HomeEvent};
     use super::models::{kelvin_to_rgb, HvacMode};
-    use super::qr_portal::{account_from_portal_form, parse_form_urlencoded, render_qr_rgba};
+    use super::qr_portal::render_qr_rgba;
     use super::simulator::build_initial_snapshot;
     use super::weather::{
         build_simulated_weather, compass_cardinal_label, compute_dew_point_celsius, SavedLocation,
@@ -90,14 +92,13 @@ mod tests {
         let mut store = AccountStore::default();
         assert!(!store.is_connected(IntegrationApp::Spotify));
 
-        let form = parse_form_urlencoded(
-            "display_name=Aik+Kuypers&account_id=aik%40homeview.nl&plan_or_detail=Spotify+Premium",
-        );
-        let acct = account_from_portal_form(IntegrationApp::Spotify, &form);
-        assert_eq!(acct.display_name, "Aik Kuypers");
-        assert_eq!(acct.account_id, "aik@homeview.nl");
-
-        store.set_account(acct);
+        store.set_account(ConnectedAccount {
+            app: IntegrationApp::Spotify,
+            display_name: "Aik Kuypers".into(),
+            account_id: "aik@homeview.nl".into(),
+            plan_or_detail: "Premium".into(),
+            connected_at: "now".into(),
+        });
         assert!(store.is_connected(IntegrationApp::Spotify));
         assert_eq!(store.connected_count(), 1);
 
@@ -160,8 +161,8 @@ mod trust_tests {
     use super::accounts::{IntegrationApp, SystemPreferences, TempUnit};
     use super::prefs_store::PersistedPrefs;
     use super::qr_portal::{
-        account_from_portal_form, parse_form_urlencoded, CodeCheck, PairingRegistry, PairingTarget,
-        CODE_LIFETIME, MAX_FAILED_ATTEMPTS,
+        clean_form, parse_form_urlencoded, CodeCheck, PairingRegistry, CODE_LIFETIME,
+        MAX_FAILED_ATTEMPTS, MAX_FIELD_CHARS,
     };
     use super::weather::{
         build_simulated_weather_at, range_bar_fractions, whole_degrees, SavedLocation,
@@ -202,7 +203,7 @@ mod trust_tests {
     #[test]
     fn pairing_code_must_match_and_is_single_use() {
         let mut reg = PairingRegistry::default();
-        let target = PairingTarget::App(IntegrationApp::Eufy);
+        let target = IntegrationApp::Eufy;
 
         // Nothing issued yet: everything is refused.
         assert_eq!(reg.check(target, "000000"), CodeCheck::Wrong);
@@ -212,10 +213,7 @@ mod trust_tests {
         let wrong = if code == "000000" { "111111" } else { "000000" };
         assert_eq!(reg.check(target, wrong), CodeCheck::Wrong);
         // A code for one integration does not unlock another.
-        assert_eq!(
-            reg.check(PairingTarget::App(IntegrationApp::Spotify), &code),
-            CodeCheck::Wrong
-        );
+        assert_eq!(reg.check(IntegrationApp::Spotify, &code), CodeCheck::Wrong);
         assert_eq!(reg.check(target, &code), CodeCheck::Valid);
 
         reg.consume(target);
@@ -225,7 +223,7 @@ mod trust_tests {
     #[test]
     fn pairing_code_expires_and_locks_after_repeated_failures() {
         let mut reg = PairingRegistry::default();
-        let target = PairingTarget::Hub;
+        let target = IntegrationApp::Sonos;
         let issued = Instant::now();
 
         let code = reg.issue_at(target, issued);
@@ -249,21 +247,16 @@ mod trust_tests {
     }
 
     #[test]
-    fn portal_form_stores_no_secret_and_limits_field_length() {
+    fn portal_form_fields_are_trimmed_and_length_limited() {
         let long_name = "x".repeat(500);
-        let form = parse_form_urlencoded(&format!(
-            "display_name={long_name}&account_id=me%40example.com&auth_secret=hunter2&password=hunter2"
-        ));
-        let account = account_from_portal_form(IntegrationApp::Eufy, &form);
-        assert_eq!(account.display_name.chars().count(), 80);
-        assert_eq!(account.account_id, "me@example.com");
-
-        let json = serde_json::to_string(&account).expect("serialize account");
-        assert!(
-            !json.contains("hunter2"),
-            "submitted secrets must never be stored"
-        );
-        assert!(!json.contains("auth_secret"));
+        let long_redirect = format!("http://127.0.0.1:8900/callback?code={}", "c".repeat(400));
+        let form = clean_form(parse_form_urlencoded(&format!(
+            "address=+192.168.1.60%0A&name_aabb={long_name}&redirect={long_redirect}"
+        )));
+        assert_eq!(form["address"], "192.168.1.60");
+        assert_eq!(form["name_aabb"].chars().count(), MAX_FIELD_CHARS);
+        // The pasted Spotify address is long by nature and must survive whole.
+        assert_eq!(form["redirect"], long_redirect);
     }
 
     #[test]

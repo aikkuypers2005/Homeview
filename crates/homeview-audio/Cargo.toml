@@ -6,10 +6,15 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+base64 = "0.22"
+getrandom = "0.2"
 homeview-core.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+percent-encoding = "2.3"
 reqwest.workspace = true
 rodio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
 tokio.workspace = true
 tracing.workspace = true

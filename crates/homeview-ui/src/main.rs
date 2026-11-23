@@ -30,6 +30,11 @@ fn main() -> iced::Result {
             smoke_test.output_dir = dir.clone();
         }
     }
+    smoke_test.only = args
+        .iter()
+        .position(|a| a == "--smoke-only")
+        .and_then(|pos| args.get(pos + 1))
+        .cloned();
 
     let start_screen = args
         .iter()
@@ -45,7 +50,6 @@ fn main() -> iced::Result {
     let flags = RunFlags {
         start_screen,
         demo: args.iter().any(|a| a == "--demo"),
-        dev: args.iter().any(|a| a == "--dev"),
         osk: if args.iter().any(|a| a == "--osk") {
             Some(true)
         } else if args.iter().any(|a| a == "--no-osk") {

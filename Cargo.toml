@@ -6,6 +6,7 @@ members = [
     "crates/homeview-audio",
     "crates/homeview-cameras",
     "crates/homeview-climate",
+    "crates/homeview-hub",
     "crates/homeview-ui",
 ]
 default-members = ["crates/homeview-ui"]
@@ -22,7 +23,7 @@ async-trait = "0.1"
 bytemuck = { version = "1.18", features = ["derive"] }
 chrono = { version = "0.4", features = ["serde"] }
 futures = "0.3"
-iced = { version = "0.13", features = ["tokio", "canvas", "image", "wgpu"] }
+iced = { version = "0.13", features = ["tokio", "canvas", "image", "wgpu", "advanced"] }
 qrcode = { version = "0.14", default-features = false }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 rodio = { version = "0.19", default-features = false, features = ["wav"] }
@@ -40,6 +41,7 @@ homeview-lighting = { path = "crates/homeview-lighting" }
 homeview-audio = { path = "crates/homeview-audio" }
 homeview-cameras = { path = "crates/homeview-cameras" }
 homeview-climate = { path = "crates/homeview-climate" }
+homeview-hub = { path = "crates/homeview-hub" }
 
 [profile.release]
 opt-level = 3

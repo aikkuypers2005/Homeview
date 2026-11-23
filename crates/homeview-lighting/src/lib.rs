@@ -1,3 +1,5 @@
+//! Real lighting drivers for Homeview: Philips Hue (through a Hue Bridge) and WiZ bulbs.
+
 pub mod hue;
 pub mod wiz;
 

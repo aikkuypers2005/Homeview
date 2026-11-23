@@ -375,7 +375,7 @@ pub(super) fn build_sounds_pane<'a>(
             action_nav_row(
                 "Simulate Full Eufy Doorbell Ring",
                 "Takeover + Chime".into(),
-                Message::TriggerMockDoorbell,
+                Message::TestDoorbell,
                 access,
             ),
         ],

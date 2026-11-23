@@ -17,6 +17,7 @@ homeview-audio.workspace = true
 homeview-cameras.workspace = true
 homeview-climate.workspace = true
 homeview-core.workspace = true
+homeview-hub.workspace = true
 homeview-lighting.workspace = true
 iced.workspace = true
 png = "0.17"

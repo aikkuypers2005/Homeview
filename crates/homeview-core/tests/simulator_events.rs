@@ -49,7 +49,7 @@ async fn camera_frames_only_flow_while_previewing_and_never_flood() {
     assert!(frames < 20, "preview burst {frames} frames after a pause");
 
     // A doorbell ring gets through while frames are flowing.
-    bus.send_command(HomeCommand::TriggerMockDoorbell);
+    bus.send_command(HomeCommand::TestDoorbell);
     let rang = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             match events.recv().await {

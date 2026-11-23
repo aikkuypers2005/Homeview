@@ -3,6 +3,9 @@ pub mod sonos;
 pub mod spotify;
 
 #[cfg(test)]
+mod test_http;
+
+#[cfg(test)]
 mod tests {
     use super::chime::synthesize_homepod_chime_pcm;
     use super::sonos::{build_set_volume_soap, parse_current_volume_xml};

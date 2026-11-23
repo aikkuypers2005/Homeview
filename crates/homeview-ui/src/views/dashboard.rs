@@ -17,14 +17,17 @@ const HOME_FORECAST_DAYS: usize = 7;
 const HOME_HOURLY_SLOTS: usize = 6;
 
 pub fn view<'a>(
-    lights: &'a [LightDevice],
-    sonos: &'a SonosState,
-    climate: &'a ClimateState,
-    weather: &'a WeatherReport,
+    snapshot: &'a homeview_core::models::HomeStateSnapshot,
     prefs: &'a SystemPreferences,
     viewport: iced::Size,
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
+    let (lights, sonos, climate, weather) = (
+        &snapshot.lights[..],
+        &snapshot.sonos,
+        &snapshot.climate,
+        &snapshot.weather,
+    );
     let center_split = row![
         weather_card(weather, prefs.temp_unit, access),
         climate_card(climate, prefs.temp_unit, viewport, access),

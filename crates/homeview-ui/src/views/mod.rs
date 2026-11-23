@@ -9,15 +9,140 @@ pub mod sonos_modal;
 pub mod spotify_sheet;
 pub mod weather_screen;
 
-use iced::widget::{column, container, mouse_area, stack, text_input, Space};
-use iced::{Alignment, Color, Element, Length, Padding, Theme};
+use iced::widget::{button, column, container, mouse_area, row, stack, text, text_input, Space};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Theme, Vector};
 
 use crate::app::Message;
-use crate::theme::{self, UiAccessSettings};
+use crate::theme::{self, space, type_scale, UiAccessSettings};
 use crate::views::keyboard::{KeyboardTarget, KeyboardUi};
+use crate::widgets::icon::{icon, IconKind};
+use crate::widgets::motion::{pressable, transformed};
+
+/// What a sheet shows instead of its controls when there is nothing to control yet: an icon,
+/// a sentence, and one button that leads to where it can be fixed.
+pub fn empty_state<'a>(
+    glyph: IconKind,
+    tint: Color,
+    title: &'a str,
+    message: &'a str,
+    action: Option<(&'a str, Message)>,
+    access: UiAccessSettings,
+) -> Element<'a, Message> {
+    let badge = container(icon(glyph, 40.0, tint))
+        .width(Length::Fixed(88.0))
+        .height(Length::Fixed(88.0))
+        .center_x(Length::Fixed(88.0))
+        .center_y(Length::Fixed(88.0))
+        .style(move |_theme| container::Style {
+            background: Some(Background::Color(Color { a: 0.16, ..tint })),
+            border: Border {
+                radius: 44.0.into(),
+                ..Border::default()
+            },
+            ..container::Style::default()
+        });
+
+    let mut content = column![
+        badge,
+        text(title)
+            .size(access.px(type_scale::TITLE - 4.0))
+            .font(theme::FONT_BOLD)
+            .color(theme::TEXT_PRIMARY),
+        container(
+            text(message)
+                .size(access.px(type_scale::BODY))
+                .color(theme::TEXT_SECONDARY)
+                .align_x(Alignment::Center),
+        )
+        .max_width(520),
+    ]
+    .spacing(space::L)
+    .align_x(Alignment::Center);
+
+    if let Some((label, message)) = action {
+        content = content.push(Space::with_height(Length::Fixed(space::S)));
+        content = content.push(pressable(
+            button(
+                text(label)
+                    .size(access.px(type_scale::BODY + 1.0))
+                    .font(theme::FONT_SEMIBOLD),
+            )
+            .padding([14.0, 32.0])
+            .style(theme::action_button(true, theme::SYSTEM_BLUE))
+            .on_press(message),
+            !access.reduce_motion,
+        ));
+    }
+
+    container(content)
+        .width(Length::Fill)
+        .padding([56.0, space::XL])
+        .center_x(Length::Fill)
+        .into()
+}
+
+/// A banner that drops in from the top edge to say something did not work. progress runs
+/// from 0.0 (out of sight) to 1.0 (in place). Tapping it sends it away.
+pub fn toast_banner<'a>(
+    title: &'a str,
+    message: &'a str,
+    progress: f32,
+    access: UiAccessSettings,
+) -> Element<'a, Message> {
+    let card = container(
+        row![
+            container(icon(IconKind::Bell, 20.0, Color::WHITE))
+                .width(Length::Fixed(40.0))
+                .height(Length::Fixed(40.0))
+                .center_x(Length::Fixed(40.0))
+                .center_y(Length::Fixed(40.0))
+                .style(|_theme| container::Style {
+                    background: Some(Background::Color(theme::SYSTEM_ORANGE)),
+                    border: Border {
+                        radius: 10.0.into(),
+                        ..Border::default()
+                    },
+                    ..container::Style::default()
+                }),
+            column![
+                text(title)
+                    .size(access.px(type_scale::BODY))
+                    .font(theme::FONT_SEMIBOLD)
+                    .color(theme::TEXT_PRIMARY),
+                text(message)
+                    .size(access.px(type_scale::FOOTNOTE))
+                    .color(theme::TEXT_SECONDARY),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+        ]
+        .spacing(space::L)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fixed(640.0))
+    .padding([space::L, 20.0])
+    .style(theme::glass_modal_sheet(access.high_contrast));
+
+    let banner = transformed(
+        mouse_area(card).on_press(Message::DismissToast),
+        Vector::new(0.0, (progress.clamp(0.0, 1.0) - 1.0) * 160.0),
+        1.0,
+    );
+
+    container(banner)
+        .width(Length::Fill)
+        .padding(Padding {
+            top: space::XL,
+            ..Padding::ZERO
+        })
+        .center_x(Length::Fill)
+        .into()
+}
 
 /// How far below its resting place a sheet starts when it opens, in logical pixels.
-const SHEET_RISE: f32 = 56.0;
+const SHEET_RISE: f32 = 110.0;
+/// How large a sheet is drawn at the start of its rise, relative to its resting size.
+const SHEET_START_SCALE: f32 = 0.94;
 /// Opacity of the dimming layer behind a fully open sheet.
 const BACKDROP_DIM: f32 = 0.55;
 
@@ -67,11 +192,12 @@ pub fn modal_sheet_frame<'a>(
     )
     .on_press(dismiss_msg);
 
-    // A spacer above the centred card pushes it down by half the spacer's height, so the card
-    // rises into place as the spacer shrinks.
-    let rise = (1.0 - progress) * SHEET_RISE * 2.0;
-    let lifted = column![Space::with_height(Length::Fixed(rise)), interactive_card]
-        .align_x(Alignment::Center);
+    // The card rises into place and grows the last few percent as it arrives.
+    let lifted = transformed(
+        interactive_card,
+        Vector::new(0.0, (1.0 - progress) * SHEET_RISE),
+        SHEET_START_SCALE + (1.0 - SHEET_START_SCALE) * progress,
+    );
 
     stack![
         backdrop,

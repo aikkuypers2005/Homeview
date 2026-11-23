@@ -66,48 +66,86 @@ impl IntegrationApp {
         }
     }
 
+    /// What the stored address or account means, as a row label in Settings.
     pub fn account_field_label(self) -> &'static str {
         match self {
-            Self::Spotify => "Spotify Account",
+            Self::Spotify => "Account",
             Self::Sonos => "IP Address",
-            Self::Eufy => "Eufy Account",
-            Self::PhilipsHue => "IP Address",
-            Self::Wiz => "Broadcast Address",
+            Self::Eufy => "Helper Address",
+            Self::PhilipsHue => "Bridge Address",
+            Self::Wiz => "Network",
         }
     }
 
     pub fn detail_field_label(self) -> &'static str {
         match self {
             Self::Spotify => "Plan",
-            Self::Sonos => "Notes",
-            Self::Eufy => "Cameras",
-            Self::PhilipsHue => "Notes",
-            Self::Wiz => "Notes",
+            Self::Sonos => "Model",
+            Self::Eufy => "Devices",
+            Self::PhilipsHue => "Lights",
+            Self::Wiz => "Lights",
+        }
+    }
+
+    /// How this integration connects, in one or two sentences for its Settings pane.
+    pub fn connection_summary(self) -> &'static str {
+        match self {
+            Self::Spotify => "Sign in with your Spotify Premium account to browse your playlists and start music on your speakers.",
+            Self::Sonos => "Sonos speakers are controlled directly over your Wi-Fi. No account is needed.",
+            Self::Eufy => "Eufy cameras connect through the eufy-security-ws helper running on this device. The helper holds your Eufy sign-in; Homeview never sees it.",
+            Self::PhilipsHue => "Hue lights are controlled through your Hue Bridge over your Wi-Fi. No account is needed.",
+            Self::Wiz => "WiZ lights are controlled directly over your Wi-Fi. No account is needed.",
+        }
+    }
+
+    /// The label on the button that searches the network, or `None` when there is nothing to search for.
+    pub fn discovery_label(self) -> Option<&'static str> {
+        match self {
+            Self::Spotify => None,
+            Self::Sonos => Some("Find Speakers"),
+            Self::Eufy => Some("Connect to Helper"),
+            Self::PhilipsHue => Some("Find Hue Bridge"),
+            Self::Wiz => Some("Find Lights"),
         }
     }
 
     pub fn scan_headline(self) -> &'static str {
         match self {
-            Self::Spotify => "Set Up Spotify from Your Phone",
-            Self::Sonos => "Set Up Sonos from Your Phone",
-            Self::Eufy => "Set Up Eufy Security from Your Phone",
-            Self::PhilipsHue => "Set Up Philips Hue from Your Phone",
-            Self::Wiz => "Set Up WiZ from Your Phone",
+            Self::Spotify => "Sign In from Your Phone",
+            Self::Sonos => "Or Enter the Address on Your Phone",
+            Self::Eufy => "Or Enter the Address on Your Phone",
+            Self::PhilipsHue => "Or Enter the Address on Your Phone",
+            Self::Wiz => "Name Your Lights on Your Phone",
         }
     }
 
     pub fn scan_steps(self) -> [&'static str; 3] {
-        let detail = match self {
-            Self::Spotify => "Scan the code and enter the Spotify account this display should use.",
-            Self::Sonos => "Scan the code and enter your soundbar's name and IP address.",
-            Self::Eufy => "Scan the code and enter the Eufy account and cameras to show.",
-            Self::PhilipsHue => "Scan the code and enter your Hue Bridge's name and IP address.",
-            Self::Wiz => "Scan the code and enter the network your WiZ bulbs are on.",
+        let (second, third) = match self {
+            Self::Spotify => (
+                "Scan the code, enter your Spotify client ID and sign in to Spotify.",
+                "Paste the address Spotify sends you to. This screen updates straight away.",
+            ),
+            Self::Sonos => (
+                "Scan the code and type your speaker's IP address.",
+                "Tap Connect on your phone. This screen updates straight away.",
+            ),
+            Self::Eufy => (
+                "Scan the code and type the address of the eufy-security-ws helper.",
+                "Tap Connect on your phone. This screen updates straight away.",
+            ),
+            Self::PhilipsHue => (
+                "Scan the code and type your Hue Bridge's IP address.",
+                "Tap Connect, then press the round button on the bridge.",
+            ),
+            Self::Wiz => (
+                "Scan the code to see the lights that were found.",
+                "Give each light a name and a room, then tap Save.",
+            ),
         };
         [
             "Open the camera on a phone connected to the same Wi-Fi as this display.",
-            detail,
-            "Tap Save on your phone. This screen updates straight away.",
+            second,
+            third,
         ]
     }
     pub fn sample_connected_account(self) -> ConnectedAccount {
@@ -161,9 +199,24 @@ pub struct ConnectedAccount {
     pub connected_at: String,
 }
 
+/// A WiZ bulb the owner has added. Bulbs do not know their own names, so they are kept here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedWizBulb {
+    /// Lowercase hex without separators.
+    pub mac: String,
+    /// Last known address; refreshed whenever the bulb is seen again.
+    pub ip: String,
+    pub name: String,
+    pub room: String,
+    #[serde(default)]
+    pub module_name: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AccountStore {
     pub accounts: HashMap<IntegrationApp, ConnectedAccount>,
+    #[serde(default)]
+    pub wiz_bulbs: Vec<SavedWizBulb>,
 }
 
 impl AccountStore {
@@ -226,6 +279,9 @@ impl AccountStore {
     }
 
     pub fn sign_out(&mut self, app: IntegrationApp) -> bool {
+        if app == IntegrationApp::Wiz {
+            self.wiz_bulbs.clear();
+        }
         self.accounts.remove(&app).is_some()
     }
 

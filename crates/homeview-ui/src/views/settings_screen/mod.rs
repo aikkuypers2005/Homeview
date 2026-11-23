@@ -75,18 +75,39 @@ pub fn app_visuals(app: IntegrationApp) -> (IconKind, Color, Color) {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn view<'a>(
-    selected_pane: SettingsPane,
-    search_query: &'a str,
-    accounts: &'a AccountStore,
-    qr_sessions: &'a HashMap<IntegrationApp, (PairingSession, image::Handle)>,
-    hub_qr: Option<&'a (String, image::Handle)>,
-    dev_mode: bool,
-    confirm_sign_out: Option<IntegrationApp>,
-    prefs: &'a SystemPreferences,
-    snapshot: &'a HomeStateSnapshot,
-    access: UiAccessSettings,
-) -> Element<'a, Message> {
+/// Everything the Settings screen draws from.
+#[derive(Clone, Copy)]
+pub struct Context<'a> {
+    pub pane: SettingsPane,
+    pub search: &'a str,
+    pub accounts: &'a AccountStore,
+    pub qr_sessions: &'a HashMap<IntegrationApp, (PairingSession, image::Handle)>,
+    /// Where each integration's search or connection attempt has got to.
+    pub setup: &'a HashMap<IntegrationApp, homeview_core::setup::SetupState>,
+    pub confirm_sign_out: Option<IntegrationApp>,
+    pub prefs: &'a SystemPreferences,
+    pub snapshot: &'a HomeStateSnapshot,
+    /// The sample home is showing (--demo); nothing here is a real device.
+    pub demo: bool,
+    /// 0.0 to 1.0 as a newly chosen pane settles into place; 1.0 when nothing is moving.
+    pub pane_progress: f32,
+    pub access: UiAccessSettings,
+}
+
+pub fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
+    let Context {
+        pane: selected_pane,
+        search: search_query,
+        accounts,
+        qr_sessions,
+        confirm_sign_out,
+        prefs,
+        snapshot,
+        access,
+        ..
+    } = ctx;
+    let hub_qr: Option<&'a (String, image::Handle)> = None;
+    let dev_mode = false;
     let sidebar = build_sidebar(selected_pane, search_query, accounts, prefs, access);
     let divider =
         container(Space::new(Length::Fixed(1.0), Length::Fill)).style(|_theme| container::Style {

@@ -11,6 +11,7 @@ use crate::widgets::icon::{icon, icon_badge, IconKind};
 
 pub fn view<'a>(
     alert: &'a DoorbellAlert,
+    _camera: Option<&'a homeview_core::models::CameraFeedInfo>,
     timer_held: bool,
     frames: &'a HashMap<String, image::Handle>,
     access: UiAccessSettings,

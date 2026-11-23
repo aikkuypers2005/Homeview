@@ -10,11 +10,14 @@ use crate::views::modal_sheet_frame;
 use crate::widgets::icon::{icon, IconKind};
 
 pub fn view<'a>(
-    cameras: &'a [CameraFeedInfo],
-    selected_id: &'a str,
+    snapshot: &'a homeview_core::models::HomeStateSnapshot,
+    _accounts: &'a homeview_core::accounts::AccountStore,
+    watched: Option<&'a str>,
     frames: &'a HashMap<String, image::Handle>,
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
+    let cameras = &snapshot.cameras[..];
+    let selected_id = watched.unwrap_or("all");
     let is_all = selected_id == "all";
 
     let mut seg_row = row![].spacing(4);
@@ -80,7 +83,7 @@ pub fn view<'a>(
         )
         .padding([12, 20])
         .style(theme::action_button(false, theme::SYSTEM_WHITE))
-        .on_press(Message::TriggerMockDoorbell),
+        .on_press(Message::TestDoorbell),
         button(
             text("Done")
                 .size(access.px(15.0))

@@ -4,7 +4,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use homeview_audio::chime::ChimePlayer;
-use homeview_cameras::eufy_ws::spawn_eufy_ws_listener;
 use homeview_climate::weather_api::WeatherServiceHandle;
 use homeview_core::accounts::{
     AccountStore, IntegrationApp, PairingSession, SystemPreferences, TempUnit,
@@ -15,12 +14,15 @@ use homeview_core::models::{
     DoorbellAlert, HomeStateSnapshot, HvacMode, RgbaFrame, TransportAction, TransportState,
 };
 use homeview_core::prefs_store::PersistedPrefs;
-use homeview_core::qr_portal::{detect_lan_ipv4, PairingTarget, DEFAULT_PORTAL_PORT};
+use homeview_core::qr_portal::{detect_lan_ipv4, DEFAULT_PORTAL_PORT};
+use homeview_core::secrets::Secrets;
+use homeview_core::setup::{FoundDevice, LinkStatus, SetupState};
 use homeview_core::simulator::{build_initial_snapshot, spawn_simulator};
-use homeview_core::weather::{build_simulated_weather_at, SavedLocation};
+use homeview_core::weather::{build_simulated_weather, build_simulated_weather_at, SavedLocation};
+use homeview_hub::{spawn_live_hub, HubPaths};
 use iced::keyboard;
 use iced::widget::{container, image, mouse_area, shader, stack, Space};
-use iced::{Background, Color, Element, Length, Subscription, Task, Theme};
+use iced::{Background, Color, Element, Length, Subscription, Task, Theme, Vector};
 use tokio::sync::broadcast;
 
 use crate::backlight::BacklightController;
@@ -29,6 +31,7 @@ use crate::views;
 use crate::views::keyboard::{KeyPress, KeyboardState, KeyboardTarget, KeyboardUi};
 use crate::views::settings_screen::SettingsPane;
 use crate::widgets::aura_background::HomePodAura;
+use crate::widgets::motion::transformed;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ActiveScreen {
@@ -53,7 +56,7 @@ pub enum Message {
     NoOp,
     Tick(Instant),
     WindowResized(iced::Size),
-    /// An event from the device simulator, weather service or pairing portal.
+    /// An event from the device hub, the weather service or the phone setup page.
     Home(HomeEvent),
     /// The event channel overflowed and dropped events.
     BusLagged,
@@ -88,7 +91,9 @@ pub enum Message {
 
     // Cameras & Doorbell
     OpenCameraFullscreen(String),
-    TriggerMockDoorbell,
+    /// Shows one camera live, or goes back to the overview (`None`).
+    WatchCamera(Option<String>),
+    TestDoorbell,
     ToggleHoldDoorbell,
     MuteDoorbellChime,
     DismissDoorbell,
@@ -113,7 +118,9 @@ pub enum Message {
     SelectSettingsPane(SettingsPane),
     SettingsSearchChanged(String),
     RefreshPairingQr(IntegrationApp),
-    SimulateAppLogin(IntegrationApp),
+    StartDiscovery(IntegrationApp),
+    ChooseFoundDevice(IntegrationApp, FoundDevice),
+    CancelSetup(IntegrationApp),
     RequestSignOut(IntegrationApp),
     CancelSignOut,
     ConfirmSignOut(IntegrationApp),
@@ -135,16 +142,23 @@ pub enum Message {
     OpenEufyFromSettings,
 
     CloseModal,
+    DismissToast,
     ScreenshotCaptured(String, iced::window::Screenshot),
+}
+
+/// A short message shown at the top of the screen when something did not work.
+#[derive(Debug, Clone)]
+pub struct Toast {
+    pub title: String,
+    pub message: String,
+    shown_at: Instant,
 }
 
 /// Command-line switches that change what the app shows.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RunFlags {
-    /// `--demo`: start with sample accounts so connected screens can be previewed.
+    /// `--demo`: show a sample home instead of connecting to real devices. Nothing is saved.
     pub demo: bool,
-    /// `--dev`: show developer shortcuts such as "Simulate Phone Setup".
-    pub dev: bool,
     /// `--osk` / `--no-osk`: force the on-screen keyboard on or off. Unset means automatic.
     pub osk: Option<bool>,
     /// `--start-screen weather|settings`: open on that screen instead of Home.
@@ -155,8 +169,12 @@ pub struct RunFlags {
 pub struct SmokeTestPlan {
     pub enabled: bool,
     pub output_dir: String,
+    /// `--smoke-only TEXT`: capture only the stages whose names contain TEXT.
+    pub only: Option<String>,
     pub stage: u8,
     pub wait_until_frame: u64,
+    /// The first stage has been set up.
+    pub started: bool,
 }
 
 pub struct HomeviewApp {
@@ -169,6 +187,8 @@ pub struct HomeviewApp {
 
     snapshot: HomeStateSnapshot,
     album_art_handle: Option<image::Handle>,
+    /// Small playlist and track covers, by the address they were loaded from.
+    cover_handles: HashMap<String, image::Handle>,
     camera_handles: HashMap<String, image::Handle>,
     active_doorbell: Option<DoorbellAlert>,
     doorbell_timer_held: bool,
@@ -185,10 +205,21 @@ pub struct HomeviewApp {
     settings_search: String,
     accounts: AccountStore,
     qr_sessions: HashMap<IntegrationApp, (PairingSession, image::Handle)>,
-    /// URL and QR image for the setup hub page, present only while the Wi-Fi pane is open.
-    hub_qr: Option<(String, image::Handle)>,
-    /// What the pairing portal is currently open for; `None` means the portal is closed.
-    pairing_target: Option<PairingTarget>,
+    /// The integration the phone setup page is open for; `None` means the page is closed.
+    pairing_target: Option<IntegrationApp>,
+    /// Where each integration's search or connection attempt has got to.
+    setup: HashMap<IntegrationApp, SetupState>,
+    /// The camera being watched live in the camera sheet; `None` shows the overview.
+    watched_camera: Option<String>,
+    toast: Option<Toast>,
+    /// 0.0 (hidden) to 1.0 (shown) for the banner, before easing.
+    toast_anim: f32,
+    /// The screen being left, while the change of screen is animating.
+    leaving_screen: Option<ActiveScreen>,
+    /// 0.0 to 1.0 through the change of screen, before easing.
+    screen_anim: f32,
+    /// 0.0 to 1.0 as a newly chosen Settings pane settles into place, before easing.
+    pane_anim: f32,
     confirm_sign_out: Option<IntegrationApp>,
     prefs: SystemPreferences,
     /// Last preferences written to disk, to detect changes worth saving.
@@ -204,8 +235,6 @@ pub struct HomeviewApp {
     modal_anim: f32,
     /// The sheet is animating shut; it is removed when `modal_anim` reaches zero.
     modal_closing: bool,
-    /// 1.0 right after a screen change, decaying to 0.0 as the new screen fades in.
-    screen_fade: f32,
     /// Whether the simulator has been asked to produce camera preview frames.
     camera_preview_on: bool,
     /// The on-screen keyboard is in use (default on Linux kiosks, or `--osk`).
@@ -219,6 +248,8 @@ pub struct HomeviewApp {
     current_palette: [[f32; 3]; 3],
     alert_mix: f32,
     smoke_test: SmokeTestPlan,
+    /// The sample home each screenshot stage starts from.
+    smoke_base: Option<(HomeStateSnapshot, AccountStore)>,
 }
 
 impl HomeviewApp {
@@ -259,20 +290,32 @@ impl HomeviewApp {
             BacklightController::new(&cfg.display.backlight_sysfs_path, prefs.idle_dim_seconds);
         backlight.set_brightness_percent(prefs.brightness_percent);
 
+        // The demo (and screenshot runs, which use it) never reads or writes the real setup.
+        let demo = flags.demo || smoke_test.enabled;
         let accounts_path = Path::new(AccountStore::DEFAULT_PATH);
-        let initial_accounts = if smoke_test.enabled {
-            let mut demo = AccountStore::default();
-            demo.set_account(IntegrationApp::Spotify.sample_connected_account());
-            demo.set_account(IntegrationApp::Sonos.sample_connected_account());
-            demo.set_account(IntegrationApp::PhilipsHue.sample_connected_account());
-            demo
+        let initial_accounts = if demo {
+            let mut sample = AccountStore::default();
+            sample.set_account(IntegrationApp::Spotify.sample_connected_account());
+            sample.set_account(IntegrationApp::Sonos.sample_connected_account());
+            sample.set_account(IntegrationApp::PhilipsHue.sample_connected_account());
+            sample
         } else {
-            AccountStore::load_or_seed(accounts_path, flags.demo)
+            AccountStore::load_or_seed(accounts_path, false)
         };
 
-        let mut initial_snapshot = build_initial_snapshot(&cfg);
+        let presets = SavedLocation::default_presets();
+        let mut initial_snapshot = if demo {
+            let mut sample = build_initial_snapshot(&cfg);
+            for app in IntegrationApp::ALL {
+                if initial_accounts.is_connected(app) {
+                    sample.links.insert(app, LinkStatus::Online);
+                }
+            }
+            sample
+        } else {
+            HomeStateSnapshot::empty(&cfg.climate, build_simulated_weather(&presets[0], &presets))
+        };
         if smoke_test.enabled {
-            let presets = SavedLocation::default_presets();
             initial_snapshot.weather =
                 build_simulated_weather_at(&presets[0], &presets, smoke_clock(14, 10));
         }
@@ -283,14 +326,6 @@ impl HomeviewApp {
             .as_ref()
             .map(|f| rgba_to_rounded_handle(f, 22.0));
 
-        if cfg.cameras.enabled && !cfg.cameras.eufy_ws_url.trim().is_empty() {
-            spawn_eufy_ws_listener(
-                cfg.cameras.eufy_ws_url.clone(),
-                cfg.cameras.doorbell_auto_dismiss_secs,
-                bus.clone(),
-            );
-        }
-
         let fullscreen = cfg.display.fullscreen;
         let viewport = iced::Size::new(cfg.display.width as f32, cfg.display.height as f32);
         let weather_service = WeatherServiceHandle::spawn(
@@ -300,19 +335,15 @@ impl HomeviewApp {
             persisted.active_city.clone(),
         );
         let shared_accounts = Arc::new(Mutex::new(initial_accounts.clone()));
-        let persist_path = if smoke_test.enabled {
-            None
+        if demo {
+            spawn_simulator(cfg, bus.clone(), cmd_rx, shared_accounts, None, lan_ip);
         } else {
-            Some(PathBuf::from(AccountStore::DEFAULT_PATH))
-        };
-        spawn_simulator(
-            cfg,
-            bus.clone(),
-            cmd_rx,
-            shared_accounts,
-            persist_path,
-            lan_ip,
-        );
+            let paths = HubPaths {
+                accounts: Some(PathBuf::from(AccountStore::DEFAULT_PATH)),
+                secrets: Some(PathBuf::from(Secrets::DEFAULT_PATH)),
+            };
+            spawn_live_hub(cfg, bus.clone(), cmd_rx, shared_accounts, paths, lan_ip);
+        }
 
         let now = Instant::now();
         let app = Self {
@@ -323,6 +354,7 @@ impl HomeviewApp {
             weather_service,
             snapshot: initial_snapshot,
             album_art_handle,
+            cover_handles: HashMap::new(),
             camera_handles: HashMap::new(),
             active_doorbell: None,
             doorbell_timer_held: false,
@@ -336,8 +368,14 @@ impl HomeviewApp {
             settings_search: String::new(),
             accounts: initial_accounts,
             qr_sessions: HashMap::new(),
-            hub_qr: None,
             pairing_target: None,
+            setup: HashMap::new(),
+            watched_camera: None,
+            toast: None,
+            toast_anim: 0.0,
+            leaving_screen: None,
+            screen_anim: 1.0,
+            pane_anim: 1.0,
             confirm_sign_out: None,
             prefs,
             spotify_search: String::new(),
@@ -352,7 +390,6 @@ impl HomeviewApp {
             flags,
             modal_anim: 0.0,
             modal_closing: false,
-            screen_fade: 0.0,
             camera_preview_on: false,
             osk_enabled: flags.osk.unwrap_or(cfg!(target_os = "linux")),
             osk: KeyboardState::default(),
@@ -363,6 +400,7 @@ impl HomeviewApp {
             current_palette: initial_palette,
             alert_mix: 0.0,
             smoke_test,
+            smoke_base: None,
         };
 
         let init_task = if fullscreen {
@@ -404,10 +442,40 @@ impl HomeviewApp {
             .zip(self.snapshot.sonos.palette.iter().flatten())
             .any(|(now, target)| (now - target).abs() >= SETTLED);
 
+        let toast_target = if self.toast_is_showing() { 1.0 } else { 0.0 };
+
         (self.modal_anim - modal_target).abs() > f32::EPSILON
-            || self.screen_fade > 0.0
+            || self.leaving_screen.is_some()
+            || self.pane_anim < 1.0
+            || (self.toast_anim - toast_target).abs() > f32::EPSILON
             || (self.alert_mix - alert_target).abs() >= SETTLED
             || palette_moving
+    }
+
+    /// True while a banner should be on screen (it hides itself after a few seconds).
+    fn toast_is_showing(&self) -> bool {
+        self.toast
+            .as_ref()
+            .is_some_and(|toast| toast.shown_at.elapsed() < TOAST_VISIBLE)
+    }
+
+    /// True while a spinner is turning somewhere on screen.
+    fn spinner_is_visible(&self) -> bool {
+        match self.active_screen {
+            ActiveScreen::Settings => self.setup.values().any(SetupState::is_busy),
+            ActiveScreen::Home => {
+                matches!(self.active_modal, ActiveModal::SpotifyDrawer)
+                    && self.snapshot.spotify.searching
+                    || self
+                        .snapshot
+                        .cameras
+                        .iter()
+                        .any(|c| c.feed == homeview_core::models::FeedState::Connecting)
+                        && (matches!(self.active_modal, ActiveModal::CameraFullscreen(_))
+                            || self.active_doorbell.is_some())
+            }
+            ActiveScreen::Weather => self.weather_search_pending,
+        }
     }
 
     /// How often the frame clock ticks. Events from devices and touches redraw on their own,
@@ -415,6 +483,11 @@ impl HomeviewApp {
     fn tick_interval(&self) -> Duration {
         let ms = if self.smoke_test.enabled || self.is_transitioning() {
             16
+        } else if self.spinner_is_visible() {
+            33
+        } else if self.toast.is_some() {
+            // Only needs to notice when the banner's time is up.
+            250
         } else if self.backlight.is_dimmed() {
             1000
         } else if self.access.reduce_motion || self.active_screen == ActiveScreen::Settings {
@@ -478,7 +551,8 @@ impl HomeviewApp {
         self.sync_pairing_portal();
 
         if self.active_screen != screen_before && !self.motion_is_instant() {
-            self.screen_fade = 1.0;
+            self.leaving_screen = Some(screen_before);
+            self.screen_anim = 0.0;
         }
 
         // Camera preview frames are only generated while something is showing them.
@@ -516,11 +590,11 @@ impl HomeviewApp {
     /// (invalidating every code) as soon as the user leaves.
     fn sync_pairing_portal(&mut self) {
         let desired = match (self.active_screen, self.settings_pane) {
-            (ActiveScreen::Settings, SettingsPane::WifiNetwork) => Some(PairingTarget::Hub),
+            // WiZ keeps its page after setup too: that is where lights are named.
             (ActiveScreen::Settings, SettingsPane::App(app))
-                if !self.accounts.is_connected(app) =>
+                if !self.accounts.is_connected(app) || app == IntegrationApp::Wiz =>
             {
-                Some(PairingTarget::App(app))
+                Some(app)
             }
             _ => None,
         };
@@ -531,22 +605,18 @@ impl HomeviewApp {
         let was_open = self.pairing_target.is_some();
         self.pairing_target = desired;
         match desired {
-            Some(target) => {
+            Some(app) => {
                 // Screenshot runs draw the QR but never open a network port.
                 if !was_open && !self.smoke_test.enabled {
                     self.bus
                         .send_command(HomeCommand::SetPairingPortalActive(true));
                 }
-                self.bus.send_command(match target {
-                    PairingTarget::Hub => HomeCommand::RefreshHubQr,
-                    PairingTarget::App(app) => HomeCommand::RefreshPairingQr { app },
-                });
+                self.bus.send_command(HomeCommand::RefreshPairingQr { app });
             }
             None => {
                 self.bus
                     .send_command(HomeCommand::SetPairingPortalActive(false));
                 self.qr_sessions.clear();
-                self.hub_qr = None;
             }
         }
     }
@@ -605,6 +675,13 @@ impl HomeviewApp {
         }
     }
 
+    fn set_spotify_query(&mut self, query: String) {
+        self.bus.send_command(HomeCommand::SearchSpotify {
+            query: query.clone(),
+        });
+        self.spotify_search = query;
+    }
+
     fn set_weather_query(&mut self, query: String) {
         self.weather_search_results.clear();
         self.weather_search_pending = query.trim().chars().count() >= 2;
@@ -628,7 +705,7 @@ impl HomeviewApp {
         }
         if text != before {
             match target {
-                KeyboardTarget::SpotifySearch => self.spotify_search = text,
+                KeyboardTarget::SpotifySearch => self.set_spotify_query(text),
                 KeyboardTarget::SettingsSearch => self.settings_search = text,
                 KeyboardTarget::WeatherCity => self.set_weather_query(text),
             }
@@ -720,12 +797,36 @@ impl HomeviewApp {
                     };
                 }
 
-                // A new screen fades in from a brief dim.
-                self.screen_fade = if instant {
-                    0.0
+                // The new screen slides in over the old one.
+                if self.leaving_screen.is_some() {
+                    self.screen_anim = if instant {
+                        1.0
+                    } else {
+                        (self.screen_anim + dt / SCREEN_PUSH_SECS).min(1.0)
+                    };
+                    if self.screen_anim >= 1.0 {
+                        self.leaving_screen = None;
+                    }
+                }
+
+                self.pane_anim = if instant {
+                    1.0
                 } else {
-                    (self.screen_fade - dt / SCREEN_FADE_SECS).max(0.0)
+                    (self.pane_anim + dt / PANE_SETTLE_SECS).min(1.0)
                 };
+
+                // The banner drops in, stays a few seconds, and lifts away.
+                let toast_target = if self.toast_is_showing() { 1.0 } else { 0.0 };
+                self.toast_anim = if instant {
+                    toast_target
+                } else if toast_target > self.toast_anim {
+                    (self.toast_anim + dt / TOAST_MOVE_SECS).min(1.0)
+                } else {
+                    (self.toast_anim - dt / TOAST_MOVE_SECS).max(0.0)
+                };
+                if self.toast_anim <= 0.0 && !self.toast_is_showing() {
+                    self.toast = None;
+                }
 
                 self.frame_count = self.frame_count.saturating_add(1);
                 if self.smoke_test.enabled {
@@ -830,7 +931,7 @@ impl HomeviewApp {
             }
             Message::SpotifySearchChanged(q) => {
                 self.backlight.record_activity();
-                self.spotify_search = q;
+                self.set_spotify_query(q);
             }
             Message::PlaySpotifyPlaylist(playlist_id) => {
                 self.backlight.record_activity();
@@ -849,11 +950,17 @@ impl HomeviewApp {
                 });
                 self.open_modal(ActiveModal::CameraFullscreen(cam_id));
             }
-            Message::TriggerMockDoorbell => {
+            Message::WatchCamera(camera_id) => {
+                self.backlight.record_activity();
+                self.watched_camera = camera_id.clone();
+                self.bus
+                    .send_command(HomeCommand::SelectActiveCamera { camera_id });
+            }
+            Message::TestDoorbell => {
                 self.backlight.wake_immediately();
                 self.doorbell_timer_held = false;
                 self.active_modal = ActiveModal::None;
-                self.bus.send_command(HomeCommand::TriggerMockDoorbell);
+                self.bus.send_command(HomeCommand::TestDoorbell);
             }
             Message::ToggleHoldDoorbell => {
                 self.backlight.record_activity();
@@ -939,6 +1046,9 @@ impl HomeviewApp {
             Message::SelectSettingsPane(pane) => {
                 self.backlight.record_activity();
                 self.confirm_sign_out = None;
+                if pane != self.settings_pane {
+                    self.pane_anim = 0.0;
+                }
                 self.settings_pane = pane;
             }
             Message::SettingsSearchChanged(q) => {
@@ -949,10 +1059,19 @@ impl HomeviewApp {
                 self.backlight.record_activity();
                 self.bus.send_command(HomeCommand::RefreshPairingQr { app });
             }
-            Message::SimulateAppLogin(app) => {
+            Message::StartDiscovery(app) => {
                 self.backlight.record_activity();
-                self.confirm_sign_out = None;
-                self.bus.send_command(HomeCommand::SimulateAppLogin { app });
+                self.bus.send_command(HomeCommand::StartDiscovery { app });
+            }
+            Message::ChooseFoundDevice(app, device) => {
+                self.backlight.record_activity();
+                self.bus
+                    .send_command(HomeCommand::ChooseFoundDevice { app, device });
+            }
+            Message::CancelSetup(app) => {
+                self.backlight.record_activity();
+                self.setup.remove(&app);
+                self.bus.send_command(HomeCommand::CancelSetup { app });
             }
             Message::RequestSignOut(app) => {
                 self.backlight.record_activity();
@@ -974,8 +1093,6 @@ impl HomeviewApp {
             Message::SetTempUnit(unit) => {
                 self.backlight.record_activity();
                 self.prefs.temp_unit = unit;
-                self.bus
-                    .send_command(HomeCommand::SetTemperatureUnit { unit });
             }
             Message::SetDisplayBrightness(pct) => {
                 self.backlight.record_activity();
@@ -1038,10 +1155,15 @@ impl HomeviewApp {
             Message::CloseModal => {
                 self.backlight.record_activity();
                 if matches!(self.active_modal, ActiveModal::CameraFullscreen(_)) {
+                    self.watched_camera = None;
                     self.bus
                         .send_command(HomeCommand::SelectActiveCamera { camera_id: None });
                 }
                 self.close_modal();
+            }
+            Message::DismissToast => {
+                self.backlight.record_activity();
+                self.toast = None;
             }
             Message::ScreenshotCaptured(filename, shot) => {
                 if let Err(err) = save_screenshot_png(&filename, &shot) {
@@ -1051,7 +1173,6 @@ impl HomeviewApp {
                 }
                 if self.smoke_test.enabled {
                     self.smoke_test.stage += 1;
-                    self.smoke_test.wait_until_frame = self.frame_count + 10;
                     return self.enter_smoke_stage();
                 }
             }
@@ -1059,25 +1180,61 @@ impl HomeviewApp {
         Task::none()
     }
 
-    /// Every screen, sheet and accessibility variant captured by `--smoke-test-dir`.
-    const SMOKE_STAGES: [&'static str; 24] = [
+    /// Every screen, sheet, state and accessibility variant captured by `--smoke-test-dir`.
+    const SMOKE_STAGES: &'static [&'static str] = &[
+        // Home and Weather
         "home",
+        "home_thermostat",
+        "home_not_set_up",
+        "home_toast",
         "weather_day",
         "weather_rain",
         "weather_night",
+        // Settings: system panes
         "settings_general",
         "settings_wifi",
         "settings_display",
         "settings_sounds",
         "settings_climate",
-        "settings_app_setup",
-        "settings_app_connected",
+        // Settings: integrations in each state of setup
+        "settings_spotify_setup",
+        "settings_spotify_connected",
+        "settings_sign_out_confirm",
+        "settings_hue_setup",
+        "settings_hue_searching",
+        "settings_hue_found",
+        "settings_hue_waiting",
+        "settings_hue_failed",
+        "settings_hue_connected",
+        "settings_sonos_found",
+        "settings_sonos_nothing_found",
+        "settings_sonos_offline",
+        "settings_wiz_connected",
+        "settings_eufy_setup",
+        "settings_eufy_connecting",
+        "settings_eufy_connected",
+        // Sheets
         "sheet_sonos",
+        "sheet_sonos_idle",
+        "sheet_sonos_offline",
+        "sheet_sonos_not_set_up",
         "sheet_spotify",
+        "sheet_spotify_search",
+        "sheet_spotify_searching",
+        "sheet_spotify_not_set_up",
         "sheet_lights",
+        "sheet_lights_not_set_up",
         "sheet_light_detail",
+        "sheet_light_detail_white",
         "sheet_cameras",
+        "sheet_camera_live",
+        "sheet_camera_connecting",
+        "sheet_camera_unavailable",
+        "sheet_cameras_not_set_up",
+        // Doorbell
         "doorbell",
+        "doorbell_connecting",
+        // Accessibility and other sizes
         "home_large_text",
         "weather_large_text",
         "home_high_contrast",
@@ -1089,16 +1246,39 @@ impl HomeviewApp {
 
     /// Puts the app into the state the current smoke stage wants to photograph.
     fn enter_smoke_stage(&mut self) -> Task<Message> {
+        use homeview_core::accounts::SavedWizBulb;
+        use homeview_core::models::{FeedState, SpotifyCatalog};
+
+        // `--smoke-only` leaves out the stages whose names do not contain the given text.
+        if let Some(only) = &self.smoke_test.only {
+            while Self::SMOKE_STAGES
+                .get(self.smoke_test.stage as usize)
+                .is_some_and(|name| !name.contains(only.as_str()))
+            {
+                self.smoke_test.stage += 1;
+            }
+        }
         let Some(name) = Self::SMOKE_STAGES.get(self.smoke_test.stage as usize) else {
             self.chime_player.stop();
             return iced::exit();
         };
+        self.smoke_test.wait_until_frame = self.frame_count + 12;
 
-        // Start every stage from a clean Home screen.
+        // Start every stage from the same sample home on a clean Home screen.
+        let (base_snapshot, base_accounts) = self
+            .smoke_base
+            .get_or_insert_with(|| (self.snapshot.clone(), self.accounts.clone()))
+            .clone();
+        self.snapshot = base_snapshot;
+        self.accounts = base_accounts;
         self.active_screen = ActiveScreen::Home;
         self.active_modal = ActiveModal::None;
         self.access = UiAccessSettings::default();
         self.confirm_sign_out = None;
+        self.setup.clear();
+        self.toast = None;
+        self.watched_camera = None;
+        self.spotify_search.clear();
         if self.active_doorbell.is_some() {
             self.active_doorbell = None;
             self.bus.send_command(HomeCommand::DismissDoorbell);
@@ -1117,8 +1297,66 @@ impl HomeviewApp {
             app.active_screen = ActiveScreen::Settings;
             app.settings_pane = pane;
         };
+        // Opens an integration's pane as if it had never been set up, in the given setup state.
+        let setting_up = |app: &mut Self, integration: IntegrationApp, state: SetupState| {
+            app.accounts.sign_out(integration);
+            app.snapshot.links.insert(integration, LinkStatus::NotSetUp);
+            if state != SetupState::Idle {
+                app.setup.insert(integration, state);
+            }
+            app.active_screen = ActiveScreen::Settings;
+            app.settings_pane = SettingsPane::App(integration);
+        };
+        let connected = |app: &mut Self, integration: IntegrationApp| {
+            if !app.accounts.is_connected(integration) {
+                app.accounts
+                    .set_account(integration.sample_connected_account());
+            }
+            app.snapshot.links.insert(integration, LinkStatus::Online);
+            app.active_screen = ActiveScreen::Settings;
+            app.settings_pane = SettingsPane::App(integration);
+        };
+        // A home where nothing has been set up yet.
+        let nothing_set_up = |app: &mut Self| {
+            app.accounts = AccountStore::default();
+            app.snapshot = HomeStateSnapshot::empty(
+                &homeview_core::config::ClimateConfig::default(),
+                app.snapshot.weather.clone(),
+            );
+            app.album_art_handle = None;
+        };
+        let found = |id: &str, name: &str, address: &str, detail: &str| FoundDevice {
+            id: id.into(),
+            name: name.into(),
+            address: address.into(),
+            detail: detail.into(),
+        };
+        let set_feed = |app: &mut Self, feed: FeedState| {
+            if let Some(camera) = app.snapshot.cameras.first_mut() {
+                camera.feed = feed;
+                app.watched_camera = Some(camera.id.clone());
+            }
+            app.camera_handles.clear();
+            app.open_modal(ActiveModal::CameraFullscreen("all".into()));
+        };
 
         match *name {
+            "home_thermostat" => {}
+            "home" => {
+                // The usual home has a room sensor and no thermostat.
+                self.snapshot.climate.thermostat_available = false;
+                self.snapshot.climate.external_sensors.clear();
+            }
+            "home_not_set_up" => nothing_set_up(self),
+            "home_toast" => {
+                self.snapshot.climate.thermostat_available = false;
+                self.toast = Some(Toast {
+                    title: "Light did not respond".into(),
+                    message: "Kitchen Island could not be changed. The bulb did not answer.".into(),
+                    shown_at: Instant::now(),
+                });
+                self.toast_anim = 1.0;
+            }
             "weather_day" => set_weather(self, 0, 14),
             "weather_rain" => set_weather(self, 3, 11),
             "weather_night" => set_weather(self, 4, 22),
@@ -1127,16 +1365,194 @@ impl HomeviewApp {
             "settings_display" => settings(self, SettingsPane::DisplayBrightness),
             "settings_sounds" => settings(self, SettingsPane::SoundsChime),
             "settings_climate" => settings(self, SettingsPane::ClimateSensors),
-            "settings_app_setup" => settings(self, SettingsPane::App(IntegrationApp::Eufy)),
-            "settings_app_connected" => settings(self, SettingsPane::App(IntegrationApp::Spotify)),
+            "settings_spotify_setup" => {
+                setting_up(self, IntegrationApp::Spotify, SetupState::Idle);
+                self.snapshot.spotify = SpotifyCatalog::signed_out();
+            }
+            "settings_spotify_connected" => connected(self, IntegrationApp::Spotify),
+            "settings_sign_out_confirm" => {
+                connected(self, IntegrationApp::Spotify);
+                self.confirm_sign_out = Some(IntegrationApp::Spotify);
+            }
+            "settings_hue_setup" => setting_up(self, IntegrationApp::PhilipsHue, SetupState::Idle),
+            "settings_hue_searching" => {
+                setting_up(self, IntegrationApp::PhilipsHue, SetupState::Searching);
+            }
+            "settings_hue_found" => setting_up(
+                self,
+                IntegrationApp::PhilipsHue,
+                SetupState::Found(vec![found(
+                    "001788fffe2a4b1c",
+                    "Hue Bridge",
+                    "192.168.1.50",
+                    "192.168.1.50",
+                )]),
+            ),
+            "settings_hue_waiting" => setting_up(
+                self,
+                IntegrationApp::PhilipsHue,
+                SetupState::WaitingForLinkButton {
+                    bridge_name: "Hue Bridge".into(),
+                    seconds_left: 22,
+                },
+            ),
+            "settings_hue_failed" => setting_up(
+                self,
+                IntegrationApp::PhilipsHue,
+                SetupState::Failed(
+                    "The button on the Hue Bridge was not pressed in time. Try again.".into(),
+                ),
+            ),
+            "settings_hue_connected" => connected(self, IntegrationApp::PhilipsHue),
+            "settings_sonos_found" => setting_up(
+                self,
+                IntegrationApp::Sonos,
+                SetupState::Found(vec![
+                    found("RINCON_1", "Living Room", "192.168.1.60", "Sonos Arc"),
+                    found("RINCON_2", "Kitchen", "192.168.1.61", "Sonos One"),
+                    found("RINCON_3", "Bedroom", "192.168.1.62", "Sonos Era 100"),
+                ]),
+            ),
+            "settings_sonos_nothing_found" => {
+                setting_up(self, IntegrationApp::Sonos, SetupState::NothingFound);
+            }
+            "settings_sonos_offline" => {
+                connected(self, IntegrationApp::Sonos);
+                self.snapshot.links.insert(
+                    IntegrationApp::Sonos,
+                    LinkStatus::Offline("The speaker did not answer.".into()),
+                );
+                self.snapshot.sonos.online = false;
+            }
+            "settings_wiz_connected" => {
+                for (mac, ip, name, room) in [
+                    ("a8bb50d4a1b2", "192.168.1.71", "Kitchen Island", "Kitchen"),
+                    ("a8bb50d4c3d4", "192.168.1.72", "Dining Pendant", "Kitchen"),
+                    ("a8bb50d4e5f6", "192.168.1.73", "WiZ Light E5F6", "Other"),
+                ] {
+                    self.accounts.wiz_bulbs.push(SavedWizBulb {
+                        mac: mac.into(),
+                        ip: ip.into(),
+                        name: name.into(),
+                        room: room.into(),
+                        module_name: None,
+                    });
+                }
+                connected(self, IntegrationApp::Wiz);
+            }
+            "settings_eufy_setup" => setting_up(self, IntegrationApp::Eufy, SetupState::Idle),
+            "settings_eufy_connecting" => setting_up(
+                self,
+                IntegrationApp::Eufy,
+                SetupState::Connecting("Looking for the helper at ws://127.0.0.1:3000".into()),
+            ),
+            "settings_eufy_connected" => connected(self, IntegrationApp::Eufy),
             "sheet_sonos" => self.open_modal(ActiveModal::SonosDetail),
+            "sheet_sonos_idle" => {
+                self.snapshot.sonos.clear_track();
+                self.snapshot.sonos.transport = TransportState::Stopped;
+                self.album_art_handle = None;
+                self.open_modal(ActiveModal::SonosDetail);
+            }
+            "sheet_sonos_offline" => {
+                self.snapshot.sonos.online = false;
+                self.snapshot.links.insert(
+                    IntegrationApp::Sonos,
+                    LinkStatus::Offline("The speaker did not answer.".into()),
+                );
+                self.open_modal(ActiveModal::SonosDetail);
+            }
+            "sheet_sonos_not_set_up" => {
+                nothing_set_up(self);
+                self.open_modal(ActiveModal::SonosDetail);
+            }
             "sheet_spotify" => self.open_modal(ActiveModal::SpotifyDrawer),
+            "sheet_spotify_search" => {
+                self.spotify_search = "city".into();
+                self.snapshot.spotify.search_query = "city".into();
+                self.snapshot.spotify.search_results = self
+                    .snapshot
+                    .spotify
+                    .tracks
+                    .iter()
+                    .take(3)
+                    .cloned()
+                    .collect();
+                self.open_modal(ActiveModal::SpotifyDrawer);
+            }
+            "sheet_spotify_searching" => {
+                self.spotify_search = "midn".into();
+                self.snapshot.spotify.searching = true;
+                self.open_modal(ActiveModal::SpotifyDrawer);
+            }
+            "sheet_spotify_not_set_up" => {
+                nothing_set_up(self);
+                self.open_modal(ActiveModal::SpotifyDrawer);
+            }
             "sheet_lights" => self.open_modal(ActiveModal::LightsOverview),
+            "sheet_lights_not_set_up" => {
+                nothing_set_up(self);
+                self.open_modal(ActiveModal::LightsOverview);
+            }
             "sheet_light_detail" => {
                 self.open_modal(ActiveModal::LightDetail("hue_living_gradient".into()));
             }
-            "sheet_cameras" => self.open_modal(ActiveModal::CameraFullscreen("all".into())),
-            "doorbell" => self.bus.send_command(HomeCommand::TriggerMockDoorbell),
+            "sheet_light_detail_white" => {
+                if let Some(light) = self
+                    .snapshot
+                    .lights
+                    .iter_mut()
+                    .find(|l| l.id == "hue_sofa_arc")
+                {
+                    light.supports_color = false;
+                    light.supports_temperature = false;
+                }
+                self.open_modal(ActiveModal::LightDetail("hue_sofa_arc".into()));
+            }
+            "sheet_cameras" => {
+                for camera in &mut self.snapshot.cameras {
+                    camera.feed = FeedState::Idle;
+                }
+                self.camera_handles.clear();
+                self.open_modal(ActiveModal::CameraFullscreen("all".into()));
+            }
+            "sheet_camera_live" => {
+                // The sample home's cameras produce pictures while the sheet is open.
+                if let Some(camera) = self.snapshot.cameras.first() {
+                    self.watched_camera = Some(camera.id.clone());
+                }
+                self.open_modal(ActiveModal::CameraFullscreen("all".into()));
+                self.smoke_test.wait_until_frame = self.frame_count + 40;
+            }
+            "sheet_camera_connecting" => set_feed(self, FeedState::Connecting),
+            "sheet_camera_unavailable" => set_feed(
+                self,
+                FeedState::Unavailable(
+                    "The camera ended the live view. Tap to start it again.".into(),
+                ),
+            ),
+            "sheet_cameras_not_set_up" => {
+                nothing_set_up(self);
+                self.open_modal(ActiveModal::CameraFullscreen("all".into()));
+            }
+            "doorbell" => {
+                self.bus.send_command(HomeCommand::TestDoorbell);
+                self.smoke_test.wait_until_frame = self.frame_count + 40;
+            }
+            "doorbell_connecting" => {
+                self.camera_handles.clear();
+                if let Some(camera) = self.snapshot.cameras.first_mut() {
+                    camera.feed = FeedState::Connecting;
+                    self.active_doorbell = Some(homeview_core::models::DoorbellAlert {
+                        camera_id: camera.id.clone(),
+                        camera_name: camera.name.clone(),
+                        triggered_at: "14:10:07".into(),
+                        chime_muted: false,
+                        remaining_secs: 41,
+                    });
+                }
+                self.alert_mix = 1.0;
+            }
             "home_large_text" => self.access.large_text = true,
             "weather_large_text" => {
                 self.access.large_text = true;
@@ -1166,14 +1582,23 @@ impl HomeviewApp {
             }
             _ => {}
         }
+        // Sheets are photographed fully open.
+        if !matches!(self.active_modal, ActiveModal::None) {
+            self.modal_anim = 1.0;
+        }
         Task::none()
     }
 
     fn advance_smoke_test(&mut self) -> Task<Message> {
-        let target_frame = self.smoke_test.wait_until_frame.max(14);
-        if self.frame_count != target_frame {
+        if !self.smoke_test.started {
+            self.smoke_test.started = true;
+            return self.enter_smoke_stage();
+        }
+        if self.frame_count < self.smoke_test.wait_until_frame {
             return Task::none();
         }
+        // One capture per stage: do not ask again while this one is being written.
+        self.smoke_test.wait_until_frame = u64::MAX;
         let dir = self.smoke_test.output_dir.clone();
         match Self::SMOKE_STAGES.get(self.smoke_test.stage as usize) {
             Some(name) => capture_window_png(format!("{dir}/{name}.png")),
@@ -1182,6 +1607,20 @@ impl HomeviewApp {
     }
 
     fn apply_home_event(&mut self, evt: HomeEvent) {
+        // Screenshot stages set the state they want to show; the sample home's own updates
+        // must not change it under them. Pictures, the doorbell and QR codes still come through.
+        if self.smoke_test.enabled
+            && !matches!(
+                evt,
+                HomeEvent::CameraFrame { .. }
+                    | HomeEvent::DoorbellRang(_)
+                    | HomeEvent::DoorbellUpdated(_)
+                    | HomeEvent::PairingSessionUpdated(_)
+                    | HomeEvent::WeatherSearchResults { .. }
+            )
+        {
+            return;
+        }
         match evt {
             HomeEvent::SnapshotReady(snap) => {
                 self.album_art_handle = snap
@@ -1209,6 +1648,28 @@ impl HomeviewApp {
                 self.snapshot.sonos = *sonos;
             }
             HomeEvent::SpotifyUpdated(spotify) => {
+                let covers = spotify
+                    .playlists
+                    .iter()
+                    .map(|p| (&p.image_url, &p.art))
+                    .chain(
+                        spotify
+                            .tracks
+                            .iter()
+                            .chain(spotify.search_results.iter())
+                            .map(|t| (&t.image_url, &t.art)),
+                    );
+                for (url, art) in covers {
+                    if let (Some(url), Some(art)) = (url, art) {
+                        if !self.cover_handles.contains_key(url) {
+                            self.cover_handles
+                                .insert(url.clone(), rgba_to_rounded_handle(art, 8.0));
+                        }
+                    }
+                }
+                if !spotify.authenticated {
+                    self.cover_handles.clear();
+                }
                 self.snapshot.spotify = *spotify;
             }
             HomeEvent::CamerasMetaUpdated(cameras) => {
@@ -1267,26 +1728,29 @@ impl HomeviewApp {
                     self.weather_search_pending = false;
                 }
             }
-            HomeEvent::HubPairingUpdated { url, qr_frame } => {
-                let handle = image::Handle::from_rgba(
-                    qr_frame.width,
-                    qr_frame.height,
-                    qr_frame.data.as_ref().clone(),
-                );
-                self.hub_qr = Some((url, handle));
+            HomeEvent::SetupUpdated { app, state } => {
+                if state == SetupState::Idle {
+                    self.setup.remove(&app);
+                } else {
+                    self.setup.insert(app, state);
+                }
             }
-            HomeEvent::ServiceStatus {
-                service,
-                online,
-                detail,
-            } => {
-                tracing::info!("Service {:?} online={}: {}", service, online, detail);
+            HomeEvent::LinkStatusChanged { app, status } => {
+                self.snapshot.links.insert(app, status);
+            }
+            HomeEvent::Notice { title, message } => {
+                self.backlight.record_activity();
+                self.toast = Some(Toast {
+                    title,
+                    message,
+                    shown_at: Instant::now(),
+                });
             }
         }
     }
 
-    /// Composes the current screen with the layers that sit above everything: the on-screen
-    /// keyboard, the fade used when changing screens, and the wake layer while dimmed.
+    /// Composes the current screen with the layers that sit above everything: the doorbell, the
+    /// on-screen keyboard, the banner, and the wake layer while dimmed.
     pub fn view(&self) -> Element<'_, Message> {
         let access = UiAccessSettings {
             sheet_progress: ease_out_cubic(self.modal_anim),
@@ -1294,6 +1758,7 @@ impl HomeviewApp {
                 enabled: self.osk_enabled,
                 target: self.osk.target,
             },
+            phase: self.shader_time,
             ..self.access
         };
 
@@ -1306,10 +1771,53 @@ impl HomeviewApp {
                     ..container::Style::default()
                 })
         };
+        let slide = |x: f32| Vector::new(x * self.viewport.width, 0.0);
 
-        let mut layers = stack![self.screen_view(access)]
-            .width(Length::Fill)
-            .height(Length::Fill);
+        // While changing screens both are drawn: the one going deeper slides over the other,
+        // which drifts a little the same way and darkens.
+        let current = self.screen_view(self.active_screen, access, true);
+        let mut layers = stack![].width(Length::Fill).height(Length::Fill);
+        match self.leaving_screen {
+            Some(leaving) => {
+                let progress = ease_out_quint(self.screen_anim);
+                let old = self.screen_view(leaving, access, false);
+                if self.active_screen == ActiveScreen::Home {
+                    // Going back: the old screen leaves to the right and uncovers Home.
+                    let covered = 1.0 - progress;
+                    layers = layers
+                        .push(transformed(current, slide(-PARALLAX * covered), 1.0))
+                        .push(scrim(0.4 * covered))
+                        .push(transformed(old, slide(progress), 1.0));
+                } else {
+                    layers = layers
+                        .push(transformed(old, slide(-PARALLAX * progress), 1.0))
+                        .push(scrim(0.4 * progress))
+                        .push(transformed(current, slide(1.0 - progress), 1.0));
+                }
+            }
+            None => {
+                layers = layers.push(transformed(current, Vector::ZERO, 1.0));
+            }
+        }
+
+        // A ring at the door takes over whatever is on screen.
+        if let Some(alert) = &self.active_doorbell {
+            let camera = self
+                .snapshot
+                .cameras
+                .iter()
+                .find(|c| c.id == alert.camera_id);
+            layers = layers.push(views::doorbell_takeover::view(
+                alert,
+                camera,
+                self.doorbell_timer_held,
+                &self.camera_handles,
+                UiAccessSettings {
+                    sheet_progress: ease_out_cubic(self.alert_mix),
+                    ..access
+                },
+            ));
+        }
 
         if let Some(target) = self.osk.target {
             let (typed, placeholder) = match target {
@@ -1320,8 +1828,13 @@ impl HomeviewApp {
             layers = layers.push(views::keyboard::view(self.osk, typed, placeholder, access));
         }
 
-        if self.screen_fade > 0.0 {
-            layers = layers.push(scrim(0.45 * self.screen_fade * self.screen_fade));
+        if let Some(toast) = &self.toast {
+            layers = layers.push(views::toast_banner(
+                &toast.title,
+                &toast.message,
+                ease_out_cubic(self.toast_anim),
+                access,
+            ));
         }
 
         if self.backlight.is_dimmed() {
@@ -1338,7 +1851,44 @@ impl HomeviewApp {
         layers.into()
     }
 
-    fn screen_view(&self, access: UiAccessSettings) -> Element<'_, Message> {
+    /// One whole screen. `with_sheet` is false for a screen that is only sliding out of view.
+    fn screen_view(
+        &self,
+        screen: ActiveScreen,
+        access: UiAccessSettings,
+        with_sheet: bool,
+    ) -> Element<'_, Message> {
+        match screen {
+            ActiveScreen::Weather => views::weather_screen::view(
+                &self.snapshot.weather,
+                self.prefs.temp_unit,
+                &self.weather_search_query,
+                &self.weather_search_results,
+                self.weather_search_pending,
+                self.weather_editing_cities,
+                self.shader_time,
+                access,
+            ),
+            ActiveScreen::Settings => {
+                views::settings_screen::view(views::settings_screen::Context {
+                    pane: self.settings_pane,
+                    search: &self.settings_search,
+                    accounts: &self.accounts,
+                    qr_sessions: &self.qr_sessions,
+                    setup: &self.setup,
+                    confirm_sign_out: self.confirm_sign_out,
+                    prefs: &self.prefs,
+                    snapshot: &self.snapshot,
+                    demo: self.flags.demo || self.smoke_test.enabled,
+                    pane_progress: ease_out_cubic(self.pane_anim),
+                    access,
+                })
+            }
+            ActiveScreen::Home => self.home_view(access, with_sheet),
+        }
+    }
+
+    fn home_view(&self, access: UiAccessSettings, with_sheet: bool) -> Element<'_, Message> {
         let energy = if self.active_doorbell.is_some() {
             1.0
         } else if self.backlight.is_dimmed() {
@@ -1348,8 +1898,7 @@ impl HomeviewApp {
         } else {
             0.22
         };
-
-        let aura_layer: Element<'_, Message> = shader(HomePodAura {
+        let aura: Element<'_, Message> = shader(HomePodAura {
             time: self.shader_time,
             energy,
             palette: self.current_palette,
@@ -1360,159 +1909,61 @@ impl HomeviewApp {
         .height(Length::Fill)
         .into();
 
-        // Urgent Eufy Doorbell alert always takes priority over Home, Weather, and Settings screens
-        if let Some(alert) = &self.active_doorbell {
-            let base_layer = match self.active_screen {
-                ActiveScreen::Home => views::dashboard::view(
-                    &self.snapshot.lights,
-                    &self.snapshot.sonos,
-                    &self.snapshot.climate,
-                    &self.snapshot.weather,
-                    &self.prefs,
-                    self.viewport,
-                    access,
-                ),
-                ActiveScreen::Weather => views::weather_screen::view(
-                    &self.snapshot.weather,
-                    self.prefs.temp_unit,
-                    &self.weather_search_query,
-                    &self.weather_search_results,
-                    self.weather_search_pending,
-                    self.weather_editing_cities,
-                    self.shader_time,
-                    access,
-                ),
-                ActiveScreen::Settings => views::settings_screen::view(
-                    self.settings_pane,
-                    &self.settings_search,
-                    &self.accounts,
-                    &self.qr_sessions,
-                    self.hub_qr.as_ref(),
-                    self.flags.dev,
-                    self.confirm_sign_out,
-                    &self.prefs,
-                    &self.snapshot,
-                    access,
-                ),
-            };
-            let takeover = views::doorbell_takeover::view(
-                alert,
-                self.doorbell_timer_held,
+        let sheet: Option<Element<'_, Message>> = match &self.active_modal {
+            _ if !with_sheet => None,
+            ActiveModal::None => None,
+            ActiveModal::LightsOverview => Some(views::lights_overview_modal::view(
+                &self.snapshot,
+                &self.accounts,
+                access,
+            )),
+            ActiveModal::LightDetail(light_id) => self
+                .snapshot
+                .lights
+                .iter()
+                .find(|l| &l.id == light_id)
+                .map(|light| views::light_modal::view(light, access)),
+            ActiveModal::SonosDetail => Some(views::sonos_modal::view(
+                &self.snapshot,
+                &self.accounts,
+                self.album_art_handle.as_ref(),
+                access,
+            )),
+            ActiveModal::SpotifyDrawer => Some(views::spotify_sheet::view(
+                &self.snapshot,
+                &self.accounts,
+                &self.cover_handles,
+                &self.spotify_search,
+                access,
+            )),
+            ActiveModal::CameraFullscreen(_) => Some(views::camera_fullscreen::view(
+                &self.snapshot,
+                &self.accounts,
+                self.watched_camera.as_deref(),
                 &self.camera_handles,
-                UiAccessSettings {
-                    sheet_progress: 1.0,
-                    ..access
-                },
-            );
-            return stack![aura_layer, base_layer, takeover]
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into();
-        }
+                access,
+            )),
+        };
 
-        match self.active_screen {
-            ActiveScreen::Weather => {
-                return views::weather_screen::view(
-                    &self.snapshot.weather,
-                    self.prefs.temp_unit,
-                    &self.weather_search_query,
-                    &self.weather_search_results,
-                    self.weather_search_pending,
-                    self.weather_editing_cities,
-                    self.shader_time,
-                    access,
-                );
-            }
-            ActiveScreen::Settings => {
-                return views::settings_screen::view(
-                    self.settings_pane,
-                    &self.settings_search,
-                    &self.accounts,
-                    &self.qr_sessions,
-                    self.hub_qr.as_ref(),
-                    self.flags.dev,
-                    self.confirm_sign_out,
-                    &self.prefs,
-                    &self.snapshot,
-                    access,
-                );
-            }
-            ActiveScreen::Home => {}
-        }
-
-        let dashboard_layer = views::dashboard::view(
-            &self.snapshot.lights,
-            &self.snapshot.sonos,
-            &self.snapshot.climate,
-            &self.snapshot.weather,
-            &self.prefs,
-            self.viewport,
-            access,
+        // The Home Screen sinks back slightly while a sheet is in front of it.
+        let depth = if sheet.is_some() {
+            1.0 - HOME_RECEDE * access.sheet_progress
+        } else {
+            1.0
+        };
+        let dashboard = transformed(
+            views::dashboard::view(&self.snapshot, &self.prefs, self.viewport, access),
+            Vector::ZERO,
+            depth,
         );
 
-        match &self.active_modal {
-            ActiveModal::None => stack![aura_layer, dashboard_layer]
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into(),
-            ActiveModal::LightsOverview => {
-                let modal = views::lights_overview_modal::view(&self.snapshot.lights, access);
-                stack![aura_layer, dashboard_layer, modal]
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .into()
-            }
-            ActiveModal::LightDetail(light_id) => {
-                if let Some(light) = self.snapshot.lights.iter().find(|l| &l.id == light_id) {
-                    let modal = views::light_modal::view(light, access);
-                    stack![aura_layer, dashboard_layer, modal]
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .into()
-                } else {
-                    stack![aura_layer, dashboard_layer]
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .into()
-                }
-            }
-            ActiveModal::SonosDetail => {
-                let modal = views::sonos_modal::view(
-                    &self.snapshot.sonos,
-                    self.album_art_handle.as_ref(),
-                    access,
-                );
-                stack![aura_layer, dashboard_layer, modal]
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .into()
-            }
-            ActiveModal::SpotifyDrawer => {
-                let drawer = views::spotify_sheet::view(
-                    &self.snapshot.spotify,
-                    &self.snapshot.sonos,
-                    self.album_art_handle.as_ref(),
-                    &self.spotify_search,
-                    access,
-                );
-                stack![aura_layer, dashboard_layer, drawer]
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .into()
-            }
-            ActiveModal::CameraFullscreen(cam_id) => {
-                let cam_modal = views::camera_fullscreen::view(
-                    &self.snapshot.cameras,
-                    cam_id,
-                    &self.camera_handles,
-                    access,
-                );
-                stack![aura_layer, dashboard_layer, cam_modal]
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .into()
-            }
+        let mut layers = stack![aura, dashboard]
+            .width(Length::Fill)
+            .height(Length::Fill);
+        if let Some(sheet) = sheet {
+            layers = layers.push(sheet);
         }
+        layers.into()
     }
 }
 
@@ -1566,7 +2017,22 @@ fn rgba_to_rounded_handle(frame: &RgbaFrame, radius: f32) -> image::Handle {
 const SETTLED: f32 = 0.004;
 const SHEET_OPEN_SECS: f32 = 0.25;
 const SHEET_CLOSE_SECS: f32 = 0.18;
-const SCREEN_FADE_SECS: f32 = 0.20;
+const SCREEN_PUSH_SECS: f32 = 0.42;
+/// How much smaller the Home Screen is drawn behind an open sheet.
+const HOME_RECEDE: f32 = 0.045;
+const TOAST_MOVE_SECS: f32 = 0.30;
+const PANE_SETTLE_SECS: f32 = 0.26;
+/// How long a banner stays before it lifts away by itself.
+const TOAST_VISIBLE: Duration = Duration::from_secs(6);
+/// How far the screen underneath shifts sideways while another slides over it, as a share of
+/// the width.
+const PARALLAX: f32 = 0.28;
+
+/// A strongly decelerating ease, close to the feel of an iOS navigation push.
+fn ease_out_quint(t: f32) -> f32 {
+    let inv = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - inv * inv * inv * inv * inv
+}
 
 /// Decelerating ease used for sheets and fades.
 fn ease_out_cubic(t: f32) -> f32 {

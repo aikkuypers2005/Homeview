@@ -1,42 +1,40 @@
-//! Local pairing portal.
+//! Phone setup page.
 //!
 //! While a setup screen is open on the display, this serves a small phone-friendly page on the
-//! LAN so setup details can be typed on a phone instead of the wall panel. It records which
-//! account or device each integration should use. It does **not** sign in to any third-party
-//! service and never asks for or stores a password.
+//! LAN so that addresses, names and the Spotify sign-in can be done on a phone instead of the
+//! wall panel. Submitted forms are handed to the device hub, which does the connecting.
 //!
-//! Every request must carry the short-lived code shown in the QR on the display.
+//! It never asks for or stores a password. Every request must carry the short-lived code shown
+//! in the QR on the display.
 
 use std::collections::HashMap;
 use std::net::UdpSocket;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use chrono::Local;
 use qrcode::{Color as QrColor, QrCode};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::accounts::{AccountStore, ConnectedAccount, IntegrationApp, PairingSession};
-use crate::events::{EventBus, HomeEvent};
+use crate::accounts::{AccountStore, IntegrationApp, PairingSession, SavedWizBulb};
 use crate::models::RgbaFrame;
+use crate::setup::{PortalReply, PortalRequest};
 
 pub const DEFAULT_PORTAL_PORT: u16 = 8900;
+/// Where Spotify sends the phone after sign-in. Nothing listens there on the phone; the owner
+/// copies the address back into the setup page. Spotify only allows plain http for loopback.
+pub const SPOTIFY_REDIRECT_URI: &str = "http://127.0.0.1:8900/callback";
 /// A pairing code stops working this long after it was shown.
 pub const CODE_LIFETIME: Duration = Duration::from_secs(600);
 /// After this many wrong guesses a code is thrown away and a new QR must be generated.
 pub const MAX_FAILED_ATTEMPTS: u8 = 5;
-const MAX_FIELD_CHARS: usize = 80;
-
-/// What a pairing code grants access to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum PairingTarget {
-    /// The index page listing every integration.
-    Hub,
-    App(IntegrationApp),
-}
+/// Longest value accepted for an ordinary form field.
+pub const MAX_FIELD_CHARS: usize = 80;
+/// The pasted Spotify address carries a long code, so it gets more room.
+const MAX_LONG_FIELD_CHARS: usize = 2000;
+/// How long the page waits for the hub to act on a form before giving up.
+const HUB_REPLY_TIMEOUT: Duration = Duration::from_secs(40);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodeCheck {
@@ -54,21 +52,21 @@ struct IssuedCode {
 /// The codes currently shown on the display. Shared between the UI side and the portal.
 #[derive(Default)]
 pub struct PairingRegistry {
-    codes: HashMap<PairingTarget, IssuedCode>,
+    codes: HashMap<IntegrationApp, IssuedCode>,
 }
 
 pub type SharedPairing = Arc<Mutex<PairingRegistry>>;
 
 impl PairingRegistry {
-    /// Issues a fresh code for `target`, replacing any earlier one.
-    pub fn issue(&mut self, target: PairingTarget) -> String {
-        self.issue_at(target, Instant::now())
+    /// Issues a fresh code for `app`, replacing any earlier one.
+    pub fn issue(&mut self, app: IntegrationApp) -> String {
+        self.issue_at(app, Instant::now())
     }
 
-    pub fn issue_at(&mut self, target: PairingTarget, now: Instant) -> String {
+    pub fn issue_at(&mut self, app: IntegrationApp, now: Instant) -> String {
         let code = random_six_digits();
         self.codes.insert(
-            target,
+            app,
             IssuedCode {
                 code: code.clone(),
                 issued_at: now,
@@ -78,25 +76,17 @@ impl PairingRegistry {
         code
     }
 
-    /// The live code for `target`, if one has been issued and has not expired.
-    pub fn current(&self, target: PairingTarget) -> Option<String> {
-        self.codes
-            .get(&target)
-            .filter(|c| c.issued_at.elapsed() < CODE_LIFETIME)
-            .map(|c| c.code.clone())
-    }
-
-    pub fn check(&mut self, target: PairingTarget, presented: &str) -> CodeCheck {
-        self.check_at(target, presented, Instant::now())
+    pub fn check(&mut self, app: IntegrationApp, presented: &str) -> CodeCheck {
+        self.check_at(app, presented, Instant::now())
     }
 
     /// Validates a presented code. Wrong guesses are counted; too many discard the code.
-    pub fn check_at(&mut self, target: PairingTarget, presented: &str, now: Instant) -> CodeCheck {
-        let Some(issued) = self.codes.get_mut(&target) else {
+    pub fn check_at(&mut self, app: IntegrationApp, presented: &str, now: Instant) -> CodeCheck {
+        let Some(issued) = self.codes.get_mut(&app) else {
             return CodeCheck::Wrong;
         };
         if now.saturating_duration_since(issued.issued_at) >= CODE_LIFETIME {
-            self.codes.remove(&target);
+            self.codes.remove(&app);
             return CodeCheck::Expired;
         }
         if constant_time_eq(issued.code.as_bytes(), presented.trim().as_bytes()) {
@@ -104,14 +94,14 @@ impl PairingRegistry {
         }
         issued.failed_attempts += 1;
         if issued.failed_attempts >= MAX_FAILED_ATTEMPTS {
-            self.codes.remove(&target);
+            self.codes.remove(&app);
         }
         CodeCheck::Wrong
     }
 
-    /// Codes are single-use: call this once a submission has been accepted.
-    pub fn consume(&mut self, target: PairingTarget) {
-        self.codes.remove(&target);
+    /// Codes are single-use: call this once setup has finished.
+    pub fn consume(&mut self, app: IntegrationApp) {
+        self.codes.remove(&app);
     }
 
     pub fn clear(&mut self) {
@@ -195,10 +185,6 @@ pub fn pairing_url(app: IntegrationApp, lan_ip: &str, port: u16, code: &str) -> 
     format!("http://{lan_ip}:{port}/pair/{}?code={code}", app.slug())
 }
 
-pub fn hub_url(lan_ip: &str, port: u16, code: &str) -> String {
-    format!("http://{lan_ip}:{port}/?code={code}")
-}
-
 pub fn build_pairing_session(
     app: IntegrationApp,
     lan_ip: &str,
@@ -215,17 +201,16 @@ pub fn build_pairing_session(
     }
 }
 
-/// Runs the pairing portal on `0.0.0.0:{port}` only while `active` is `true`.
+/// Runs the setup page on `0.0.0.0:{port}` only while `active` is `true`.
 ///
 /// The listener is dropped as soon as `active` goes back to `false`, so the port is closed
-/// whenever no setup screen is showing.
+/// whenever no setup screen is showing. Accepted forms are sent to `requests`.
 pub fn spawn_qr_portal_server(
     port: u16,
     store: Arc<Mutex<AccountStore>>,
-    store_path: Option<PathBuf>,
     pairing: SharedPairing,
     mut active: watch::Receiver<bool>,
-    bus: EventBus,
+    requests: mpsc::UnboundedSender<PortalRequest>,
 ) {
     tokio::spawn(async move {
         let bind_addr = format!("0.0.0.0:{port}");
@@ -238,11 +223,11 @@ pub fn spawn_qr_portal_server(
 
             let listener = match TcpListener::bind(&bind_addr).await {
                 Ok(l) => {
-                    tracing::info!("Pairing portal open on http://{bind_addr}");
+                    tracing::info!("Phone setup page open on http://{bind_addr}");
                     l
                 }
                 Err(err) => {
-                    tracing::warn!("Could not open pairing portal on {bind_addr}: {err}");
+                    tracing::warn!("Could not open the phone setup page on {bind_addr}: {err}");
                     if active.changed().await.is_err() {
                         return;
                     }
@@ -255,17 +240,16 @@ pub fn spawn_qr_portal_server(
                     accepted = listener.accept() => {
                         let Ok((stream, _peer)) = accepted else { continue };
                         let store = Arc::clone(&store);
-                        let store_path = store_path.clone();
                         let pairing = Arc::clone(&pairing);
-                        let bus = bus.clone();
+                        let requests = requests.clone();
                         tokio::spawn(async move {
                             let served = tokio::time::timeout(
-                                Duration::from_secs(10),
-                                handle_http_connection(stream, store, store_path, pairing, bus),
+                                HUB_REPLY_TIMEOUT + Duration::from_secs(15),
+                                handle_http_connection(stream, store, pairing, requests),
                             )
                             .await;
                             if let Ok(Err(err)) = served {
-                                tracing::debug!("Pairing portal request failed: {err:#}");
+                                tracing::debug!("Phone setup request failed: {err:#}");
                             }
                         });
                     }
@@ -279,7 +263,7 @@ pub fn spawn_qr_portal_server(
                     }
                 }
             }
-            tracing::info!("Pairing portal closed");
+            tracing::info!("Phone setup page closed");
         }
     });
 }
@@ -346,9 +330,8 @@ async fn read_http_request(stream: &mut TcpStream) -> anyhow::Result<Option<Http
 async fn handle_http_connection(
     mut stream: TcpStream,
     store: Arc<Mutex<AccountStore>>,
-    store_path: Option<PathBuf>,
     pairing: SharedPairing,
-    bus: EventBus,
+    requests: mpsc::UnboundedSender<PortalRequest>,
 ) -> anyhow::Result<()> {
     let Some(req) = read_http_request(&mut stream).await? else {
         return Ok(());
@@ -360,79 +343,69 @@ async fn handle_http_connection(
     } else {
         trimmed.split('/').collect()
     };
-    let query_code = req.query.get("code").cloned().unwrap_or_default();
+    let check_code = |app: IntegrationApp, presented: &str| {
+        pairing
+            .lock()
+            .expect("pairing registry poisoned")
+            .check(app, presented)
+    };
+    let bulbs = || {
+        store
+            .lock()
+            .expect("account store poisoned")
+            .wiz_bulbs
+            .clone()
+    };
+    let unknown = || {
+        (
+            "404 Not Found",
+            render_message_html("Unknown integration", ""),
+        )
+    };
 
     let (status, html) = match (req.method.as_str(), segs.as_slice()) {
-        ("GET", []) => {
-            let mut reg = pairing.lock().expect("pairing registry poisoned");
-            match reg.check(PairingTarget::Hub, &query_code) {
-                CodeCheck::Valid => {
-                    // Each link carries that integration's own code.
-                    let links: Vec<(IntegrationApp, String)> = IntegrationApp::ALL
-                        .into_iter()
-                        .map(|app| {
-                            let target = PairingTarget::App(app);
-                            let code = reg.current(target).unwrap_or_else(|| reg.issue(target));
-                            (app, code)
-                        })
-                        .collect();
-                    ("200 OK", render_portal_index_html(&links))
-                }
-                other => ("403 Forbidden", render_code_problem_html(other)),
-            }
-        }
         ("GET", ["pair", slug]) => match IntegrationApp::from_slug(slug) {
             Some(app) => {
-                let check = pairing
-                    .lock()
-                    .expect("pairing registry poisoned")
-                    .check(PairingTarget::App(app), &query_code);
-                match check {
-                    CodeCheck::Valid => ("200 OK", render_pair_form_html(app, &query_code)),
+                let code = req.query.get("code").cloned().unwrap_or_default();
+                match check_code(app, &code) {
+                    CodeCheck::Valid => ("200 OK", render_form_html(app, &code, &bulbs(), None)),
                     other => ("403 Forbidden", render_code_problem_html(other)),
                 }
             }
-            None => (
-                "404 Not Found",
-                render_message_html("Unknown integration", ""),
-            ),
+            None => unknown(),
         },
         ("POST", ["pair", slug, "submit"]) => match IntegrationApp::from_slug(slug) {
             Some(app) => {
-                let form = parse_form_urlencoded(&req.body);
-                let presented = form.get("code").cloned().unwrap_or_default();
-                let target = PairingTarget::App(app);
-                let check = {
-                    let mut reg = pairing.lock().expect("pairing registry poisoned");
-                    let check = reg.check(target, &presented);
-                    if check == CodeCheck::Valid {
-                        reg.consume(target);
-                    }
-                    check
-                };
-                match check {
+                let fields = clean_form(parse_form_urlencoded(&req.body));
+                let code = fields.get("code").cloned().unwrap_or_default();
+                match check_code(app, &code) {
                     CodeCheck::Valid => {
-                        let account = account_from_portal_form(app, &form);
-                        let snapshot = {
-                            let mut guard = store.lock().expect("account store poisoned");
-                            guard.set_account(account.clone());
-                            if let Some(path) = &store_path {
-                                if let Err(err) = guard.save_to_path(path) {
-                                    tracing::warn!("Failed saving {}: {:#}", path.display(), err);
-                                }
+                        match ask_hub(&requests, app, fields).await {
+                            PortalReply::Done { heading, detail } => {
+                                pairing
+                                    .lock()
+                                    .expect("pairing registry poisoned")
+                                    .consume(app);
+                                ("200 OK", render_done_html(&heading, &detail))
                             }
-                            guard.clone()
-                        };
-                        bus.publish_event(HomeEvent::AccountsUpdated(snapshot));
-                        ("200 OK", render_success_html(&account))
+                            PortalReply::SpotifyLogin {
+                                authorize_url,
+                                error,
+                            } => (
+                                "200 OK",
+                                render_spotify_login_html(&code, &authorize_url, error.as_deref()),
+                            ),
+                            // The code stays valid so the form can be corrected and sent again.
+                            PortalReply::Failed { message } => (
+                                "200 OK",
+                                render_form_html(app, &code, &bulbs(), Some(&message)),
+                            ),
+                        }
                     }
                     other => ("403 Forbidden", render_code_problem_html(other)),
                 }
             }
-            None => (
-                "404 Not Found",
-                render_message_html("Unknown integration", ""),
-            ),
+            None => unknown(),
         },
         _ => (
             "404 Not Found",
@@ -444,6 +417,45 @@ async fn handle_http_connection(
     };
 
     write_html_response(&mut stream, status, &html).await
+}
+
+/// Hands a form to the device hub and waits for its verdict.
+async fn ask_hub(
+    requests: &mpsc::UnboundedSender<PortalRequest>,
+    app: IntegrationApp,
+    fields: HashMap<String, String>,
+) -> PortalReply {
+    let (reply, verdict) = oneshot::channel();
+    let unavailable = || PortalReply::Failed {
+        message: "The display did not answer. Try again.".into(),
+    };
+    if requests.send(PortalRequest { app, fields, reply }).is_err() {
+        return unavailable();
+    }
+    match tokio::time::timeout(HUB_REPLY_TIMEOUT, verdict).await {
+        Ok(Ok(reply)) => reply,
+        _ => unavailable(),
+    }
+}
+
+/// Drops control characters and over-long values before anything else sees the form.
+pub fn clean_form(form: HashMap<String, String>) -> HashMap<String, String> {
+    form.into_iter()
+        .map(|(key, value)| {
+            let limit = if key == "redirect" {
+                MAX_LONG_FIELD_CHARS
+            } else {
+                MAX_FIELD_CHARS
+            };
+            let cleaned: String = value
+                .trim()
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(limit)
+                .collect();
+            (key, cleaned)
+        })
+        .collect()
 }
 
 async fn write_html_response(
@@ -516,34 +528,6 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-/// Builds the saved setup details from a submitted form. Blank fields fall back to placeholders
-/// and every field is length-limited.
-pub fn account_from_portal_form(
-    app: IntegrationApp,
-    form: &HashMap<String, String>,
-) -> ConnectedAccount {
-    let field = |key: &str, fallback: &str| -> String {
-        let value = form
-            .get(key)
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .unwrap_or(fallback);
-        value
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(MAX_FIELD_CHARS)
-            .collect()
-    };
-
-    ConnectedAccount {
-        app,
-        display_name: field("display_name", app.title()),
-        account_id: field("account_id", "Not provided"),
-        plan_or_detail: field("plan_or_detail", "Not provided"),
-        connected_at: Local::now().format("%b %-d, %Y · %H:%M").to_string(),
-    }
-}
-
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -564,14 +548,15 @@ h1{font-size:28px;margin:0 0 6px;letter-spacing:-0.4px;}
 .field:last-child{border-bottom:none;}
 label{display:block;color:#98989f;font-size:12px;font-weight:600;margin-bottom:5px;}
 input{width:100%;background:transparent;border:none;color:#fff;font-size:16px;outline:none;padding:2px 0;}
-button{margin-top:24px;width:100%;padding:16px;border:none;border-radius:14px;font-size:17px;font-weight:700;cursor:pointer;}
-.row{display:flex;justify-content:space-between;align-items:center;padding:16px 2px;color:#fff;text-decoration:none;border-bottom:1px solid rgba(255,255,255,0.08);font-weight:600;}
-.row:last-child{border-bottom:none;}
-.chev{color:#8e8e93;font-size:22px;}
+button,.btn{display:block;margin-top:24px;width:100%;padding:16px;border:none;border-radius:14px;font-size:17px;font-weight:700;cursor:pointer;text-align:center;text-decoration:none;}
+ol{margin:0;padding:12px 0 12px 22px;color:#e5e5ea;font-size:15px;line-height:1.5;}
+ol li{margin-bottom:8px;}
+code{background:#2c2c2e;border-radius:6px;padding:2px 6px;font-size:13px;word-break:break-all;}
+a{color:#0a84ff;}
+.err{margin:0 0 16px;padding:12px 16px;border-radius:12px;background:#3a1512;color:#ff9b94;font-size:15px;line-height:1.4;}
 .foot{margin-top:16px;color:#8e8e93;font-size:13px;text-align:center;line-height:1.45;}
 .center{text-align:center;padding-top:32px;}
 .ok{width:64px;height:64px;border-radius:999px;background:#30d158;color:#051409;font-size:34px;font-weight:800;line-height:64px;margin:0 auto 18px;}
-.acct{margin-top:18px;padding:12px 16px;border-radius:12px;background:#2c2c2e;color:#fff;font-weight:600;font-size:15px;}
 "#;
 
 fn page(title: &str, body: &str) -> String {
@@ -608,124 +593,182 @@ fn render_code_problem_html(check: CodeCheck) -> String {
     render_message_html(heading, detail)
 }
 
-fn render_portal_index_html(links: &[(IntegrationApp, String)]) -> String {
-    let items: String = links
-        .iter()
-        .map(|(app, code)| {
-            format!(
-                "<a class=\"row\" href=\"/pair/{}?code={}\"><span>{}</span><span class=\"chev\">›</span></a>",
-                app.slug(),
-                html_escape(code),
-                html_escape(app.title())
-            )
-        })
-        .collect();
-
+fn render_done_html(heading: &str, detail: &str) -> String {
     page(
-        "Homeview Setup",
+        heading,
         &format!(
-            "<h1>Homeview Setup</h1>\
-             <p class=\"sub\">Choose what to set up on your Homeview display.</p>\
-             <div class=\"card\">{items}</div>"
+            "<div class=\"center\"><div class=\"ok\">✓</div><h1>{}</h1><p class=\"sub\">{}</p></div>",
+            html_escape(heading),
+            html_escape(detail)
         ),
     )
 }
 
-fn render_pair_form_html(app: IntegrationApp, code: &str) -> String {
-    let (accent, on_accent, f1_label, f1_ph, f2_label, f2_ph, f3_label, f3_ph) = match app {
-        IntegrationApp::Spotify => (
-            "#1ED760",
-            "#08100A",
-            "Your Name",
-            "Name shown on the display",
-            "Spotify Account Email",
-            "you@example.com",
-            "Plan",
-            "Spotify Premium",
-        ),
-        IntegrationApp::Sonos => (
-            "#0A84FF",
-            "#FFFFFF",
-            "Speaker Name",
-            "Living Room Soundbar",
-            "Speaker IP Address",
-            "192.168.1.60",
-            "Notes",
-            "Optional",
-        ),
-        IntegrationApp::Eufy => (
-            "#0A84FF",
-            "#FFFFFF",
-            "Home Name",
-            "Home",
-            "Eufy Account Email",
-            "you@example.com",
-            "Cameras",
-            "Front Doorbell, Garden",
-        ),
-        IntegrationApp::PhilipsHue => (
-            "#FF9F0A",
-            "#1A1200",
-            "Bridge Name",
-            "Hue Bridge",
-            "Bridge IP Address",
-            "192.168.1.50",
-            "Notes",
-            "Optional",
-        ),
-        IntegrationApp::Wiz => (
-            "#32ADE6",
-            "#FFFFFF",
-            "Home Name",
-            "Home",
-            "Broadcast Address",
-            "192.168.1.255",
-            "Notes",
-            "Optional",
-        ),
-    };
+fn error_banner(error: Option<&str>) -> String {
+    match error.filter(|e| !e.is_empty()) {
+        Some(message) => format!("<div class=\"err\">{}</div>", html_escape(message)),
+        None => String::new(),
+    }
+}
 
-    let field = |label: &str, name: &str, placeholder: &str, required: bool| {
-        format!(
-            "<div class=\"field\"><label>{}</label><input name=\"{name}\" placeholder=\"{}\" maxlength=\"{MAX_FIELD_CHARS}\" autocomplete=\"off\"{}></div>",
-            html_escape(label),
-            html_escape(placeholder),
-            if required { " required" } else { "" }
+fn text_field(label: &str, name: &str, placeholder: &str, value: &str, max: usize) -> String {
+    format!(
+        "<div class=\"field\"><label>{}</label><input name=\"{name}\" placeholder=\"{}\" value=\"{}\" \
+         maxlength=\"{max}\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\"></div>",
+        html_escape(label),
+        html_escape(placeholder),
+        html_escape(value),
+    )
+}
+
+/// The first page for each integration.
+fn render_form_html(
+    app: IntegrationApp,
+    code: &str,
+    wiz_bulbs: &[SavedWizBulb],
+    error: Option<&str>,
+) -> String {
+    let (accent, on_accent) = match app {
+        IntegrationApp::Spotify => ("#1ED760", "#08100A"),
+        IntegrationApp::PhilipsHue => ("#FF9F0A", "#1A1200"),
+        IntegrationApp::Wiz => ("#32ADE6", "#FFFFFF"),
+        IntegrationApp::Sonos | IntegrationApp::Eufy => ("#0A84FF", "#FFFFFF"),
+    };
+    let form = |intro: &str, inner: &str, button: &str, foot: &str| {
+        page(
+            &format!("Set Up {}", app.title()),
+            &format!(
+                "<h1>{title}</h1><p class=\"sub\">{intro}</p>{error}\
+                 <form method=\"POST\" action=\"/pair/{slug}/submit\">\
+                 <input type=\"hidden\" name=\"code\" value=\"{code}\">{inner}\
+                 <button type=\"submit\" style=\"background:{accent};color:{on_accent}\">{button}</button>\
+                 </form><div class=\"foot\">{foot}</div>",
+                title = html_escape(app.title()),
+                slug = app.slug(),
+                code = html_escape(code),
+                error = error_banner(error),
+            ),
+        )
+    };
+    let address_form = |intro: &str, label: &str, placeholder: &str, foot: &str| {
+        form(
+            intro,
+            &format!(
+                "<div class=\"card\">{}</div>",
+                text_field(label, "address", placeholder, "", MAX_FIELD_CHARS)
+            ),
+            "Connect",
+            foot,
         )
     };
 
-    page(
-        &format!("Set Up {}", app.title()),
-        &format!(
-            "<h1>{title}</h1>\
-             <p class=\"sub\">Tell your Homeview display which {title} setup to use.</p>\
-             <form method=\"POST\" action=\"/pair/{slug}/submit\">\
-             <input type=\"hidden\" name=\"code\" value=\"{code}\">\
-             <div class=\"group-label\">Details</div>\
-             <div class=\"card\">{f1}{f2}{f3}</div>\
-             <button type=\"submit\" style=\"background:{accent};color:{on_accent}\">Save</button>\
-             </form>\
-             <div class=\"foot\">These details are stored only on your Homeview display. \
-             No password is needed, and none is stored.</div>",
-            title = html_escape(app.title()),
-            slug = app.slug(),
-            code = html_escape(code),
-            f1 = field(f1_label, "display_name", f1_ph, true),
-            f2 = field(f2_label, "account_id", f2_ph, true),
-            f3 = field(f3_label, "plan_or_detail", f3_ph, false),
+    match app {
+        IntegrationApp::Spotify => form(
+            "Homeview signs in with your own Spotify developer app, so only you have access.",
+            &format!(
+                "<div class=\"group-label\">One-time preparation</div><div class=\"card\"><ol>\
+                 <li>Open <a href=\"https://developer.spotify.com/dashboard\" target=\"_blank\" rel=\"noopener\">developer.spotify.com/dashboard</a> and create an app. Choose <b>Web API</b>.</li>\
+                 <li>Add this Redirect URI exactly: <code>{SPOTIFY_REDIRECT_URI}</code></li>\
+                 <li>Copy the app's <b>Client ID</b> and paste it below.</li></ol></div>\
+                 <div class=\"group-label\">Client ID</div><div class=\"card\">{}</div>",
+                text_field(
+                    "Spotify Client ID",
+                    "client_id",
+                    "32 letters and digits",
+                    "",
+                    MAX_FIELD_CHARS
+                )
+            ),
+            "Continue",
+            "Leave the box empty to reuse a client ID you entered before. \
+             Your Spotify password is typed only on Spotify's own page.",
         ),
-    )
+        IntegrationApp::Sonos => address_form(
+            "Type the IP address of the speaker this display should control.",
+            "Speaker IP Address",
+            "192.168.1.60",
+            "You can find the address in the Sonos app under Settings, System, About My System.",
+        ),
+        IntegrationApp::PhilipsHue => address_form(
+            "Type the IP address of your Hue Bridge. You will then be asked to press the round button on the bridge.",
+            "Bridge IP Address",
+            "192.168.1.50",
+            "You can find the address in the Hue app under Settings, My Hue System, your bridge.",
+        ),
+        IntegrationApp::Eufy => address_form(
+            "Type the address of the eufy-security-ws helper. If it runs on the display itself, keep the suggested address.",
+            "Helper Address",
+            "ws://127.0.0.1:3000",
+            "The helper holds your Eufy sign-in. Homeview never sees your Eufy password.",
+        ),
+        IntegrationApp::Wiz => {
+            if wiz_bulbs.is_empty() {
+                return render_message_html(
+                    "No lights yet",
+                    "Tap Find Lights on your Homeview display first, then scan the code again.",
+                );
+            }
+            let rows: String = wiz_bulbs
+                .iter()
+                .map(|bulb| {
+                    format!(
+                        "<div class=\"group-label\">Light {}</div><div class=\"card\">{}{}</div>",
+                        html_escape(&bulb.ip),
+                        text_field(
+                            "Name",
+                            &format!("name_{}", html_escape(&bulb.mac)),
+                            "Kitchen Island",
+                            &bulb.name,
+                            MAX_FIELD_CHARS
+                        ),
+                        text_field(
+                            "Room",
+                            &format!("room_{}", html_escape(&bulb.mac)),
+                            "Kitchen",
+                            &bulb.room,
+                            MAX_FIELD_CHARS
+                        ),
+                    )
+                })
+                .collect();
+            form(
+                "Give each light a name and a room so you can tell them apart on the display.",
+                &rows,
+                "Save",
+                "Not sure which light is which? Switch one on at the display and see which one lights up.",
+            )
+        }
+    }
 }
 
-fn render_success_html(account: &ConnectedAccount) -> String {
+/// Spotify's second page: the sign-in link and the box for the address Spotify redirects to.
+fn render_spotify_login_html(code: &str, authorize_url: &str, error: Option<&str>) -> String {
     page(
-        "Saved",
+        "Sign In to Spotify",
         &format!(
-            "<div class=\"center\"><div class=\"ok\">✓</div><h1>Saved</h1>\
-             <p class=\"sub\">Your Homeview display has been updated. You can close this page.</p>\
-             <div class=\"acct\">{} · {}</div></div>",
-            html_escape(&account.display_name),
-            html_escape(&account.account_id)
+            "<h1>Sign In to Spotify</h1><p class=\"sub\">Three short steps. Keep this page open.</p>{error}\
+             <div class=\"card\"><ol>\
+             <li>Tap the green button and agree on Spotify's page.</li>\
+             <li>Your phone then shows a page that cannot be opened. That is expected. \
+             Copy the whole address of that page from the address bar.</li>\
+             <li>Come back to this page, paste the address below and tap Finish.</li></ol></div>\
+             <a class=\"btn\" style=\"background:#1ED760;color:#08100A\" href=\"{url}\" target=\"_blank\" rel=\"noopener\">Open Spotify Sign-In</a>\
+             <form method=\"POST\" action=\"/pair/spotify/submit\">\
+             <input type=\"hidden\" name=\"code\" value=\"{code}\">\
+             <div class=\"group-label\">Address you were sent to</div>\
+             <div class=\"card\">{field}</div>\
+             <button type=\"submit\" style=\"background:#0A84FF;color:#fff\">Finish</button></form>\
+             <div class=\"foot\">The address starts with <code>http://127.0.0.1:8900/callback</code>.</div>",
+            error = error_banner(error),
+            url = html_escape(authorize_url),
+            code = html_escape(code),
+            field = text_field(
+                "Pasted address",
+                "redirect",
+                "http://127.0.0.1:8900/callback?code=…",
+                "",
+                MAX_LONG_FIELD_CHARS
+            ),
         ),
     )
 }
