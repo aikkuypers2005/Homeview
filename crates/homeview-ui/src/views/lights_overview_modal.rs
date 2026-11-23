@@ -1,7 +1,7 @@
 use homeview_core::accounts::{AccountStore, IntegrationApp};
 use homeview_core::models::{HomeStateSnapshot, LightDevice};
 use homeview_core::setup::LinkStatus;
-use iced::widget::{button, column, container, row, scrollable, text, Space};
+use iced::widget::{button, column, container, row, scrollable, stack, text, Space};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 use crate::app::Message;
@@ -10,6 +10,7 @@ use crate::views::light_modal::light_icon;
 use crate::views::{empty_state, modal_sheet_frame};
 use crate::widgets::icon::{icon, icon_badge, IconKind};
 use crate::widgets::motion::pressable;
+use crate::widgets::now_playing::tappable;
 
 const COLUMNS: usize = 4;
 const SHEET_WIDTH: f32 = 1180.0;
@@ -291,7 +292,7 @@ fn light_tile<'a>(light: &'a LightDevice, access: UiAccessSettings) -> Element<'
     };
 
     let content = column![
-        row![badge, Space::with_width(Length::Fill), adjust].align_y(Alignment::Start),
+        badge,
         Space::with_height(Length::Fill),
         text(&light.name)
             .size(access.px(type_scale::BODY))
@@ -312,16 +313,38 @@ fn light_tile<'a>(light: &'a LightDevice, access: UiAccessSettings) -> Element<'
     ]
     .spacing(2);
 
-    let tile = button(content)
+    let tile_style = theme::light_tile_button(lit, rgb, access.high_contrast);
+    let body = container(content)
         .width(Length::Fill)
         .height(Length::Fill)
         .padding(space::L)
-        .style(theme::light_tile_button(lit, rgb, access.high_contrast))
-        .on_press(Message::ToggleLight(light.id.clone()));
-
-    container(pressable(tile, !access.reduce_motion))
-        .width(Length::FillPortion(1))
-        .height(Length::Fill)
         .clip(true)
-        .into()
+        .style(move |theme| {
+            let look = tile_style(theme, button::Status::Active);
+            container::Style {
+                background: look.background,
+                border: look.border,
+                shadow: look.shadow,
+                text_color: Some(look.text_color),
+            }
+        });
+    // Not a button: a finger that lands on a tile and drags must scroll the list.
+    let tile = tappable(
+        body,
+        Message::ToggleLight(light.id.clone()),
+        20.0,
+        !access.reduce_motion,
+    );
+
+    // The adjust button sits on top, so pressing it does not also switch the light.
+    container(stack![
+        tile,
+        container(adjust)
+            .width(Length::Fill)
+            .padding(space::L)
+            .align_x(Alignment::End),
+    ])
+    .width(Length::FillPortion(1))
+    .height(Length::Fill)
+    .into()
 }

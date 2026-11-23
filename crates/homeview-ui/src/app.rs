@@ -49,7 +49,7 @@ pub enum ActiveModal {
     LightDetail(String),
     SonosDetail,
     SpotifyDrawer,
-    CameraFullscreen(String),
+    Cameras,
 }
 
 #[derive(Debug, Clone)]
@@ -91,7 +91,7 @@ pub enum Message {
     PlaySpotifyTrack(String),
 
     // Cameras & Doorbell
-    OpenCameraFullscreen(String),
+    OpenCameras,
     /// Shows one camera live, or goes back to the overview (`None`).
     WatchCamera(Option<String>),
     TestDoorbell,
@@ -253,7 +253,7 @@ pub struct HomeviewApp {
     alert_mix: f32,
     smoke_test: SmokeTestPlan,
     /// The sample home each screenshot stage starts from.
-    smoke_base: Option<(HomeStateSnapshot, AccountStore)>,
+    smoke_base: Option<(HomeStateSnapshot, AccountStore, Option<image::Handle>)>,
 }
 
 impl HomeviewApp {
@@ -482,6 +482,10 @@ impl HomeviewApp {
     /// True while a spinner is turning somewhere on screen.
     fn spinner_is_visible(&self) -> bool {
         use homeview_core::models::FeedState;
+        // The doorbell screen pulses, whatever screen it is covering.
+        if self.active_doorbell.is_some() {
+            return true;
+        }
         match self.active_screen {
             ActiveScreen::Settings => {
                 let connecting = IntegrationApp::ALL
@@ -497,7 +501,7 @@ impl HomeviewApp {
             ActiveScreen::Home => {
                 let searching_music = matches!(self.active_modal, ActiveModal::SpotifyDrawer)
                     && self.snapshot.spotify.searching;
-                let camera_waking = (matches!(self.active_modal, ActiveModal::CameraFullscreen(_))
+                let camera_waking = (matches!(self.active_modal, ActiveModal::Cameras)
                     || self.active_doorbell.is_some())
                     && self
                         .snapshot
@@ -587,8 +591,8 @@ impl HomeviewApp {
         }
 
         // Camera preview frames are only generated while something is showing them.
-        let wants_preview = matches!(self.active_modal, ActiveModal::CameraFullscreen(_))
-            || self.active_doorbell.is_some();
+        let wants_preview =
+            matches!(self.active_modal, ActiveModal::Cameras) || self.active_doorbell.is_some();
         if wants_preview != self.camera_preview_on {
             self.camera_preview_on = wants_preview;
             self.bus
@@ -774,7 +778,9 @@ impl HomeviewApp {
 
                 // The ambient shaders hold still while the screen is dimmed.
                 if !self.backlight.is_dimmed() {
-                    self.shader_time += dt;
+                    // Wrapped so the clock keeps its precision however long the display
+                    // stays on; the background makes one small jump every six hours.
+                    self.shader_time = (self.shader_time + dt) % SHADER_CLOCK_WRAP_SECS;
                 }
 
                 let instant = self.motion_is_instant();
@@ -974,12 +980,10 @@ impl HomeviewApp {
                 self.bus
                     .send_command(HomeCommand::PlaySpotifyTrack { track_id });
             }
-            Message::OpenCameraFullscreen(cam_id) => {
+            Message::OpenCameras => {
                 self.backlight.record_activity();
-                self.bus.send_command(HomeCommand::SelectActiveCamera {
-                    camera_id: Some(cam_id.clone()),
-                });
-                self.open_modal(ActiveModal::CameraFullscreen(cam_id));
+                self.watched_camera = None;
+                self.open_modal(ActiveModal::Cameras);
             }
             Message::WatchCamera(camera_id) => {
                 self.backlight.record_activity();
@@ -1187,11 +1191,11 @@ impl HomeviewApp {
             Message::OpenEufyFromSettings => {
                 self.backlight.record_activity();
                 self.active_screen = ActiveScreen::Home;
-                self.open_modal(ActiveModal::CameraFullscreen("all".into()));
+                self.open_modal(ActiveModal::Cameras);
             }
             Message::CloseModal => {
                 self.backlight.record_activity();
-                if matches!(self.active_modal, ActiveModal::CameraFullscreen(_)) {
+                if matches!(self.active_modal, ActiveModal::Cameras) {
                     self.watched_camera = None;
                     self.bus
                         .send_command(HomeCommand::SelectActiveCamera { camera_id: None });
@@ -1302,12 +1306,19 @@ impl HomeviewApp {
         self.smoke_test.wait_until_frame = self.frame_count + 12;
 
         // Start every stage from the same sample home on a clean Home screen.
-        let (base_snapshot, base_accounts) = self
+        let (base_snapshot, base_accounts, base_art) = self
             .smoke_base
-            .get_or_insert_with(|| (self.snapshot.clone(), self.accounts.clone()))
+            .get_or_insert_with(|| {
+                (
+                    self.snapshot.clone(),
+                    self.accounts.clone(),
+                    self.album_art_handle.clone(),
+                )
+            })
             .clone();
         self.snapshot = base_snapshot;
         self.accounts = base_accounts;
+        self.album_art_handle = base_art;
         self.active_screen = ActiveScreen::Home;
         self.active_modal = ActiveModal::None;
         self.access = UiAccessSettings::default();
@@ -1375,7 +1386,7 @@ impl HomeviewApp {
                 app.watched_camera = Some(camera.id.clone());
             }
             app.camera_handles.clear();
-            app.open_modal(ActiveModal::CameraFullscreen("all".into()));
+            app.open_modal(ActiveModal::Cameras);
         };
 
         match *name {
@@ -1552,14 +1563,14 @@ impl HomeviewApp {
                     camera.feed = FeedState::Idle;
                 }
                 self.camera_handles.clear();
-                self.open_modal(ActiveModal::CameraFullscreen("all".into()));
+                self.open_modal(ActiveModal::Cameras);
             }
             "sheet_camera_live" => {
                 // The sample home's cameras produce pictures while the sheet is open.
                 if let Some(camera) = self.snapshot.cameras.first() {
                     self.watched_camera = Some(camera.id.clone());
                 }
-                self.open_modal(ActiveModal::CameraFullscreen("all".into()));
+                self.open_modal(ActiveModal::Cameras);
                 self.smoke_test.wait_until_frame = self.frame_count + 40;
             }
             "sheet_camera_connecting" => set_feed(self, FeedState::Connecting),
@@ -1571,7 +1582,7 @@ impl HomeviewApp {
             ),
             "sheet_cameras_not_set_up" => {
                 nothing_set_up(self);
-                self.open_modal(ActiveModal::CameraFullscreen("all".into()));
+                self.open_modal(ActiveModal::Cameras);
             }
             "doorbell" => {
                 self.bus.send_command(HomeCommand::TestDoorbell);
@@ -1997,7 +2008,7 @@ impl HomeviewApp {
                 &self.spotify_search,
                 access,
             )),
-            ActiveModal::CameraFullscreen(_) => Some(views::camera_fullscreen::view(
+            ActiveModal::Cameras => Some(views::camera_fullscreen::view(
                 &self.snapshot,
                 &self.accounts,
                 self.watched_camera.as_deref(),
@@ -2086,6 +2097,7 @@ const SETTLED: f32 = 0.004;
 const SHEET_OPEN_SECS: f32 = 0.25;
 const SHEET_CLOSE_SECS: f32 = 0.18;
 const SCREEN_PUSH_SECS: f32 = 0.42;
+const SHADER_CLOCK_WRAP_SECS: f32 = 21_600.0;
 /// How much smaller the Home Screen is drawn behind an open sheet.
 const HOME_RECEDE: f32 = 0.045;
 const TOAST_MOVE_SECS: f32 = 0.30;

@@ -170,8 +170,10 @@ impl<Message> Widget<Message, Theme, Renderer> for Motion<'_, Message> {
                 Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                     cursor.is_over(bounds) && state.set_pressed(true)
                 }
-                Event::Touch(touch::Event::FingerPressed { position, .. }) => {
-                    bounds.contains(*position) && state.set_pressed(true)
+                // The cursor follows the finger and, unlike the event's own position, allows
+                // for the content having been scrolled.
+                Event::Touch(touch::Event::FingerPressed { .. }) => {
+                    cursor.is_over(bounds) && state.set_pressed(true)
                 }
                 Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
                 | Event::Mouse(mouse::Event::CursorLeft)

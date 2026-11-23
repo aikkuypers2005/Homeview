@@ -1112,7 +1112,7 @@ fn bottom_dock<'a>(access: UiAccessSettings) -> Element<'a, Message> {
             IconKind::Video,
             "Eufy",
             Color::WHITE,
-            Message::OpenCameraFullscreen("all".to_string()),
+            Message::OpenCameras,
         ),
         dock_item(
             Color::from_rgb8(99, 99, 102),
