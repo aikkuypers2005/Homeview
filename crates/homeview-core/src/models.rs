@@ -54,6 +54,50 @@ pub struct LightDevice {
     pub rgb: [u8; 3],
     pub color_mode: ColorMode,
     pub reachable: bool,
+    /// The bulb can show full colour. White-only bulbs hide the colour controls.
+    #[serde(default = "yes")]
+    pub supports_color: bool,
+    /// The bulb can change between warm and cool white.
+    #[serde(default = "yes")]
+    pub supports_temperature: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// A change to apply to one light. Unset fields are left as they are.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LightChange {
+    pub on: Option<bool>,
+    /// 1..=100.
+    pub brightness: Option<u8>,
+    /// 2000..=6500.
+    pub kelvin: Option<u16>,
+    pub rgb: Option<[u8; 3]>,
+}
+
+impl LightChange {
+    /// Applies this change to the local copy of a light, the way the bulb itself would.
+    pub fn apply_to(&self, light: &mut LightDevice) {
+        if let Some(on) = self.on {
+            light.on = on;
+        }
+        if let Some(brightness) = self.brightness {
+            light.brightness = brightness.clamp(1, 100);
+            light.on = true;
+        }
+        if let Some(kelvin) = self.kelvin {
+            light.color_temp_kelvin = kelvin.clamp(2000, 6500);
+            light.color_mode = ColorMode::Temperature;
+            light.on = true;
+        }
+        if let Some(rgb) = self.rgb {
+            light.rgb = rgb;
+            light.color_mode = ColorMode::Rgb;
+            light.on = true;
+        }
+    }
 }
 
 impl LightDevice {
@@ -148,6 +192,12 @@ pub struct SpotifyPlaylist {
     pub track_count: u32,
     pub uri: String,
     pub accent_rgb: [u8; 3],
+    /// Where the cover image can be downloaded from, when the service has one.
+    #[serde(default)]
+    pub image_url: Option<String>,
+    /// The downloaded cover, once it has arrived.
+    #[serde(skip)]
+    pub art: Option<RgbaFrame>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -159,6 +209,10 @@ pub struct SpotifyTrack {
     pub duration_secs: u32,
     pub uri: String,
     pub accent_rgb: [u8; 3],
+    #[serde(default)]
+    pub image_url: Option<String>,
+    #[serde(skip)]
+    pub art: Option<RgbaFrame>,
 }
 
 #[derive(Debug, Clone)]
@@ -179,6 +233,21 @@ pub struct CameraFeedInfo {
     pub battery_percent: Option<u8>,
     pub motion_detected: bool,
     pub resolution_label: String,
+    #[serde(default)]
+    pub feed: FeedState,
+}
+
+/// What the live picture for a camera is doing right now.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FeedState {
+    /// Nobody is watching; no stream has been requested.
+    #[default]
+    Idle,
+    /// A stream was requested and the camera is waking up.
+    Connecting,
+    Live,
+    /// The stream could not be shown; the text says why.
+    Unavailable(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -248,6 +317,9 @@ pub struct ClimateState {
     pub external_sensors: Vec<SensorReading>,
     pub history_24h: Vec<f32>,
     pub api_pending_sync: bool,
+    /// A thermostat is connected, so the setpoint and mode can really be changed.
+    #[serde(default)]
+    pub thermostat_available: bool,
 }
 
 impl ClimateState {

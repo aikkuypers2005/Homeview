@@ -32,6 +32,8 @@ pub fn build_initial_snapshot(cfg: &HomeviewConfig) -> HomeStateSnapshot {
             rgb: [255, 138, 76],
             color_mode: ColorMode::Rgb,
             reachable: true,
+            supports_color: true,
+            supports_temperature: true,
         },
         LightDevice {
             id: "hue_sofa_arc".into(),
@@ -44,6 +46,8 @@ pub fn build_initial_snapshot(cfg: &HomeviewConfig) -> HomeStateSnapshot {
             rgb: [255, 190, 120],
             color_mode: ColorMode::Temperature,
             reachable: true,
+            supports_color: true,
+            supports_temperature: true,
         },
         LightDevice {
             id: "wiz_kitchen_island".into(),
@@ -56,6 +60,8 @@ pub fn build_initial_snapshot(cfg: &HomeviewConfig) -> HomeStateSnapshot {
             rgb: [255, 224, 185],
             color_mode: ColorMode::Temperature,
             reachable: true,
+            supports_color: true,
+            supports_temperature: true,
         },
         LightDevice {
             id: "wiz_dining_pendant".into(),
@@ -68,6 +74,8 @@ pub fn build_initial_snapshot(cfg: &HomeviewConfig) -> HomeStateSnapshot {
             rgb: [255, 168, 92],
             color_mode: ColorMode::Temperature,
             reachable: true,
+            supports_color: true,
+            supports_temperature: true,
         },
         LightDevice {
             id: "hue_bedroom_bloom".into(),
@@ -80,6 +88,8 @@ pub fn build_initial_snapshot(cfg: &HomeviewConfig) -> HomeStateSnapshot {
             rgb: [158, 108, 255],
             color_mode: ColorMode::Rgb,
             reachable: true,
+            supports_color: true,
+            supports_temperature: true,
         },
         LightDevice {
             id: "wiz_studio_desk".into(),
@@ -92,6 +102,8 @@ pub fn build_initial_snapshot(cfg: &HomeviewConfig) -> HomeStateSnapshot {
             rgb: [72, 188, 255],
             color_mode: ColorMode::Rgb,
             reachable: true,
+            supports_color: true,
+            supports_temperature: true,
         },
     ];
 
@@ -104,6 +116,8 @@ pub fn build_initial_snapshot(cfg: &HomeviewConfig) -> HomeStateSnapshot {
             duration_secs: 243,
             uri: "spotify:track:1eyzqe2QqGZUmfcPZtrIyt".into(),
             accent_rgb: [236, 72, 153],
+            image_url: None,
+            art: None,
         },
         SpotifyTrack {
             id: "trk_veridis".into(),
@@ -113,6 +127,8 @@ pub fn build_initial_snapshot(cfg: &HomeviewConfig) -> HomeStateSnapshot {
             duration_secs: 345,
             uri: "spotify:track:2LD2gT7gwAurzdQDQtILds".into(),
             accent_rgb: [56, 189, 248],
+            image_url: None,
+            art: None,
         },
         SpotifyTrack {
             id: "trk_sunrise".into(),
@@ -122,6 +138,8 @@ pub fn build_initial_snapshot(cfg: &HomeviewConfig) -> HomeStateSnapshot {
             duration_secs: 251,
             uri: "spotify:track:2kRFrWaLWiKq48YYVdGcm8".into(),
             accent_rgb: [245, 158, 11],
+            image_url: None,
+            art: None,
         },
         SpotifyTrack {
             id: "trk_innerbloom".into(),
@@ -131,6 +149,8 @@ pub fn build_initial_snapshot(cfg: &HomeviewConfig) -> HomeStateSnapshot {
             duration_secs: 578,
             uri: "spotify:track:5CG9Ps5lN8aH2vP0m8xJ3N".into(),
             accent_rgb: [168, 85, 247],
+            image_url: None,
+            art: None,
         },
         SpotifyTrack {
             id: "trk_Breathe".into(),
@@ -140,6 +160,8 @@ pub fn build_initial_snapshot(cfg: &HomeviewConfig) -> HomeStateSnapshot {
             duration_secs: 279,
             uri: "spotify:track:0uKrhHBDUQ4w5fv4qwOubP".into(),
             accent_rgb: [34, 211, 238],
+            image_url: None,
+            art: None,
         },
     ];
 
@@ -151,6 +173,8 @@ pub fn build_initial_snapshot(cfg: &HomeviewConfig) -> HomeStateSnapshot {
             track_count: 48,
             uri: "spotify:playlist:37i9dQZF1DX4WYpdgoIcn6".into(),
             accent_rgb: [236, 72, 153],
+            image_url: None,
+            art: None,
         },
         SpotifyPlaylist {
             id: "pl_acoustic_sunday".into(),
@@ -159,6 +183,8 @@ pub fn build_initial_snapshot(cfg: &HomeviewConfig) -> HomeStateSnapshot {
             track_count: 62,
             uri: "spotify:playlist:37i9dQZF1DXdd3gw5QVjt9".into(),
             accent_rgb: [245, 158, 11],
+            image_url: None,
+            art: None,
         },
         SpotifyPlaylist {
             id: "pl_deep_focus".into(),
@@ -167,6 +193,8 @@ pub fn build_initial_snapshot(cfg: &HomeviewConfig) -> HomeStateSnapshot {
             track_count: 35,
             uri: "spotify:playlist:37i9dQZF1DX2TRYkJECvfC".into(),
             accent_rgb: [56, 189, 248],
+            image_url: None,
+            art: None,
         },
         SpotifyPlaylist {
             id: "pl_cinema".into(),
@@ -175,6 +203,8 @@ pub fn build_initial_snapshot(cfg: &HomeviewConfig) -> HomeStateSnapshot {
             track_count: 29,
             uri: "spotify:playlist:37i9dQZF1DX1tz6EDao8it".into(),
             accent_rgb: [168, 85, 247],
+            image_url: None,
+            art: None,
         },
     ];
 
@@ -219,6 +249,7 @@ pub fn build_initial_snapshot(cfg: &HomeviewConfig) -> HomeStateSnapshot {
             battery_percent: if feed.is_doorbell { Some(92) } else { Some(86) },
             motion_detected: idx == 0,
             resolution_label: "2K HDR · Eufy".into(),
+            feed: crate::models::FeedState::Live,
         })
         .collect();
 
@@ -264,6 +295,7 @@ pub fn build_initial_snapshot(cfg: &HomeviewConfig) -> HomeStateSnapshot {
             19.2, 19.0, 18.8, 18.7, 18.9, 19.4, 20.1, 20.6, 20.8, 20.7, 20.5, 20.6,
         ],
         api_pending_sync: false,
+        thermostat_available: true,
     };
 
     let presets = SavedLocation::default_presets();
