@@ -421,6 +421,31 @@ pub fn verify_checksum(bytes: &[u8], checksum_file: &str) -> Result<(), UpdateEr
     }
 }
 
+/// The key itself out of what may be a whole key file: the last line that is neither empty
+/// nor a comment (`untrusted comment: ...` as minisign writes them, or `# ...`). Empty when
+/// there is none.
+pub fn key_line(text: &str) -> &str {
+    text.lines()
+        .map(str::trim)
+        .rfind(|line| {
+            !line.is_empty() && !line.starts_with("untrusted comment") && !line.starts_with('#')
+        })
+        .unwrap_or_default()
+}
+
+/// `owner/name` out of a GitHub address such as `https://github.com/owner/name.git`.
+pub fn repository_of(address: &str) -> Option<String> {
+    let path = address.trim().split("github.com").nth(1)?;
+    let mut parts = path
+        .trim_start_matches([':', '/'])
+        .trim_end_matches('/')
+        .trim_end_matches(".git")
+        .split('/');
+    let (owner, name) = (parts.next()?, parts.next()?);
+    (!owner.is_empty() && !name.is_empty() && parts.next().is_none())
+        .then(|| format!("{owner}/{name}"))
+}
+
 /// Checks that `signature_file` (a minisign signature) was made over `bytes` with the
 /// private half of `public_key`.
 pub fn verify_signature(
@@ -428,15 +453,8 @@ pub fn verify_signature(
     signature_file: &str,
     public_key: &str,
 ) -> Result<(), UpdateError> {
-    // The key may be given bare or as the two-line file minisign writes.
-    let key_line = public_key
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with("untrusted comment"))
-        .next_back()
-        .unwrap_or_default();
-    let key =
-        minisign_verify::PublicKey::from_base64(key_line).map_err(|_| UpdateError::KeyNotSetUp)?;
+    let key = minisign_verify::PublicKey::from_base64(key_line(public_key))
+        .map_err(|_| UpdateError::KeyNotSetUp)?;
     let signature = minisign_verify::Signature::decode(signature_file)
         .map_err(|_| UpdateError::SignatureWrong)?;
     key.verify(bytes, &signature, false)
@@ -675,6 +693,41 @@ mod tests {
 
         let found = offers(&version("0.1.0"), &[complete, empty, unsigned, unchecked]);
         assert_eq!(found.stable.unwrap().version, version("0.2.0"));
+    }
+
+    #[test]
+    fn the_key_and_the_repository_are_found_in_what_they_are_written_in() {
+        assert_eq!(key_line("RWabc"), "RWabc");
+        assert_eq!(
+            key_line("untrusted comment: minisign public key\nRWabc\n"),
+            "RWabc"
+        );
+        assert_eq!(key_line("# what this file is\n#\n  RWabc  \n\n"), "RWabc");
+        assert_eq!(key_line("# nothing here yet\n"), "");
+        assert_eq!(key_line(""), "");
+
+        for address in [
+            "https://github.com/someone/homeview",
+            "https://github.com/someone/homeview/",
+            "https://github.com/someone/homeview.git",
+            "git@github.com:someone/homeview.git",
+            " http://www.github.com/someone/homeview ",
+        ] {
+            assert_eq!(
+                repository_of(address).as_deref(),
+                Some("someone/homeview"),
+                "{address}"
+            );
+        }
+        for address in [
+            "",
+            "https://github.com/",
+            "https://github.com/someone",
+            "https://example.com/someone/homeview",
+            "https://github.com/someone/homeview/releases",
+        ] {
+            assert_eq!(repository_of(address), None, "{address}");
+        }
     }
 
     // ---- When the night install happens ----

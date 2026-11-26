@@ -22,6 +22,20 @@ use crate::wifi::{self, Secret, SetupNetwork, Wifi, WifiError, WifiStatus};
 const SETUP_NETWORK_LASTS: Duration = Duration::from_secs(10 * 60);
 /// GitHub is asked for new releases this often.
 const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+/// ...and this soon again when it could not be asked (no network yet, say).
+const CHECK_AGAIN_AFTER_FAILING: Duration = Duration::from_secs(15 * 60);
+/// The first check waits this long after the start, for the network to come up.
+const FIRST_CHECK_AFTER: Duration = Duration::from_secs(60);
+
+/// How long to wait before asking GitHub again, after a check that worked or one that did
+/// not.
+fn wait_before_next_check(worked: bool) -> Duration {
+    if worked {
+        CHECK_EVERY
+    } else {
+        CHECK_AGAIN_AFTER_FAILING
+    }
+}
 /// A new version counts as working once it has been up this long.
 const HEALTHY_AFTER: Duration = Duration::from_secs(60);
 
@@ -34,21 +48,38 @@ pub struct UpdateSettings {
     pub public_key: String,
 }
 
+/// The public half of the signing key, as kept in the repository.
+const KEY_IN_REPOSITORY: &str = include_str!("../../../deploy/update-key.pub");
+
+/// The first of `candidates` that says anything.
+fn first_given(candidates: &[&str]) -> String {
+    candidates
+        .iter()
+        .map(|candidate| candidate.trim())
+        .find(|candidate| !candidate.is_empty())
+        .unwrap_or_default()
+        .to_string()
+}
+
 impl UpdateSettings {
-    /// What the settings file says, falling back on what was built into this program (a
-    /// released build knows the repository it came from and the key it was signed with).
+    /// What the settings file says, falling back on what was built into this program.
+    ///
+    /// The repository: the settings file, then the one the release was built from (the
+    /// release workflow passes it in), then the `repository` line of `Cargo.toml`. The key:
+    /// the settings file, then `deploy/update-key.pub` as it was when this was built.
     pub fn resolve(repository: &str, public_key: &str) -> Self {
-        let or_built_in = |given: &str, built_in: Option<&str>| {
-            let given = given.trim();
-            if given.is_empty() {
-                built_in.unwrap_or_default().trim().to_string()
-            } else {
-                given.to_string()
-            }
-        };
+        let from_cargo = update::repository_of(option_env!("CARGO_PKG_REPOSITORY").unwrap_or(""))
+            .unwrap_or_default();
         Self {
-            repository: or_built_in(repository, option_env!("HOMEVIEW_UPDATE_REPOSITORY")),
-            public_key: or_built_in(public_key, option_env!("HOMEVIEW_UPDATE_PUBLIC_KEY")),
+            repository: first_given(&[
+                repository,
+                option_env!("HOMEVIEW_UPDATE_REPOSITORY").unwrap_or(""),
+                &from_cargo,
+            ]),
+            public_key: first_given(&[
+                update::key_line(public_key),
+                update::key_line(KEY_IN_REPOSITORY),
+            ]),
         }
     }
 }
@@ -175,6 +206,7 @@ impl SystemService {
             client: UpdateClient::new(&settings.repository, &running),
             wifi,
             settings,
+            started_as: running.clone(),
             running,
             sample,
             paths,
@@ -182,7 +214,7 @@ impl SystemService {
             known_networks: Vec::new(),
             phone_page: None,
             to_self,
-            last_check: None,
+            next_check: Instant::now() + FIRST_CHECK_AFTER,
             started: Instant::now(),
             confirmed: false,
             emit: Box::new(emit),
@@ -214,6 +246,8 @@ struct Worker {
     settings: UpdateSettings,
     client: UpdateClient,
     running: Version,
+    /// The version the program started as; the sample releases are counted from it.
+    started_as: Version,
     sample: bool,
     paths: InstallPaths,
     updates: UpdateStatus,
@@ -226,20 +260,23 @@ struct Worker {
     phone_page: Option<(Arc<Mutex<Page>>, ServingPage)>,
     /// For the phone page to ask this task to join a network.
     to_self: mpsc::UnboundedSender<SystemCommand>,
-    last_check: Option<Instant>,
+    /// When GitHub is next asked without anybody asking for it.
+    next_check: Instant,
     started: Instant,
     /// The running version has been confirmed as working.
     confirmed: bool,
     emit: Box<dyn Fn(SystemEvent) + Send + Sync>,
 }
 
-/// The releases shown with `--demo`: one on each channel.
-fn sample_releases() -> Vec<Release> {
-    let release = |version: &str, name: &str, notes: &str| {
-        let version = Version::parse(version).unwrap_or_else(|_| Version::new(0, 0, 0));
+/// The releases shown with `--demo`: one on each channel, each a step on from the version
+/// the program started as, so there is always something to show.
+fn sample_releases(started_as: &Version) -> Vec<Release> {
+    let (major, minor) = (started_as.major, started_as.minor);
+    let release = |version: String, name: String, notes: &str| {
+        let version = Version::parse(&version).unwrap_or_else(|_| Version::new(0, 0, 0));
         Release {
             channel: update::channel_of(&version),
-            name: name.to_string(),
+            name,
             notes: notes.to_string(),
             published: "2026-12-01T10:00:00Z".to_string(),
             asset: Some(update::Asset {
@@ -253,13 +290,13 @@ fn sample_releases() -> Vec<Release> {
     };
     vec![
         release(
-            "0.3.0-beta.1",
-            "Homeview 0.3.0 beta 1",
+            format!("{major}.{}.0-beta.1", minor + 2),
+            format!("Homeview {major}.{} beta 1", minor + 2),
             "Trying a new look for the Weather sky.\nA first version of scenes for the lights.",
         ),
         release(
-            "0.2.0",
-            "Homeview 0.2",
+            format!("{major}.{}.0", minor + 1),
+            format!("Homeview {major}.{}", minor + 1),
             "Wi-Fi can be set up from Settings or from your phone.\nSoftware Update, with a Stable and an Experimental channel.\nA new logo.",
         ),
     ]
@@ -364,9 +401,7 @@ impl Worker {
         {
             self.close_setup_network().await;
         }
-        let due = self
-            .last_check
-            .map_or(true, |last| last.elapsed() >= CHECK_EVERY);
+        let due = Instant::now() >= self.next_check;
         if due && self.updates.set_up && self.updates.installing.is_none() {
             self.check().await;
         }
@@ -468,12 +503,12 @@ impl Worker {
         self.updates.problem = None;
         self.report_updates();
         let releases = if self.sample {
-            Ok(sample_releases())
+            Ok(sample_releases(&self.started_as))
         } else {
             self.client.releases().await
         };
         self.updates.checking = false;
-        self.last_check = Some(Instant::now());
+        self.next_check = Instant::now() + wait_before_next_check(releases.is_ok());
         match releases {
             Ok(releases) => {
                 self.updates.offers = update::offers(&self.running, &releases);
@@ -519,7 +554,8 @@ impl Worker {
                     self.updates.restarting = false;
                     self.updates.running = label.clone();
                     self.running = release.version.clone();
-                    self.updates.offers = update::offers(&self.running, &sample_releases());
+                    self.updates.offers =
+                        update::offers(&self.running, &sample_releases(&self.started_as));
                     self.updates.outcome = Some(UpdateOutcome::Updated(label));
                     self.report_updates();
                 } else {
@@ -851,20 +887,34 @@ mod tests {
     }
 
     #[test]
+    fn a_check_that_failed_is_tried_again_much_sooner_than_one_that_worked() {
+        assert_eq!(wait_before_next_check(true), Duration::from_secs(24 * 3600));
+        assert_eq!(wait_before_next_check(false), Duration::from_secs(15 * 60));
+        // Often enough to catch the network coming up, seldom enough for GitHub, which
+        // answers sixty questions an hour from one address.
+        assert!(3600 / wait_before_next_check(false).as_secs() < 60);
+    }
+
+    #[test]
     fn settings_fall_back_on_what_was_built_in() {
-        let given = UpdateSettings::resolve(" someone/homeview ", " KEY ");
+        // What the settings file says wins, tidied.
+        let given = UpdateSettings::resolve(" someone/homeview ", "# mine\n KEY \n");
         assert_eq!(
             (given.repository.as_str(), given.public_key.as_str()),
             ("someone/homeview", "KEY")
         );
-        // Nothing given, and (in a development build) nothing built in: not set up.
-        if option_env!("HOMEVIEW_UPDATE_REPOSITORY").is_none() {
-            let status = UpdateStatus::new(
-                &Version::new(0, 1, 0),
-                &UpdateSettings::resolve("", ""),
-                false,
-            );
-            assert!(!status.set_up && !status.can_install);
-        }
+        // Otherwise the first thing that says anything.
+        assert_eq!(first_given(&["", "  ", " b ", "c"]), "b");
+        assert_eq!(first_given(&["", ""]), "");
+        // The key built in is the one in the repository's key file, or none.
+        assert_eq!(
+            UpdateSettings::resolve("", "").public_key,
+            update::key_line(KEY_IN_REPOSITORY)
+        );
+
+        // With no repository named anywhere, updates are not set up.
+        let nowhere = UpdateSettings::default();
+        let status = UpdateStatus::new(&Version::new(0, 1, 0), &nowhere, false);
+        assert!(!status.set_up && !status.can_install);
     }
 }

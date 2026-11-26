@@ -6,3 +6,7 @@ config/accounts.json
 config/preferences.json
 *.json.tmp
 config/secrets.json
+# The private half of the update signing key. Never commit it.
+homeview-signing.key
+*.key
+/dist
