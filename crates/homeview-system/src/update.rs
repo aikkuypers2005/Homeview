@@ -36,10 +36,14 @@ pub const AUTOMATIC_BY_DEFAULT: bool = false;
 /// Why an update could not be checked for, fetched or installed, in words for the screen.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum UpdateError {
-    #[error("Updates are not set up. Add the GitHub repository to config/homeview.toml.")]
+    #[error("This copy of Homeview does not know where its updates come from.")]
     NotSetUp,
     #[error("GitHub could not be reached. Check the network and try again.")]
     Unreachable,
+    #[error("GitHub has no public project by the name Homeview was given for its updates.")]
+    NoSuchProject,
+    #[error("GitHub is not answering this network for the moment. Try again in an hour.")]
+    AskedTooOften,
     #[error("GitHub answered in a way Homeview did not understand.")]
     BadAnswer,
     #[error("This release has no version for this kind of device.")]
@@ -48,7 +52,7 @@ pub enum UpdateError {
     DownloadIncomplete,
     #[error("The download does not match its checksum, so it was not installed.")]
     ChecksumMismatch,
-    #[error("Updates need the signing key. Add public_key to config/homeview.toml.")]
+    #[error("This copy of Homeview was built without a signing key, so it cannot check an update and will not install one.")]
     KeyNotSetUp,
     #[error("This release is not signed, so it was not installed.")]
     SignatureMissing,
@@ -60,6 +64,17 @@ pub enum UpdateError {
     NotOnThisComputer,
     #[error("The update could not be written to disk: {0}")]
     Disk(String),
+}
+
+/// What GitHub's refusal means, from the number it answers with.
+fn refusal(status: u16) -> UpdateError {
+    match status {
+        // A project that does not exist and one that is private look the same from outside.
+        404 => UpdateError::NoSuchProject,
+        // GitHub answers a limited number of questions an hour from one address.
+        403 | 429 => UpdateError::AskedTooOften,
+        _ => UpdateError::BadAnswer,
+    }
 }
 
 /// Which of the two streams of releases a version belongs to.
@@ -312,7 +327,7 @@ impl UpdateClient {
             .await
             .map_err(|_| UpdateError::Unreachable)?;
         if !response.status().is_success() {
-            return Err(UpdateError::BadAnswer);
+            return Err(refusal(response.status().as_u16()));
         }
         let body = response
             .text()
@@ -842,7 +857,7 @@ mod tests {
             UpdateClient::with_api_base(&good, "someone/else", &version("0.1.0"))
                 .releases()
                 .await,
-            Err(UpdateError::BadAnswer)
+            Err(UpdateError::NoSuchProject)
         );
 
         let broken = stand_in(HashMap::from([(
@@ -1142,9 +1157,17 @@ mod tests {
 
     #[test]
     fn errors_read_as_sentences() {
+        assert_eq!(refusal(404), UpdateError::NoSuchProject);
+        assert_eq!(refusal(403), UpdateError::AskedTooOften);
+        assert_eq!(refusal(429), UpdateError::AskedTooOften);
+        assert_eq!(refusal(500), UpdateError::BadAnswer);
         for error in [
             UpdateError::NotSetUp,
             UpdateError::Unreachable,
+            UpdateError::NoSuchProject,
+            UpdateError::AskedTooOften,
+            UpdateError::BadAnswer,
+            UpdateError::KeyNotSetUp,
             UpdateError::ChecksumMismatch,
             UpdateError::SignatureWrong,
             UpdateError::NotOnThisComputer,
