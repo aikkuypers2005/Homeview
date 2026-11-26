@@ -5,3 +5,4 @@
 #   cargo run -p homeview-system --example signing_key
 # That command writes the key on the line below. This file is meant to be committed; the
 # private half (homeview-signing.key) is not.
+RWQ2hxe2+jEeaEr9CpNVJBhZtXRJTMivBnbur3wP5+eF9+UVdldm24cS

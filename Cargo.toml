@@ -21,7 +21,7 @@ license = "MIT"
 authors = ["Homeview Contributors"]
 # Where the project lives on GitHub, as https://github.com/<owner>/<name>. Software Update
 # on the display looks for new versions there. Empty until the project is on GitHub.
-repository = ""
+repository = "https://github.com/aikkuypers2005/Homeview"
 
 [workspace.dependencies]
 anyhow = "1.0"
