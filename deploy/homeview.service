@@ -19,6 +19,9 @@ Environment=WGPU_BACKEND=vulkan
 # Uncomment to switch off reading the screen back (blur and picture-based transitions)
 # without changing the driver:
 #Environment=HOMEVIEW_NO_FRAME_READ=1
+# After an update, puts the previous version back if the new one will not stay up. The
+# leading "-" means a missing script never stops Homeview from starting.
+ExecStartPre=-/opt/homeview/homeview-guard.sh /opt/homeview
 ExecStart=/usr/bin/cage -s -- /opt/homeview/homeview --fullscreen
 Restart=always
 RestartSec=3

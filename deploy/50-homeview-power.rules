@@ -1,0 +1,16 @@
+// Lets Homeview restart the display and shut it down (Settings > General on the display).
+//
+// Copy this file to /etc/polkit-1/rules.d/ (see the README). If Homeview runs as another
+// user, change the name below.
+polkit.addRule(function (action, subject) {
+    var allowed = [
+        "org.freedesktop.login1.reboot",
+        "org.freedesktop.login1.reboot-multiple-sessions",
+        "org.freedesktop.login1.power-off",
+        "org.freedesktop.login1.power-off-multiple-sessions"
+    ];
+    if (subject.user === "pi" && allowed.indexOf(action.id) !== -1) {
+        return polkit.Result.YES;
+    }
+    return polkit.Result.NOT_HANDLED;
+});

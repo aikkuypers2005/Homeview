@@ -1,0 +1,35 @@
+name: Checks
+
+# Runs the tests on every push, so a mistake is found before it is released.
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  test:
+    name: Format and tests
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install what the build needs
+        run: |
+          sudo apt-get update
+          sudo apt-get install --assume-yes --no-install-recommends \
+            build-essential pkg-config libasound2-dev libwayland-dev libxkbcommon-dev libvulkan-dev
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt
+          rustup default stable
+
+      - name: Formatting
+        run: cargo fmt --all -- --check
+
+      - name: Tests
+        run: cargo test --workspace --locked
+
+      - name: The update guard script is valid
+        run: sh -n deploy/homeview-guard.sh

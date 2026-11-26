@@ -1,0 +1,98 @@
+name: Release
+
+# Publishes a Homeview update when a version tag is pushed: v0.2.0 is a Stable version,
+# v0.3.0-beta.1 (anything with a suffix) an Experimental one. Displays find it under
+# Settings > General > Software Update. "Publishing an update" in the README has the steps.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build, sign and publish
+    # A computer with the Raspberry Pi 4's kind of processor, running a system old enough
+    # that what it builds also runs on Raspberry Pi OS 12 (Bookworm).
+    runs-on: ubuntu-22.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag against the version in Cargo.toml
+        id: version
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          version="$(sed -n '/^\[workspace\.package\]/,/^\[workspace\.dependencies\]/s/^version *= *"\(.*\)"/\1/p' Cargo.toml)"
+          if [ -z "$version" ] || [ "$tag" != "$version" ]; then
+            echo "::error::The tag says \"$tag\" but Cargo.toml says \"$version\". A display reports the version in Cargo.toml, so the two must be the same. Use scripts/release.ps1, which sets both."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          case "$version" in
+            *-*) echo "prerelease=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "prerelease=false" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+      - name: Check that there is a signing key
+        env:
+          HOMEVIEW_SIGNING_KEY: ${{ secrets.HOMEVIEW_SIGNING_KEY }}
+        run: |
+          if [ -z "$HOMEVIEW_SIGNING_KEY" ]; then
+            echo "::error::The repository secret HOMEVIEW_SIGNING_KEY is missing, so the release cannot be signed and displays would refuse it. See \"Creating the signing key\" in the README."
+            exit 1
+          fi
+
+      - name: Install what the build needs
+        run: |
+          sudo apt-get update
+          sudo apt-get install --assume-yes --no-install-recommends \
+            build-essential pkg-config libasound2-dev libwayland-dev libxkbcommon-dev libvulkan-dev
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Test the code that installs updates
+        run: cargo test --locked -p homeview-system
+
+      - name: Build Homeview for the Raspberry Pi
+        env:
+          # Built in, so a display installed from this release knows where its updates are.
+          HOMEVIEW_UPDATE_REPOSITORY: ${{ github.repository }}
+        run: cargo build --release --locked -p homeview-ui
+
+      - name: Pack and sign
+        env:
+          HOMEVIEW_SIGNING_KEY: ${{ secrets.HOMEVIEW_SIGNING_KEY }}
+        run: >
+          cargo run --locked -p homeview-system --example package_release --
+          target/release/homeview dist
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            # The release was written by hand on github.com: add the files to it. The
+            # program goes last, because a display offers a release once all three are there.
+            gh release upload "$tag" dist/homeview-aarch64.gz.minisig dist/homeview-aarch64.gz.sha256 --clobber
+            gh release upload "$tag" dist/homeview-aarch64.gz --clobber
+          else
+            # The notes are the message the tag was made with.
+            git fetch --force origin "refs/tags/$tag:refs/tags/$tag"
+            git tag -l --format='%(contents)' "$tag" > notes.txt
+            flags=""
+            if [ "$PRERELEASE" = "true" ]; then flags="--prerelease"; fi
+            gh release create "$tag" dist/homeview-aarch64.gz dist/homeview-aarch64.gz.sha256 dist/homeview-aarch64.gz.minisig \
+              --title "Homeview $VERSION" --notes-file notes.txt --verify-tag $flags
+          fi

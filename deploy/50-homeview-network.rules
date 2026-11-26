@@ -1,0 +1,11 @@
+// Lets Homeview choose the Wi-Fi network (Settings > Wi-Fi on the display).
+//
+// Homeview runs as the user "pi" without a desktop session, so NetworkManager would
+// otherwise refuse it. Copy this file to /etc/polkit-1/rules.d/ (see the README). If
+// Homeview runs as another user, change the name below.
+polkit.addRule(function (action, subject) {
+    if (subject.user === "pi" && action.id.indexOf("org.freedesktop.NetworkManager.") === 0) {
+        return polkit.Result.YES;
+    }
+    return polkit.Result.NOT_HANDLED;
+});

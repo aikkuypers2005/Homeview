@@ -46,3 +46,15 @@ thermostat_api_url = ""
 default_target_celsius = 21.0
 min_target_celsius = 15.0
 max_target_celsius = 28.0
+
+[updates]
+# Where Settings > General > Software Update looks for new versions: a GitHub repository,
+# written as "owner/name". A version installed from a GitHub release already knows this and
+# its key; fill these in only for a version you built yourself.
+repository = ""
+# The public half of the key your releases are signed with (one line starting with "RW").
+# An update that is not signed with this key is never installed.
+public_key = ""
+# With Automatic Updates switched on, a waiting update installs itself at this hour of the
+# night (0 to 23, the display's own time).
+install_hour = 2
