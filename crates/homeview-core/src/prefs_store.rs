@@ -18,6 +18,15 @@ pub struct PersistedPrefs {
     pub large_text: bool,
     pub weather_cities: Vec<SavedLocation>,
     pub active_city: Option<String>,
+    /// Whether Stable updates may install themselves: on, off, or never chosen.
+    pub automatic_updates: homeview_system::update::AutomaticUpdates,
+    /// The Stable update that is waiting, and when it was first found (local time,
+    /// `2026-12-01T15:00:00`), for the night install.
+    pub update_first_seen: Option<(String, String)>,
+    /// The Stable version the display has already asked about, so it asks once.
+    pub update_asked: Option<String>,
+    /// The temperature sensor chosen in Settings, by its serial.
+    pub room_sensor: Option<String>,
 }
 
 impl PersistedPrefs {

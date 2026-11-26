@@ -13,6 +13,29 @@ pub struct HomeviewConfig {
     pub audio: AudioConfig,
     pub cameras: CamerasConfig,
     pub climate: ClimateConfig,
+    pub updates: UpdatesConfig,
+}
+
+/// Where software updates come from. A released build already knows both; these override it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdatesConfig {
+    /// The GitHub repository, as `owner/name`. Empty means updates are not set up.
+    pub repository: String,
+    /// The public half of the key releases are signed with.
+    pub public_key: String,
+    /// The hour of the night, local time, at which a waiting update installs itself.
+    pub install_hour: u32,
+}
+
+impl Default for UpdatesConfig {
+    fn default() -> Self {
+        Self {
+            repository: String::new(),
+            public_key: String::new(),
+            install_hour: 2,
+        }
+    }
 }
 
 impl HomeviewConfig {

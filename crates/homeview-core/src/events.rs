@@ -138,6 +138,8 @@ pub enum HomeEvent {
         app: IntegrationApp,
         status: LinkStatus,
     },
+    /// Wi-Fi, software updates and power: what the system task reports.
+    System(homeview_system::service::SystemEvent),
     /// Something the person at the display should be told, shown briefly as a banner.
     Notice {
         title: String,

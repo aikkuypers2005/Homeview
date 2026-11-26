@@ -622,6 +622,11 @@ impl Wifi {
 /// Eight digits, different every time. Digits only, so it can be typed if the QR code
 /// cannot be scanned.
 fn made_up_password() -> String {
+    made_up_digits(SHORTEST_PASSWORD)
+}
+
+/// `count` digits (at most 18) that cannot be guessed from the last ones.
+pub(crate) fn made_up_digits(count: usize) -> String {
     use std::hash::{BuildHasher, Hasher};
     let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
     hasher.write_u128(
@@ -629,7 +634,18 @@ fn made_up_password() -> String {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_nanos()),
     );
-    format!("{:08}", hasher.finish() % 100_000_000)
+    let count = count.clamp(1, 18);
+    let number = hasher.finish() % 10_u64.pow(count as u32);
+    format!("{number:0count$}")
+}
+
+/// The address other devices on the network reach this one at, if it is on a network.
+pub fn local_address() -> Option<String> {
+    // No data is sent: connecting a UDP socket only makes the system pick the route.
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("192.0.2.1:9").ok()?;
+    let address = socket.local_addr().ok()?.ip();
+    (!address.is_loopback() && !address.is_unspecified()).then(|| address.to_string())
 }
 
 async fn nmcli(arguments: &[&str], typed: Option<&str>, seconds: u64) -> Result<String, WifiError> {

@@ -4,6 +4,7 @@
 //! time, which is what a single radio and a single program on disk need anyway.
 
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::NaiveDateTime;
@@ -11,10 +12,11 @@ use semver::Version;
 use tokio::sync::mpsc;
 
 use crate::power::{self, PowerAction, PowerError};
+use crate::setup_page::{self, Page, ServingPage};
 use crate::update::{
     self, InstallPaths, Offers, Progress, Release, UpdateClient, UpdateError, UpdateOutcome,
 };
-use crate::wifi::{Secret, SetupNetwork, Wifi, WifiError, WifiStatus};
+use crate::wifi::{self, Secret, SetupNetwork, Wifi, WifiError, WifiStatus};
 
 /// The setup network closes by itself after this long.
 const SETUP_NETWORK_LASTS: Duration = Duration::from_secs(10 * 60);
@@ -119,6 +121,9 @@ pub enum SystemCommand {
     WifiSetEnabled(bool),
     OpenSetupNetwork,
     CloseSetupNetwork,
+    /// Serve the page a phone uses to choose the display's network.
+    OpenPhonePage,
+    ClosePhonePage,
     CheckForUpdates,
     /// Install the offered release with this version.
     Install(String),
@@ -137,6 +142,8 @@ pub enum SystemEvent {
     WifiFailed(WifiError),
     /// The setup network that is open, if any.
     SetupNetwork(Option<SetupNetwork>),
+    /// The address of the phone page while it is being served, code included.
+    PhonePage(Option<String>),
     Updates(UpdateStatus),
     PowerFailed(PowerError),
 }
@@ -159,6 +166,7 @@ impl SystemService {
         emit: impl Fn(SystemEvent) + Send + Sync + 'static,
     ) -> Self {
         let (commands, mut inbox) = mpsc::unbounded_channel();
+        let to_self = commands.clone();
         let paths = std::env::current_exe()
             .map(|program| InstallPaths::beside(&program))
             .unwrap_or_else(|_| InstallPaths::beside(&PathBuf::from("homeview")));
@@ -171,6 +179,9 @@ impl SystemService {
             sample,
             paths,
             setup_network: None,
+            known_networks: Vec::new(),
+            phone_page: None,
+            to_self,
             last_check: None,
             started: Instant::now(),
             confirmed: false,
@@ -208,6 +219,13 @@ struct Worker {
     updates: UpdateStatus,
     /// The setup network that is open, and when it closes.
     setup_network: Option<(SetupNetwork, Instant)>,
+    /// The networks last seen in range. While the setup network has the radio nothing can
+    /// be seen, so the phone page offers these.
+    known_networks: Vec<wifi::Network>,
+    /// The phone page while it is being served.
+    phone_page: Option<(Arc<Mutex<Page>>, ServingPage)>,
+    /// For the phone page to ask this task to join a network.
+    to_self: mpsc::UnboundedSender<SystemCommand>,
     last_check: Option<Instant>,
     started: Instant,
     /// The running version has been confirmed as working.
@@ -252,10 +270,70 @@ impl Worker {
         (self.emit)(SystemEvent::Updates(self.updates.clone()));
     }
 
-    async fn report_wifi(&self, look_again: bool) {
+    async fn report_wifi(&mut self, look_again: bool) {
         match self.wifi.status(look_again).await {
-            Ok(status) => (self.emit)(SystemEvent::Wifi(status)),
+            Ok(status) => {
+                if !status.networks.is_empty() {
+                    self.known_networks = status.networks.clone();
+                    // The phone page offers the same networks the display sees.
+                    if let Some((page, _)) = &self.phone_page {
+                        if let Ok(mut page) = page.lock() {
+                            page.networks = status.networks.clone();
+                        }
+                    }
+                }
+                (self.emit)(SystemEvent::Wifi(status));
+            }
             Err(error) => (self.emit)(SystemEvent::WifiFailed(error)),
+        }
+    }
+
+    /// Starts serving the phone page and reports its address.
+    async fn open_phone_page(&mut self) {
+        self.phone_page = None;
+        let status = self.wifi.status(false).await.unwrap_or_default();
+        let code = wifi::made_up_digits(6);
+        let networks = if status.networks.is_empty() {
+            self.known_networks.clone()
+        } else {
+            status.networks.clone()
+        };
+        let page = Arc::new(Mutex::new(Page::new(code.clone(), networks)));
+        let to_self = self.to_self.clone();
+        // The sample page takes any free port, so several demos can run side by side.
+        let port = if self.sample { 0 } else { setup_page::PORT };
+        let serving = setup_page::serve(Arc::clone(&page), port, move |wanted| {
+            let _ = to_self.send(SystemCommand::WifiJoin {
+                name: wanted.name,
+                password: wanted.password,
+                hidden: wanted.hidden,
+            });
+        })
+        .await;
+        match serving {
+            Ok(serving) => {
+                // On the setup network the display has a fixed address; otherwise the one
+                // its own network gave it.
+                let host = match &self.setup_network {
+                    Some((network, _)) => network.address.clone(),
+                    None => status
+                        .address
+                        .or_else(wifi::local_address)
+                        .unwrap_or_else(|| "127.0.0.1".to_string()),
+                };
+                let address = format!("http://{host}:{}/?code={code}", serving.port);
+                self.phone_page = Some((page, serving));
+                (self.emit)(SystemEvent::PhonePage(Some(address)));
+            }
+            Err(error) => (self.emit)(SystemEvent::WifiFailed(WifiError::Other(format!(
+                "the phone page could not be opened ({error})"
+            )))),
+        }
+    }
+
+    fn close_phone_page(&mut self) {
+        if self.phone_page.take().is_some() {
+            (self.emit)(SystemEvent::PhonePage(None));
         }
     }
 
@@ -316,6 +394,8 @@ impl Worker {
             }
             SystemCommand::OpenSetupNetwork => self.open_setup_network().await,
             SystemCommand::CloseSetupNetwork => self.close_setup_network().await,
+            SystemCommand::OpenPhonePage => self.open_phone_page().await,
+            SystemCommand::ClosePhonePage => self.close_phone_page(),
             SystemCommand::CheckForUpdates => self.check().await,
             SystemCommand::Install(version) => self.install(&version).await,
             SystemCommand::OutcomeSeen => {
@@ -345,9 +425,16 @@ impl Worker {
                     let _ = self.wifi.close_setup_network().await;
                     (self.emit)(SystemEvent::SetupNetwork(None));
                 }
+                // The display is online: the phone page has done its work.
+                self.close_phone_page();
                 (self.emit)(SystemEvent::WifiJoined(name));
             }
             Err(error) => {
+                if let Some((page, _)) = &self.phone_page {
+                    if let Ok(mut page) = page.lock() {
+                        page.problem = Some(error.to_string());
+                    }
+                }
                 (self.emit)(SystemEvent::WifiFailed(error));
                 if was_setting_up {
                     // Still not online: give the phone its way in again.
@@ -701,6 +788,64 @@ mod tests {
                 (status.outcome.is_none() && status.running == "0.2.0").then_some(())
             }
             _ => None,
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_phone_can_choose_the_network_through_the_page() {
+        let (service, events) = started();
+        service.send(SystemCommand::OpenSetupNetwork);
+        service.send(SystemCommand::OpenPhonePage);
+        let address = heard(&events, |event| match event {
+            SystemEvent::PhonePage(Some(address)) => Some(address.clone()),
+            _ => None,
+        })
+        .await;
+        // On the setup network the page is at the display's fixed address there.
+        assert!(address.starts_with(&format!("http://{}:", wifi::SETUP_NETWORK_ADDRESS)));
+        let (port_and_code, code) = (
+            address.rsplit(':').next().unwrap().to_string(),
+            address.rsplit('=').next().unwrap().to_string(),
+        );
+        let port = port_and_code.split('/').next().unwrap();
+        let reachable = format!("http://127.0.0.1:{port}");
+        let http = reqwest::Client::new();
+
+        // A wrong password from the phone: the display says why, and so does the page.
+        let post = |password: &'static str| {
+            http.post(format!("{reachable}/join"))
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .body(format!(
+                    "code={code}&network=Kuypers+Home&other=&password={password}"
+                ))
+                .send()
+        };
+        assert_eq!(post("wrong-wrong").await.unwrap().status(), 200);
+        heard(&events, |event| {
+            (*event == SystemEvent::WifiFailed(WifiError::WrongPassword)).then_some(())
+        })
+        .await;
+        let form = http
+            .get(format!("{reachable}/?code={code}"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(form.contains("That password is not right"), "{form}");
+        // The setup network has the radio, so the page lists what was in range before.
+        assert!(form.contains("Kuypers Guests"), "{form}");
+
+        // The right one: the display joins, and the page closes.
+        assert_eq!(post("sample-password").await.unwrap().status(), 200);
+        heard(&events, |event| {
+            (*event == SystemEvent::WifiJoined("Kuypers Home".into())).then_some(())
+        })
+        .await;
+        heard(&events, |event| {
+            (*event == SystemEvent::PhonePage(None)).then_some(())
         })
         .await;
     }

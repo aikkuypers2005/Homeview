@@ -3,5 +3,6 @@
 pub mod device;
 pub mod power;
 pub mod service;
+pub mod setup_page;
 pub mod update;
 pub mod wifi;
