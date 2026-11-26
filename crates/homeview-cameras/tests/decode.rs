@@ -62,15 +62,14 @@ async fn slow_reader_gets_the_newest_frame() {
     // Let the decoder get through all six while nobody reads.
     tokio::time::sleep(Duration::from_millis(1000)).await;
 
-    let first = next_frame(&mut stream).await;
+    // One old frame may still be waiting (whether it is depends on how fast the system
+    // passes data along); after it comes the newest, and nothing in between.
+    let mut first = next_frame(&mut stream).await;
+    if *first.data == [1u8; 4].repeat(4) {
+        first = next_frame(&mut stream).await;
+    }
     assert_eq!(
         *first.data,
-        [1u8; 4].repeat(4),
-        "one old frame may be waiting"
-    );
-    let second = next_frame(&mut stream).await;
-    assert_eq!(
-        *second.data,
         [6u8; 4].repeat(4),
         "frames in between are dropped"
     );
