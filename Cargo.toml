@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/homeview-core",
+    "crates/homeview-system",
     "crates/homeview-lighting",
     "crates/homeview-audio",
     "crates/homeview-cameras",
@@ -40,6 +41,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 homeview-core = { path = "crates/homeview-core" }
+homeview-system = { path = "crates/homeview-system" }
 homeview-lighting = { path = "crates/homeview-lighting" }
 homeview-audio = { path = "crates/homeview-audio" }
 homeview-cameras = { path = "crates/homeview-cameras" }
