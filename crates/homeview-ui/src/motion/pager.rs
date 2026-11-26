@@ -36,9 +36,12 @@ pub enum Direction {
 /// showing to the new one, in `direction`. The caller then passes the step being left as
 /// `leaving`, and keeps passing it until `on_settled` arrives; after that, `None`.
 ///
-/// While a push is under way neither step can be touched. A push that starts while another
-/// is still moving carries on from where everything is. With `reduce_motion`, steps fade
-/// through black instead of moving; with `instant`, the new step is simply there.
+/// While a push is under way neither step can be touched. A push turned round while it is
+/// still moving (Back during a Forward push to the step just left, or the reverse) carries
+/// on from where everything is, with no jump. A second push the same way does not: the step
+/// in the middle jumps from the right side to the left. So the caller takes no Continue or
+/// Back until `on_settled` has arrived. With `reduce_motion`, steps fade through black
+/// instead of moving; with `instant`, the new step is simply there.
 ///
 /// Each step is drawn on black, so steps with see-through backgrounds never show through one
 /// another.
@@ -426,30 +429,42 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Pager<'_, Message> {
             if pose.shown <= 0.0 || offset.abs() >= bounds.width {
                 return;
             }
-            renderer.with_translation(Vector::new(offset, 0.0), |renderer| {
-                let backing = step.bounds();
-                renderer.fill_quad(
-                    renderer::Quad {
-                        bounds: backing,
-                        ..renderer::Quad::default()
-                    },
-                    Background::Color(Color::BLACK),
-                );
-                element
-                    .as_widget()
-                    .draw(child, renderer, theme, style, step, cursor, viewport);
-                // Fading is a black veil of growing opacity over the step: one rectangle,
-                // and exact on a black screen.
-                if pose.shown < 1.0 {
+            let shift = Vector::new(offset, 0.0);
+            let backing = step.bounds();
+            // The renderer paints each layer in a fixed order (rectangles first, words and
+            // pictures last), whatever order things were drawn in. So anything that has to
+            // cover what came before it gets a layer of its own, opened after it. Layers are
+            // opened before shifting so they cut off at the pager's edges, not the step's.
+            renderer.with_layer(bounds, |renderer| {
+                renderer.with_translation(shift, |renderer| {
+                    // Black behind the step, so the step beneath never shows through it.
                     renderer.fill_quad(
                         renderer::Quad {
                             bounds: backing,
                             ..renderer::Quad::default()
                         },
-                        Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 1.0 - pose.shown)),
+                        Background::Color(Color::BLACK),
                     );
-                }
+                    element
+                        .as_widget()
+                        .draw(child, renderer, theme, style, step, cursor, viewport);
+                });
             });
+            // Fading is a black veil of growing opacity over the step: one rectangle, and
+            // exact on a black screen.
+            if pose.shown < 1.0 {
+                renderer.with_layer(bounds, |renderer| {
+                    renderer.with_translation(shift, |renderer| {
+                        renderer.fill_quad(
+                            renderer::Quad {
+                                bounds: backing,
+                                ..renderer::Quad::default()
+                            },
+                            Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 1.0 - pose.shown)),
+                        );
+                    });
+                });
+            }
         };
         let draw_current = |renderer: &mut Renderer| {
             draw_step(
@@ -472,16 +487,13 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Pager<'_, Message> {
             }
         };
 
-        // Steps drawn off to one side are cut off at the pager's edges.
-        renderer.with_layer(bounds, |renderer| {
-            if poses.current_on_top {
-                draw_leaving(renderer);
-                draw_current(renderer);
-            } else {
-                draw_current(renderer);
-                draw_leaving(renderer);
-            }
-        });
+        if poses.current_on_top {
+            draw_leaving(renderer);
+            draw_current(renderer);
+        } else {
+            draw_current(renderer);
+            draw_leaving(renderer);
+        }
     }
 }
 
