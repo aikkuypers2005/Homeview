@@ -130,7 +130,10 @@ fn page(title: &str, body: &str) -> String {
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <title>{title}</title><style>{STYLE}</style></head><body><div class=\"wrap\">{body}</div></body></html>"
+         <title>{title}</title>{icon}<style>{STYLE}</style></head>\
+         <body><div class=\"wrap\">{header}{body}</div></body></html>",
+        icon = crate::brand::icon_link(),
+        header = crate::brand::page_header(),
     )
 }
 
@@ -354,6 +357,31 @@ mod tests {
             "{method} {target} HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
         ))
+    }
+
+    /// Writes the page as a phone gets it into `target/phone_pages`, for looking at in a
+    /// browser: `cargo test -p homeview-system -- --ignored written_out`.
+    #[test]
+    #[ignore = "writes files for looking at"]
+    fn the_page_written_out_for_looking_at() {
+        let folder =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/phone_pages");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut page_state = Page::new("123456".into(), networks());
+        let (_, form, _) = respond(&mut page_state, &request("GET", "/?code=123456", ""));
+        std::fs::write(folder.join("wifi.html"), form).unwrap();
+        page_state.problem = Some("That password is not right for this network.".into());
+        let (_, again, _) = respond(&mut page_state, &request("GET", "/?code=123456", ""));
+        std::fs::write(folder.join("wifi_problem.html"), again).unwrap();
+        let (_, joining, _) = respond(
+            &mut page_state,
+            &request(
+                "POST",
+                "/join",
+                "code=123456&network=Kuypers+Home&other=&password=sample-password",
+            ),
+        );
+        std::fs::write(folder.join("wifi_joining.html"), joining).unwrap();
     }
 
     #[test]

@@ -105,6 +105,12 @@ fn main() -> iced::Result {
         .antialiasing(smooth_edges)
         .window(window::Settings {
             size: win_size,
+            // The logo, for the title bar and the taskbar on a desktop.
+            icon: window::icon::from_file_data(
+                include_bytes!("../../../assets/logo/homeview-256.png"),
+                None,
+            )
+            .ok(),
             min_size: Some(Size::new(1024.0, 600.0)),
             decorations,
             resizable: true,

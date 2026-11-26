@@ -563,8 +563,11 @@ fn page(title: &str, body: &str) -> String {
     format!(
         "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <title>{}</title><style>{PAGE_STYLE}</style></head><body><div class=\"wrap\">{body}</div></body></html>",
-        html_escape(title)
+         <title>{}</title>{icon}<style>{PAGE_STYLE}</style></head>\
+         <body><div class=\"wrap\">{header}{body}</div></body></html>",
+        html_escape(title),
+        icon = homeview_system::brand::icon_link(),
+        header = homeview_system::brand::page_header(),
     )
 }
 
