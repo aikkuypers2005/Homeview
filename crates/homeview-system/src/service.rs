@@ -245,8 +245,8 @@ fn sample_releases() -> Vec<Release> {
             asset: Some(update::Asset {
                 url: String::new(),
                 size: 11_800_000,
-                checksum_url: None,
-                signature_url: None,
+                checksum_url: Some(String::new()),
+                signature_url: Some(String::new()),
             }),
             version,
         }

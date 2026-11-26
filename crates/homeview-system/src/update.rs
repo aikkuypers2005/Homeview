@@ -102,6 +102,17 @@ pub struct Release {
     pub asset: Option<Asset>,
 }
 
+impl Release {
+    /// True when everything needed to install it is there: the program, its checksum and
+    /// its signature. A release is published a few minutes before its files are, and one
+    /// without them is not worth telling anyone about.
+    pub fn complete(&self) -> bool {
+        self.asset
+            .as_ref()
+            .is_some_and(|asset| asset.checksum_url.is_some() && asset.signature_url.is_some())
+    }
+}
+
 #[derive(Deserialize)]
 struct RawRelease {
     tag_name: String,
@@ -174,11 +185,13 @@ pub struct Offers {
     pub back_to_stable: Option<Release>,
 }
 
-/// Sorts `releases` into what a display running `running` should be offered.
+/// Sorts `releases` into what a display running `running` should be offered. Releases
+/// whose files are not all there yet are left out.
 pub fn offers(running: &Version, releases: &[Release]) -> Offers {
     let newest = |channel: Channel, newer_only: bool| {
         releases
             .iter()
+            .filter(|release| release.complete())
             .filter(|release| release.channel == channel)
             .filter(|release| !newer_only || release.version > *running)
             .max_by(|a, b| a.version.cmp(&b.version))
@@ -546,7 +559,12 @@ mod tests {
             name: format!("Homeview {version}"),
             notes: String::new(),
             published: String::new(),
-            asset: None,
+            asset: Some(Asset {
+                url: "https://x/a".to_string(),
+                size: 1,
+                checksum_url: Some("https://x/a.sha".to_string()),
+                signature_url: Some("https://x/a.sig".to_string()),
+            }),
             version,
         }
     }
@@ -639,6 +657,24 @@ mod tests {
         let finished = offers(&version("0.3.0-beta.2"), &later);
         assert_eq!(finished.stable.unwrap().version, version("0.3.0"));
         assert_eq!(finished.back_to_stable, None);
+    }
+
+    #[test]
+    fn a_release_whose_files_are_still_on_their_way_is_not_offered() {
+        let complete = release("0.2.0");
+        // Published, with nothing uploaded yet.
+        let mut empty = release("0.3.0");
+        empty.asset = None;
+        // The program is there; its signature is not.
+        let mut unsigned = release("0.4.0");
+        unsigned.asset.as_mut().unwrap().signature_url = None;
+        let mut unchecked = release("0.5.0");
+        unchecked.asset.as_mut().unwrap().checksum_url = None;
+        assert!(complete.complete());
+        assert!(!empty.complete() && !unsigned.complete() && !unchecked.complete());
+
+        let found = offers(&version("0.1.0"), &[complete, empty, unsigned, unchecked]);
+        assert_eq!(found.stable.unwrap().version, version("0.2.0"));
     }
 
     // ---- When the night install happens ----
@@ -953,9 +989,11 @@ mod tests {
             Err(UpdateError::KeyNotSetUp)
         );
         // The release has nothing for this device.
+        let mut nothing_here = release("0.2.0");
+        nothing_here.asset = None;
         assert_eq!(
             client("http://127.0.0.1:9")
-                .download(&release("0.2.0"), &key, &into, |_| {})
+                .download(&nothing_here, &key, &into, |_| {})
                 .await,
             Err(UpdateError::NoBuildForThisDevice)
         );
