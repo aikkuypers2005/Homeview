@@ -1,3 +1,4 @@
+use homeview_core::accounts::TextSize;
 use iced::widget::{button, container, text_input};
 use iced::{Background, Border, Color, Font, Shadow, Theme, Vector};
 
@@ -61,7 +62,7 @@ pub mod radius {
     pub const PANEL: f32 = 26.0;
 }
 
-/// Type scale in logical pixels, before the Larger Text multiplier.
+/// Type scale in logical pixels, before the Text Size multiplier.
 pub mod type_scale {
     pub const CAPTION: f32 = 13.0;
     pub const FOOTNOTE: f32 = 14.0;
@@ -85,7 +86,7 @@ pub const SURFACE_RAISED: Color = Color::from_rgb(0.173, 0.173, 0.180);
 pub struct UiAccessSettings {
     pub reduce_motion: bool,
     pub high_contrast: bool,
-    pub large_text: bool,
+    pub text_size: TextSize,
     /// Set fresh every frame.
     pub keyboard: crate::views::keyboard::KeyboardUi,
 }
@@ -95,17 +96,16 @@ impl Default for UiAccessSettings {
         Self {
             reduce_motion: false,
             high_contrast: false,
-            large_text: false,
+            text_size: TextSize::Default,
             keyboard: crate::views::keyboard::KeyboardUi::default(),
         }
     }
 }
 
 impl UiAccessSettings {
-    /// Scales a text size for Larger Text, never going below the 13px legibility floor.
+    /// Scales a text size by the chosen step, never going below the 13px legibility floor.
     pub fn px(self, base: f32) -> f32 {
-        let scale = if self.large_text { 1.15 } else { 1.0 };
-        (base * scale).round().max(13.0)
+        (base * self.text_size.scale()).round().max(13.0)
     }
 }
 
@@ -812,5 +812,30 @@ mod corner_tests {
         }
         // With no radius at all it is a plain rectangle.
         assert_eq!(continuous_corner_distance((0.0, 10.0), SIZE, 0.0), 0.0);
+    }
+
+    #[test]
+    fn text_size_scales_in_three_steps_and_keeps_the_legibility_floor() {
+        let default = UiAccessSettings {
+            text_size: TextSize::Default,
+            ..UiAccessSettings::default()
+        };
+        let medium = UiAccessSettings {
+            text_size: TextSize::Medium,
+            ..UiAccessSettings::default()
+        };
+        let large = UiAccessSettings {
+            text_size: TextSize::Large,
+            ..UiAccessSettings::default()
+        };
+
+        assert_eq!(default.px(20.0), 20.0);
+        assert_eq!(medium.px(20.0), 22.0);
+        assert_eq!(large.px(20.0), 23.0);
+
+        // Even very small base sizes never drop below 13px.
+        assert_eq!(default.px(10.0), 13.0);
+        assert_eq!(medium.px(10.0), 13.0);
+        assert_eq!(large.px(10.0), 13.0);
     }
 }

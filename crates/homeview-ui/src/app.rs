@@ -7,6 +7,7 @@ use homeview_audio::chime::ChimePlayer;
 use homeview_climate::weather_api::WeatherServiceHandle;
 use homeview_core::accounts::{
     AccountStore, GraphicsLevel, IntegrationApp, PairingSession, SystemPreferences, TempUnit,
+    TextSize,
 };
 use homeview_core::config::HomeviewConfig;
 use homeview_core::events::{EventBus, HomeCommand, HomeEvent};
@@ -198,7 +199,7 @@ pub enum Message {
     PreviewChimeSound,
     ToggleReduceMotion,
     ToggleHighContrast,
-    ToggleLargeText,
+    SetTextSize(TextSize),
     OpenLightsFromSettings,
     OpenSpotifyFromSettings,
     OpenSonosFromSettings,
@@ -514,7 +515,7 @@ impl HomeviewApp {
             access: UiAccessSettings {
                 reduce_motion: persisted.reduce_motion,
                 high_contrast: persisted.high_contrast,
-                large_text: persisted.large_text,
+                text_size: persisted.text_size,
                 ..UiAccessSettings::default()
             },
             persisted,
@@ -765,13 +766,15 @@ impl HomeviewApp {
             system: self.prefs.clone(),
             reduce_motion: self.access.reduce_motion,
             high_contrast: self.access.high_contrast,
-            large_text: self.access.large_text,
+            text_size: self.access.text_size,
             weather_cities,
             active_city,
             automatic_updates: self.sys.automatic,
             update_first_seen: self.sys.first_seen.clone(),
             update_asked: self.sys.asked.clone(),
             room_sensor: self.sys.room_sensor.clone(),
+            setup_done: self.persisted.setup_done,
+            language: self.persisted.language.clone(),
         }
     }
 
@@ -845,7 +848,7 @@ impl HomeviewApp {
         self.weather_search_results.clear();
         self.weather_search_pending = query.trim().chars().count() >= 2;
         self.weather_search_query = query.clone();
-        self.weather_service.search_city(query);
+        self.weather_service.search_city(query, "en");
     }
 
     /// Applies a key from the on-screen (or hardware) keyboard to the field being edited.
@@ -1256,9 +1259,9 @@ impl HomeviewApp {
                 self.backlight.record_activity();
                 self.access.high_contrast = !self.access.high_contrast;
             }
-            Message::ToggleLargeText => {
+            Message::SetTextSize(size) => {
                 self.backlight.record_activity();
-                self.access.large_text = !self.access.large_text;
+                self.access.text_size = size;
             }
             Message::OpenLightsFromSettings => {
                 self.backlight.record_activity();
@@ -1824,9 +1827,9 @@ impl HomeviewApp {
                 }
                 self.smoke_test.holds_doorbell = true;
             }
-            "home_large_text" => self.access.large_text = true,
+            "home_large_text" => self.access.text_size = TextSize::Large,
             "weather_large_text" => {
-                self.access.large_text = true;
+                self.access.text_size = TextSize::Large;
                 set_weather(self, 0, 14);
             }
             "home_high_contrast" => self.access.high_contrast = true,

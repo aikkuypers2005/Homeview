@@ -4,6 +4,7 @@ pub mod events;
 pub mod models;
 pub mod prefs_store;
 pub mod qr_portal;
+pub mod region;
 pub mod secrets;
 pub mod setup;
 pub mod simulator;
@@ -158,7 +159,7 @@ mod trust_tests {
 
     use chrono::NaiveDate;
 
-    use super::accounts::{IntegrationApp, SystemPreferences, TempUnit};
+    use super::accounts::{IntegrationApp, SystemPreferences, TempUnit, TextSize};
     use super::prefs_store::PersistedPrefs;
     use super::qr_portal::{
         clean_form, parse_form_urlencoded, CodeCheck, PairingRegistry, CODE_LIFETIME,
@@ -275,7 +276,7 @@ mod trust_tests {
                 brightness_percent: 55,
                 ..SystemPreferences::default()
             },
-            large_text: true,
+            text_size: TextSize::Large,
             weather_cities: SavedLocation::default_presets(),
             active_city: Some("London".into()),
             ..PersistedPrefs::default()
@@ -286,9 +287,11 @@ mod trust_tests {
         assert_eq!(loaded.system.temp_unit, TempUnit::Fahrenheit);
         assert!(!loaded.system.use_24h_time);
         assert_eq!(loaded.system.brightness_percent, 55);
-        assert!(loaded.large_text);
+        assert_eq!(loaded.text_size, TextSize::Large);
         assert_eq!(loaded.active_city.as_deref(), Some("London"));
         assert_eq!(loaded.weather_cities.len(), 5);
+        assert_eq!(loaded.setup_done, None);
+        assert_eq!(loaded.language, None);
 
         // A corrupt file falls back to defaults instead of failing startup.
         std::fs::write(&path, "{ not json").expect("write corrupt file");

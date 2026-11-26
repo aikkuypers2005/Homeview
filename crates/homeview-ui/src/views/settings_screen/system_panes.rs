@@ -1,7 +1,7 @@
 //! The system panes: General, Network, Display & Brightness, Sounds & Chime and
 //! Climate & Sensors. Everything shown is a saved preference or a reading from the hub.
 
-use homeview_core::accounts::{GraphicsLevel, TempUnit};
+use homeview_core::accounts::{GraphicsLevel, TempUnit, TextSize};
 use homeview_core::models::SensorReading;
 use homeview_system::power::PowerAction;
 use iced::widget::{column, row};
@@ -129,11 +129,25 @@ pub(super) fn general<'a>(ctx: Context<'a>) -> Element<'a, Message> {
                         Message::ToggleHighContrast,
                         access,
                     ),
-                    toggle_row(
-                        "Larger Text",
-                        Some("Makes text about 15% larger."),
-                        access.large_text,
-                        Message::ToggleLargeText,
+                    choice_row(
+                        Some("Text Size"),
+                        vec![
+                            (
+                                "Default",
+                                access.text_size == TextSize::Default,
+                                Message::SetTextSize(TextSize::Default),
+                            ),
+                            (
+                                "Medium",
+                                access.text_size == TextSize::Medium,
+                                Message::SetTextSize(TextSize::Medium),
+                            ),
+                            (
+                                "Large",
+                                access.text_size == TextSize::Large,
+                                Message::SetTextSize(TextSize::Large),
+                            ),
+                        ],
                         access,
                     ),
                 ],

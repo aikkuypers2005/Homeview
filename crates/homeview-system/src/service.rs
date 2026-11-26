@@ -11,6 +11,7 @@ use chrono::NaiveDateTime;
 use semver::Version;
 use tokio::sync::mpsc;
 
+use crate::device::{self, TimeZoneError};
 use crate::power::{self, PowerAction, PowerError};
 use crate::setup_page::{self, Page, ServingPage};
 use crate::update::{
@@ -161,6 +162,7 @@ pub enum SystemCommand {
     /// The outcome of the last update has been shown.
     OutcomeSeen,
     Power(PowerAction),
+    SetTimeZone(String),
 }
 
 /// What the app hears back.
@@ -177,6 +179,8 @@ pub enum SystemEvent {
     PhonePage(Option<String>),
     Updates(UpdateStatus),
     PowerFailed(PowerError),
+    TimeZoneSet(String),
+    TimeZoneFailed(TimeZoneError),
 }
 
 /// A handle on the running task.
@@ -443,6 +447,20 @@ impl Worker {
                 }
                 if let Err(error) = power::run(action).await {
                     (self.emit)(SystemEvent::PowerFailed(error));
+                }
+            }
+            SystemCommand::SetTimeZone(name) => {
+                if !device::valid_time_zone(&name) {
+                    (self.emit)(SystemEvent::TimeZoneFailed(TimeZoneError::InvalidName));
+                    return;
+                }
+                if self.sample {
+                    (self.emit)(SystemEvent::TimeZoneSet(name));
+                    return;
+                }
+                match device::set_time_zone(&name).await {
+                    Ok(()) => (self.emit)(SystemEvent::TimeZoneSet(name)),
+                    Err(error) => (self.emit)(SystemEvent::TimeZoneFailed(error)),
                 }
             }
         }
@@ -916,5 +934,22 @@ mod tests {
         let nowhere = UpdateSettings::default();
         let status = UpdateStatus::new(&Version::new(0, 1, 0), &nowhere, false);
         assert!(!status.set_up && !status.can_install);
+    }
+
+    #[tokio::test]
+    async fn sample_service_pretends_valid_time_zones_worked_and_refuses_invalid_ones() {
+        let (service, events) = started();
+
+        service.send(SystemCommand::SetTimeZone("../etc/passwd".into()));
+        heard(&events, |event| {
+            (*event == SystemEvent::TimeZoneFailed(TimeZoneError::InvalidName)).then_some(())
+        })
+        .await;
+
+        service.send(SystemCommand::SetTimeZone("Europe/Amsterdam".into()));
+        heard(&events, |event| {
+            (*event == SystemEvent::TimeZoneSet("Europe/Amsterdam".into())).then_some(())
+        })
+        .await;
     }
 }

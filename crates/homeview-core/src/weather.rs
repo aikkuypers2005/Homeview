@@ -93,6 +93,10 @@ pub struct SavedLocation {
     pub latitude: f64,
     pub longitude: f64,
     pub is_current_location: bool,
+    #[serde(default)]
+    pub time_zone: Option<String>,
+    #[serde(default)]
+    pub country_code: Option<String>,
 }
 
 impl SavedLocation {
@@ -103,6 +107,8 @@ impl SavedLocation {
             latitude: 52.3676,
             longitude: 4.9041,
             is_current_location: true,
+            time_zone: Some("Europe/Amsterdam".into()),
+            country_code: Some("NL".into()),
         }
     }
 
@@ -115,6 +121,8 @@ impl SavedLocation {
                 latitude: 51.9244,
                 longitude: 4.4777,
                 is_current_location: false,
+                time_zone: Some("Europe/Amsterdam".into()),
+                country_code: Some("NL".into()),
             },
             Self {
                 name: "Cupertino".into(),
@@ -122,6 +130,8 @@ impl SavedLocation {
                 latitude: 37.3230,
                 longitude: -122.0322,
                 is_current_location: false,
+                time_zone: Some("America/Los_Angeles".into()),
+                country_code: Some("US".into()),
             },
             Self {
                 name: "London".into(),
@@ -129,6 +139,8 @@ impl SavedLocation {
                 latitude: 51.5072,
                 longitude: -0.1276,
                 is_current_location: false,
+                time_zone: Some("Europe/London".into()),
+                country_code: Some("GB".into()),
             },
             Self {
                 name: "Tokyo".into(),
@@ -136,6 +148,8 @@ impl SavedLocation {
                 latitude: 35.6762,
                 longitude: 139.6503,
                 is_current_location: false,
+                time_zone: Some("Asia/Tokyo".into()),
+                country_code: Some("JP".into()),
             },
         ]
     }
@@ -612,5 +626,36 @@ pub fn build_simulated_weather_at(
         ),
         live_from_network: false,
         updated_at: now.format("%H:%M").to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_location_from_older_file_loads_without_time_zone_or_country_code() {
+        let older = r#"{
+            "name": "Amsterdam",
+            "region_or_country": "Netherlands",
+            "latitude": 52.3676,
+            "longitude": 4.9041,
+            "is_current_location": true
+        }"#;
+        let loc: SavedLocation = serde_json::from_str(older).expect("parse older SavedLocation");
+        assert_eq!(loc.name, "Amsterdam");
+        assert_eq!(loc.time_zone, None);
+        assert_eq!(loc.country_code, None);
+    }
+
+    #[test]
+    fn saved_location_preserves_time_zone_and_country_code_when_saved_and_loaded() {
+        let original = SavedLocation::default_amsterdam();
+        assert_eq!(original.time_zone.as_deref(), Some("Europe/Amsterdam"));
+        assert_eq!(original.country_code.as_deref(), Some("NL"));
+
+        let json = serde_json::to_string(&original).expect("serialize SavedLocation");
+        let restored: SavedLocation = serde_json::from_str(&json).expect("parse SavedLocation");
+        assert_eq!(restored, original);
     }
 }

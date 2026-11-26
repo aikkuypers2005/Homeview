@@ -254,6 +254,10 @@ impl HomeviewApp {
                 self.sys.note_offer();
             }
             SystemEvent::PowerFailed(error) => self.tell("That Did Not Work", error.to_string()),
+            SystemEvent::TimeZoneSet(_) => {}
+            SystemEvent::TimeZoneFailed(error) => {
+                tracing::warn!("Could not set time zone: {error}");
+            }
         }
     }
 

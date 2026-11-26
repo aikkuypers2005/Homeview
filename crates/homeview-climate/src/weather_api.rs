@@ -26,7 +26,7 @@ pub struct WeatherServiceHandle {
 enum WeatherCmd {
     SelectCity(SavedLocation),
     RemoveCity(String),
-    SearchCity(String),
+    SearchCity { query: String, language: String },
     Refresh,
 }
 
@@ -72,10 +72,10 @@ impl WeatherServiceHandle {
             poll_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             poll_interval.tick().await; // the first tick fires immediately
 
-            let mut pending_search: Option<(String, tokio::time::Instant)> = None;
+            let mut pending_search: Option<(String, String, tokio::time::Instant)> = None;
 
             loop {
-                let search_deadline = pending_search.as_ref().map(|(_, at)| *at);
+                let search_deadline = pending_search.as_ref().map(|(_, _, at)| *at);
                 let search_timer = async move {
                     match search_deadline {
                         Some(at) => tokio::time::sleep_until(at).await,
@@ -108,7 +108,7 @@ impl WeatherServiceHandle {
                                     )));
                                 }
                             }
-                            WeatherCmd::SearchCity(query) => {
+                            WeatherCmd::SearchCity { query, language } => {
                                 let q = query.trim().to_string();
                                 if q.chars().count() < 2 {
                                     pending_search = None;
@@ -118,7 +118,7 @@ impl WeatherServiceHandle {
                                     });
                                 } else {
                                     let at = tokio::time::Instant::now() + SEARCH_DEBOUNCE;
-                                    pending_search = Some((q, at));
+                                    pending_search = Some((q, language, at));
                                 }
                             }
                             WeatherCmd::Refresh => {
@@ -131,9 +131,9 @@ impl WeatherServiceHandle {
                         }
                     }
                     _ = search_timer => {
-                        if let Some((q, _)) = pending_search.take() {
+                        if let Some((q, language, _)) = pending_search.take() {
                             let results = if enable_network {
-                                match search_open_meteo_cities(&http, &q).await {
+                                match search_open_meteo_cities(&http, &q, &language).await {
                                     Ok(list) if !list.is_empty() => list,
                                     _ => filter_saved_cities(&saved, &q),
                                 }
@@ -168,8 +168,11 @@ impl WeatherServiceHandle {
         let _ = self.tx.send(WeatherCmd::RemoveCity(name));
     }
 
-    pub fn search_city(&self, query: String) {
-        let _ = self.tx.send(WeatherCmd::SearchCity(query));
+    pub fn search_city(&self, query: String, language: &str) {
+        let _ = self.tx.send(WeatherCmd::SearchCity {
+            query,
+            language: language.to_string(),
+        });
     }
 
     pub fn refresh(&self) {
@@ -244,30 +247,51 @@ pub async fn fetch_open_meteo_report(
     parse_open_meteo_json(&raw, location, saved_locations)
 }
 
-pub async fn search_open_meteo_cities(
-    http: &reqwest::Client,
-    query: &str,
-) -> anyhow::Result<Vec<SavedLocation>> {
-    let encoded: String = query
+fn percent_encode_query(value: &str) -> String {
+    value
         .bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' => (b as char).to_string(),
             b' ' => "+".to_string(),
             _ => format!("%{b:02X}"),
         })
-        .collect();
+        .collect()
+}
 
-    let url = format!(
-        "https://geocoding-api.open-meteo.com/v1/search?name={encoded}&count=5&language=en&format=json"
-    );
+fn city_search_url(query: &str, language: &str) -> String {
+    let encoded_query = percent_encode_query(query);
+    let lang = if language.trim().is_empty() {
+        "en"
+    } else {
+        language.trim()
+    };
+    let encoded_lang = percent_encode_query(lang);
+    format!(
+        "https://geocoding-api.open-meteo.com/v1/search?name={encoded_query}&count=5&language={encoded_lang}&format=json"
+    )
+}
 
-    let resp = http
+pub async fn search_open_meteo_cities(
+    http: &reqwest::Client,
+    query: &str,
+    language: &str,
+) -> anyhow::Result<Vec<SavedLocation>> {
+    let url = city_search_url(query, language);
+
+    let raw = http
         .get(&url)
         .send()
         .await?
         .error_for_status()?
-        .json::<GeoSearchResponse>()
+        .text()
         .await?;
+
+    parse_open_meteo_city_search(&raw)
+}
+
+pub fn parse_open_meteo_city_search(raw: &str) -> anyhow::Result<Vec<SavedLocation>> {
+    let resp: GeoSearchResponse =
+        serde_json::from_str(raw).context("invalid Open-Meteo city search JSON")?;
 
     let list = resp
         .results
@@ -286,6 +310,8 @@ pub async fn search_open_meteo_cities(
                 latitude: item.latitude,
                 longitude: item.longitude,
                 is_current_location: false,
+                time_zone: item.timezone.filter(|s| !s.trim().is_empty()),
+                country_code: item.country_code.filter(|s| !s.trim().is_empty()),
             }
         })
         .collect();
@@ -305,6 +331,8 @@ struct GeoCityItem {
     longitude: f64,
     country: Option<String>,
     admin1: Option<String>,
+    country_code: Option<String>,
+    timezone: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -646,4 +674,86 @@ fn extract_hour(iso: &str) -> u32 {
         .and_then(|(_, t)| t.get(0..2))
         .and_then(|h| h.parse::<u32>().ok())
         .unwrap_or(12)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn city_search_parses_time_zone_and_country_code_from_realistic_answer() {
+        let raw = r#"{
+            "results": [
+                {
+                    "id": 2759794,
+                    "name": "Amsterdam",
+                    "latitude": 52.37403,
+                    "longitude": 4.88969,
+                    "elevation": 14.0,
+                    "feature_code": "PPLC",
+                    "country_code": "NL",
+                    "admin1_id": 2749879,
+                    "timezone": "Europe/Amsterdam",
+                    "population": 741636,
+                    "country_id": 2750405,
+                    "country": "Netherlands",
+                    "admin1": "North Holland"
+                },
+                {
+                    "id": 5107152,
+                    "name": "Amsterdam",
+                    "latitude": 42.93869,
+                    "longitude": -74.18819,
+                    "country_code": "US",
+                    "timezone": "America/New_York",
+                    "country": "United States",
+                    "admin1": "New York"
+                },
+                {
+                    "id": 9999999,
+                    "name": "Remote Island",
+                    "latitude": 1.0,
+                    "longitude": 2.0
+                }
+            ],
+            "generationtime_ms": 0.42
+        }"#;
+
+        let cities = parse_open_meteo_city_search(raw).expect("parse city search JSON");
+        assert_eq!(cities.len(), 3);
+
+        assert_eq!(cities[0].name, "Amsterdam");
+        assert_eq!(cities[0].region_or_country, "North Holland, Netherlands");
+        assert!((cities[0].latitude - 52.37403).abs() < 1e-5);
+        assert!((cities[0].longitude - 4.88969).abs() < 1e-5);
+        assert!(!cities[0].is_current_location);
+        assert_eq!(cities[0].time_zone.as_deref(), Some("Europe/Amsterdam"));
+        assert_eq!(cities[0].country_code.as_deref(), Some("NL"));
+
+        assert_eq!(cities[1].region_or_country, "New York, United States");
+        assert_eq!(cities[1].time_zone.as_deref(), Some("America/New_York"));
+        assert_eq!(cities[1].country_code.as_deref(), Some("US"));
+
+        assert_eq!(cities[2].name, "Remote Island");
+        assert_eq!(cities[2].region_or_country, "");
+        assert_eq!(cities[2].time_zone, None);
+        assert_eq!(cities[2].country_code, None);
+
+        // Open-Meteo omits the results key altogether when nothing matches.
+        let empty = parse_open_meteo_city_search(r#"{"generationtime_ms": 0.2}"#)
+            .expect("parse empty search JSON");
+        assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn city_search_url_passes_the_requested_language() {
+        assert_eq!(
+            city_search_url("Den Haag", "nl"),
+            "https://geocoding-api.open-meteo.com/v1/search?name=Den+Haag&count=5&language=nl&format=json"
+        );
+        assert_eq!(
+            city_search_url("Amsterdam", ""),
+            "https://geocoding-api.open-meteo.com/v1/search?name=Amsterdam&count=5&language=en&format=json"
+        );
+    }
 }

@@ -359,6 +359,26 @@ pub enum GraphicsLevel {
     Reduced,
 }
 
+/// How large text is drawn across the display.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TextSize {
+    #[default]
+    Default,
+    Medium,
+    Large,
+}
+
+impl TextSize {
+    /// Multiplier applied to base font sizes.
+    pub fn scale(self) -> f32 {
+        match self {
+            Self::Default => 1.0,
+            Self::Medium => 1.08,
+            Self::Large => 1.15,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SystemPreferences {
