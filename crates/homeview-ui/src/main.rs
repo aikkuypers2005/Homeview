@@ -64,6 +64,7 @@ fn main() -> iced::Result {
     let flags = RunFlags {
         start_screen,
         script,
+        script_only: value_of("--only"),
         demo: args.iter().any(|a| a == "--demo"),
         capture: args
             .iter()

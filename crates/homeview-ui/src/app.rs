@@ -224,6 +224,8 @@ pub struct RunFlags {
     pub start_screen: Option<ActiveScreen>,
     /// `--filmstrip DIR` or `--bench FILE`: run every transition by script and exit.
     pub script: Option<ScriptKind>,
+    /// `--only TEXT`: the scripted run keeps just the transitions whose names contain TEXT.
+    pub script_only: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -459,7 +461,10 @@ impl HomeviewApp {
             persisted,
             weather_synced: false,
             osk_enabled: flags.osk.unwrap_or(cfg!(target_os = "linux")) || flags.script.is_some(),
-            script: flags.script.clone().map(script::ScriptRun::new),
+            script: flags
+                .script
+                .clone()
+                .map(|kind| script::ScriptRun::new(kind, flags.script_only.as_deref())),
             flags,
             camera_preview_on: false,
             osk: KeyboardState::default(),

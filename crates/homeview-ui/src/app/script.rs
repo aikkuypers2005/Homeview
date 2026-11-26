@@ -166,15 +166,20 @@ pub struct ScriptRun {
 }
 
 impl ScriptRun {
-    pub fn new(kind: ScriptKind) -> Self {
+    /// `only` keeps just the transitions whose names contain that text.
+    pub fn new(kind: ScriptKind, only: Option<&str>) -> Self {
         source::enable_script();
+        let mut steps = steps();
+        if let Some(only) = only {
+            steps.retain(|step| step.name.contains(only));
+        }
         match kind {
             ScriptKind::Filmstrip(_) => clock::use_manual(),
             ScriptKind::Bench(_) => probe::enable(),
         }
         Self {
             kind,
-            steps: steps(),
+            steps,
             step: 0,
             phase: Phase::Settle(SETTLE_FRAMES),
             shot: 0,

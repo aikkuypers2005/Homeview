@@ -35,6 +35,7 @@ cargo run -p homeview-ui
 | `--smoke-test-dir <dir>` | Draw every screen of the sample home once, save a PNG of each to `<dir>`, and exit. Add `--smoke-only <text>` to keep only the screens whose names contain `<text>`. |
 | `--filmstrip <dir>` | Run every transition of the sample home and save sixteen frames of each as one picture, exactly as a 60-frames-a-second screen would show them. |
 | `--bench <file>` | Run every transition in real time and write how evenly its frames arrived. |
+| `--only <text>` | With `--filmstrip` or `--bench`: keep only the transitions whose names contain `<text>` (for example `spotify`). |
 
 Copy `config/homeview.example.toml` to `config/homeview.toml` to change the display size and
 first-run defaults.
