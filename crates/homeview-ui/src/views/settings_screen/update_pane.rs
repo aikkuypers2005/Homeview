@@ -193,9 +193,8 @@ pub(super) fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
             group(
                 vec![note_row(
                     Some("Updates Are Not Set Up"),
-                    "Homeview does not know where its updates come from yet. A version installed \
-                     from a GitHub release knows by itself; for one you built, name the \
-                     repository in config/homeview.toml.",
+                    "This copy of Homeview was built by hand and does not know where its \
+                     updates come from. A version installed from a GitHub release does.",
                     access,
                 )],
                 access,

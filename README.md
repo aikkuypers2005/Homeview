@@ -1,5 +1,7 @@
 # Homeview
 
+<img src="assets/logo/homeview-180.png" width="96" alt="The Homeview logo: a house with a screen in it">
+
 A full-screen smart-home touch interface written in Rust (`iced` + `wgpu`), designed for a
 10.1" 1920×1200 touchscreen on a Raspberry Pi 4 and developed on Windows.
 
@@ -15,7 +17,10 @@ A full-screen smart-home touch interface written in Rust (`iced` + `wgpu`), desi
 | Preferences (units, clock, brightness, chime, accessibility, graphics level, saved cities) | **Saved** to `config/preferences.json` and restored at start. |
 | Home Screen | The forecast and the lights share the left half, one above the other; every light of every make (Hue and WiZ) is on the one lights card. The room's temperature takes the right half. |
 | Movement | Cards and apps grow out of the button that was tapped and shrink back into it, on springs that can be interrupted at any moment. Lists carry on when flicked and stretch at their ends. See [How it moves](#how-it-moves). |
-| Raspberry Pi | Service files are in `deploy/`. **Not yet run on a Pi**: touch, the backlight, blur and speed there are unverified. |
+| Wi-Fi | Chosen on the display: pick a network and type its password, or scan a QR code and do it on your phone. Written for NetworkManager, which Raspberry Pi OS uses. Its answers are read by code tested on written-out examples. **Not yet tried on a Pi.** On Windows the pane shows the connection and changes nothing. See [Wi-Fi](#wi-fi). |
+| Software Update | New versions come from this project's GitHub releases, in a Stable and an Experimental channel, and are only installed if they are signed with your key. A version that will not start is replaced by the one before it. Tested against a local stand-in for GitHub. **Not yet installed on a Pi, and the release workflow has not run on GitHub yet.** See [Software Update](#software-update). |
+| The display's name, Restart, Shut Down | Under Settings → General. Restart and Shut Down ask first. **Not yet tried on a Pi.** |
+| Raspberry Pi | Service and permission files are in `deploy/`. **Not yet run on a Pi**: touch, the backlight, blur, speed, Wi-Fi, updates and restarting there are unverified. |
 
 Until something is set up, its place on the Home Screen says what to do instead of showing
 sample data. To look around without any devices, start with `--demo`.
@@ -29,7 +34,7 @@ cargo run -p homeview-ui
 | Flag | Effect |
 |---|---|
 | `--fullscreen` | Start full screen (kiosk). |
-| `--demo` | Show a sample home instead of connecting to real devices. Nothing is saved. |
+| `--demo` | Show a sample home instead of connecting to real devices. Wi-Fi and Software Update show sample networks and versions and change nothing. Nothing is saved. |
 | `--osk` / `--no-osk` | Force the on-screen keyboard on or off. It is on by default on Linux, where the panel has no keyboard. |
 | `--start-screen weather\|settings` | Open on that screen. |
 | `--capture <file>` | Save one picture of the real screen after five seconds, and exit. |
@@ -58,6 +63,82 @@ screen is open. Every request must carry the code from the QR. Codes last 10 min
 discarded after five wrong attempts. The connection is plain HTTP on your local network.
 **No password is ever asked for or stored by Homeview.**
 
+## Wi-Fi
+
+**Settings → Wi-Fi** lists the networks in range. There are two ways to join one:
+
+- **On the display.** Tap the network, type its password on the on-screen keyboard and tap
+  Join. (Shift twice keeps capitals on; `123` and then `#+=` reach the symbols.)
+- **From your phone.** Tap **Set Up from Your Phone** and point the phone's camera at the QR
+  code. It opens a page, served by the display on port 8901, where you choose the network and
+  type the password on the phone.
+
+A display with no network at all cannot be reached by a phone. In that case it opens a small
+network of its own, called *Homeview Setup*, with a random password, and shows two codes: the
+first makes the phone join that network, the second opens the page. The setup network closes
+as soon as the display has joined yours, when the card is closed, or after ten minutes.
+
+Tap the connected network to see its details or to forget it. "Other…" joins a network that
+does not announce its name.
+
+The password is handed straight to NetworkManager, which keeps it. Homeview does not store
+it, write it to a log or put it on a command line. The phone page answers only requests that
+carry the six-digit code inside the QR code, and closes after five wrong codes. Like the
+device pages it is plain HTTP, on your own network or on the setup network.
+
+## Software Update
+
+**Settings → General → Software Update** has two tabs.
+
+- **Stable.** When a new Stable version is published the display asks once, *Update Now* or
+  *Later*, and a red badge stays on Settings until it is installed. With **Automatic
+  Updates** switched on, a version that has waited a day installs itself at 02:00 by the
+  display's own clock, provided nobody has touched the display for ten minutes. Automatic
+  Updates is off unless you switch it on.
+- **Experimental.** Versions for trying things out. They appear only on this tab: no
+  question, no badge, and they are never installed by themselves. A display running one is
+  offered **Go Back to Stable**.
+
+An update is downloaded, compared with its checksum and checked against the signing key that
+is built into Homeview. Only then does it replace the running program, and the display
+restarts into it a few seconds later. If the new version has not stayed up for a minute by
+its third start, the previous version is put back and Settings says so.
+
+### Publishing an update
+
+Once:
+
+1. Put the project on GitHub as a **public** repository and push it. Then write its address
+   on the `repository` line of `Cargo.toml` (`https://github.com/<you>/<name>`), so that a
+   version you build yourself also knows where its updates are.
+2. Make the signing key:
+   ```powershell
+   cargo run -p homeview-system --example signing_key
+   ```
+   This writes two things. `homeview-signing.key` is the private half: keep a copy somewhere
+   safe and never share it (Git ignores it). `deploy/update-key.pub` gets the public half:
+   commit it. **Displays only accept updates signed with this key. If the private half is
+   lost, displays already in use can no longer be updated from GitHub.**
+3. Give GitHub the private half, so that it can sign releases:
+   ```powershell
+   gh secret set HOMEVIEW_SIGNING_KEY < homeview-signing.key
+   ```
+   (or on github.com: Settings → Secrets and variables → Actions → New repository secret).
+
+For each update, with everything committed:
+
+```powershell
+.\scripts\release.ps1 0.2.0 -Notes "Wi-Fi can be set up on the display.", "Software Update."
+```
+
+A plain number such as `0.2.0` is a Stable version; one with a suffix, such as
+`0.3.0-beta.1`, is an Experimental version. The notes are what the display shows next to the
+update. The script sets the version number, commits, tags and pushes. GitHub then builds
+Homeview for the Raspberry Pi, signs it and publishes the release
+(`.github/workflows/release.yml`); the display finds it the next time it checks, which is
+once a day and whenever Software Update is opened. Add `-DryRun` to see what the script would
+do without pushing.
+
 ## Files Homeview writes
 
 | File | Contents |
@@ -67,6 +148,9 @@ discarded after five wrong attempts. The connection is plain HTTP on your local 
 | `config/secrets.json` | Keys that let Homeview talk to those devices (the Hue Bridge key, Spotify tokens). Treat it like a password file. |
 
 All three are ignored by Git.
+
+On the Raspberry Pi an update also leaves `homeview.previous` (the version before, kept as a
+spare) and short `update-…` notes beside the program in `/opt/homeview`.
 
 ## How it moves
 
@@ -109,6 +193,7 @@ cargo fmt --all -- --check
 cargo test --workspace
 cargo run -p homeview-ui -- --smoke-test-dir target/smoke-shots
 cargo run -p homeview-ui -- --filmstrip target/film
+.\scripts\make-logo.ps1
 ```
 
 The smoke run captures all screens, cards, the doorbell, the on-screen keyboard, and the
@@ -118,12 +203,20 @@ uses the sample home with fixed data, opens no network port and leaves saved set
 `cargo run` builds with optimisation (see `[profile.dev]` in `Cargo.toml`), so the app runs
 at a realistic speed while developing. The first build takes a few minutes.
 
+The logo is drawn by the display from the numbers in
+[`crates/homeview-ui/src/widgets/logo.rs`](crates/homeview-ui/src/widgets/logo.rs);
+`scripts/make-logo.ps1` draws the same numbers into the files in `assets/logo` that the phone
+pages, the window and this page use. To look at the Wi-Fi phone page in a browser, run
+`cargo test -p homeview-system -- --ignored written_out` and open the files it writes to
+`target/phone_pages`.
+
 Workspace layout:
 
 | Crate | Purpose |
 |---|---|
 | `homeview-core` | Models, events, the sample home, weather model, preferences, phone setup page. |
 | `homeview-hub` | Runs the real devices: discovery, setup, and keeping the screen up to date. |
+| `homeview-system` | What reaches the computer itself: Wi-Fi, software updates, restarting, the Wi-Fi phone page. Its `examples/` hold the two tools for signing releases. |
 | `homeview-lighting`, `homeview-audio`, `homeview-cameras`, `homeview-climate` | Clients for Hue and WiZ; Sonos, Spotify and the chime; Eufy and RTSP; Open-Meteo and DS18B20. |
 | `homeview-ui` | The application. `src/motion` holds the springs, the stage that runs transitions, and the scrolling list; `src/compositor` holds the pictures and blur. |
 | `vendor/iced_wgpu` | The patched renderer (not a workspace member). |
@@ -133,18 +226,37 @@ Font License (`crates/homeview-ui/assets/fonts/Inter-LICENSE.txt`).
 
 ## Deploying to a Raspberry Pi 4
 
-These steps are written but have not been exercised on a Pi yet.
+These steps are written but have not been exercised on a Pi yet. They assume 64-bit
+Raspberry Pi OS 12 (Bookworm), which manages its network with NetworkManager, and the user
+`pi`. Run them on the Pi, in a copy of this project (for the files in `deploy/`).
 
-1. Cross-compile for 64-bit Raspberry Pi OS (`.cargo/config.toml` tunes the build for the
-   Pi 4's processor):
+1. Get the program. The easiest is the newest release, which already knows where its updates
+   come from:
+   ```bash
+   curl -L -o homeview.gz https://github.com/<you>/<name>/releases/latest/download/homeview-aarch64.gz
+   gunzip homeview.gz
+   ```
+   Or build it on your computer (`.cargo/config.toml` tunes the build for the Pi 4's
+   processor) and copy `target/aarch64-unknown-linux-gnu/release/homeview` over:
    ```bash
    cross build --release -p homeview-ui --target aarch64-unknown-linux-gnu
    ```
-2. Copy `target/aarch64-unknown-linux-gnu/release/homeview` and `config/` to `/opt/homeview/`.
-3. Install the kiosk service and the backlight rule from `deploy/`:
+2. Put it in `/opt/homeview`, together with the script that guards updates. The folder
+   belongs to the user Homeview runs as, because Homeview replaces its own program when it
+   updates:
+   ```bash
+   sudo mkdir -p /opt/homeview/config
+   sudo install -m 755 homeview /opt/homeview/homeview
+   sudo install -m 755 deploy/homeview-guard.sh /opt/homeview/homeview-guard.sh
+   sudo chown -R pi:pi /opt/homeview
+   ```
+3. Install the kiosk service, the backlight rule, and the two rules that let Homeview choose
+   the Wi-Fi network and restart or shut down the display:
    ```bash
    sudo apt install cage ffmpeg
    sudo cp deploy/99-backlight.rules /etc/udev/rules.d/
+   sudo cp deploy/50-homeview-network.rules deploy/50-homeview-power.rules /etc/polkit-1/rules.d/
+   sudo systemctl restart polkit
    sudo cp deploy/homeview.service /etc/systemd/system/
    sudo systemctl enable --now homeview.service
    ```
@@ -159,3 +271,11 @@ These steps are written but have not been exercised on a Pi yet.
 The service asks for the Pi's Vulkan driver, which is the one that can blur what is behind
 cards. If the screen stays black, change `WGPU_BACKEND=vulkan` to `gl` in
 `/etc/systemd/system/homeview.service`.
+
+Things to try first on a real Pi, because they could only be tested against stand-ins here:
+
+- Join a network by typing, forget it, and join again from a phone with the QR codes
+  (including the *Homeview Setup* network, with the display on no network at all).
+- Publish a Stable release, see the question and the badge, and tap *Update Now*.
+- Publish an Experimental release, install it from its tab, then *Go Back to Stable*.
+- Restart and Shut Down from Settings → General.
