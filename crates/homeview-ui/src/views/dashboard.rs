@@ -11,6 +11,7 @@ use iced::{mouse, Alignment, Background, Color, Element, Length, Padding, Point,
 use iced::{Renderer, Theme};
 
 use crate::app::Message;
+use crate::compositor::material::material;
 use crate::theme::{self, space, type_scale, UiAccessSettings};
 use crate::views::settings_screen::SettingsPane;
 use crate::widgets::icon::{icon, weather_condition_icon, IconKind};
@@ -23,6 +24,8 @@ use crate::widgets::weather_gauges::TempRangeBar;
 const HOME_FORECAST_DAYS: usize = 7;
 /// Hours shown in the Home Screen hourly strip.
 const HOME_HOURLY_SLOTS: usize = 6;
+/// Names the Dock's blurred surface among the materials on screen.
+const DOCK_MATERIAL: u64 = 0xD0C4;
 /// Longest track title shown in the header pill before it is cut short.
 const PILL_TITLE_CHARS: usize = 26;
 
@@ -1125,11 +1128,12 @@ fn bottom_dock<'a>(access: UiAccessSettings) -> Element<'a, Message> {
     .spacing(space::L)
     .align_y(Alignment::Center);
 
-    container(
-        container(dock_row)
-            .padding([space::M, space::L])
-            .style(theme::dock_frosted_pill(access.high_contrast)),
-    )
+    container(material(
+        DOCK_MATERIAL,
+        theme::radius::PANEL,
+        theme::SURFACE_ELEVATED,
+        container(dock_row).padding([space::M, space::L]),
+    ))
     .width(Length::Fill)
     .center_x(Length::Fill)
     .into()

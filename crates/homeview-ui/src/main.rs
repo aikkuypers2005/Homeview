@@ -1,5 +1,7 @@
 mod app;
 mod backlight;
+mod compositor;
+mod motion;
 mod theme;
 mod views;
 mod widgets;

@@ -1,0 +1,690 @@
+//! Pictures on the graphics chip.
+//!
+//! iOS runs its transitions on snapshots: it photographs a panel once and then moves, scales,
+//! fades and blurs that picture. This module does the same on top of the toolkit. A widget
+//! asks for three kinds of work while it draws:
+//!
+//! - [`capture`]: copy part of the frame drawn so far into a picture;
+//! - [`blur`]: make a blurred, eighth-size copy of a picture;
+//! - [`composite`] and [`shadow`]: draw a picture (or a soft shadow) back onto the frame.
+//!
+//! Reading the frame needs the patched renderer in `vendor/iced_wgpu` and a graphics driver
+//! that allows it. [`available`] says whether it works here; callers must have a fallback.
+
+pub mod material;
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use bytemuck::{Pod, Zeroable};
+use iced::widget::shader::{wgpu, Primitive, Storage, Viewport};
+use iced::{Color, Rectangle, Renderer};
+use iced_wgpu::frame::FrameSource;
+use iced_wgpu::primitive::Renderer as _;
+
+/// How many times a picture is halved before it is blurred. Three halvings spread a nine-tap
+/// blur over about 70 pixels, close to the heavy blur behind iOS cards.
+const BLUR_HALVINGS: u32 = 3;
+/// Pictures and settings nobody has used for this long are thrown away.
+const UNUSED_AFTER: Duration = Duration::from_secs(8);
+
+/// True when the frame can be read, so snapshots, fades and blur work.
+pub fn available() -> bool {
+    iced_wgpu::frame::window_frames_readable()
+}
+
+/// Names one picture. Reusing a name replaces the picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Slot(pub u64);
+
+/// How a picture is drawn by [`composite`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Look {
+    /// The part of the picture to draw, as fractions of its size: left, top, right, bottom.
+    pub crop: [f32; 4],
+    pub opacity: f32,
+    /// Corner radius of the drawn rectangle in logical pixels.
+    pub corner_radius: f32,
+    /// A colour laid over the picture, and how strongly (0 to 1).
+    pub wash: Color,
+    pub wash_amount: f32,
+    /// 1 leaves colours alone; more makes them richer, as Apple's materials do.
+    pub saturation: f32,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            crop: [0.0, 0.0, 1.0, 1.0],
+            opacity: 1.0,
+            corner_radius: 0.0,
+            wash: Color::BLACK,
+            wash_amount: 0.0,
+            saturation: 1.0,
+        }
+    }
+}
+
+/// Copies `region` of the frame drawn so far into `slot`. `done`, when given, is set once
+/// the copy has really been made.
+pub fn capture(
+    renderer: &mut Renderer,
+    region: Rectangle,
+    slot: Slot,
+    done: Option<&Arc<AtomicBool>>,
+) {
+    renderer.draw_primitive(
+        region,
+        Op::Capture {
+            slot,
+            done: done.cloned(),
+        },
+    );
+}
+
+/// Blurs the picture in `from` into `to`. `window` is the whole window.
+pub fn blur(renderer: &mut Renderer, window: Rectangle, from: Slot, to: Slot) {
+    renderer.draw_primitive(window, Op::Blur { from, to });
+}
+
+/// Draws the picture in `slot` into `dest`. `key` must differ between two drawings of the
+/// same picture in one frame.
+pub fn composite(renderer: &mut Renderer, dest: Rectangle, slot: Slot, key: u64, look: Look) {
+    if dest.width <= 0.0 || dest.height <= 0.0 || look.opacity <= 0.0 {
+        return;
+    }
+    renderer.draw_primitive(dest, Op::Composite { slot, key, look });
+}
+
+/// Draws a soft shadow around a rounded rectangle `rect`.
+pub fn shadow(
+    renderer: &mut Renderer,
+    rect: Rectangle,
+    corner_radius: f32,
+    spread: f32,
+    opacity: f32,
+    key: u64,
+) {
+    if opacity <= 0.0 || spread <= 0.0 {
+        return;
+    }
+    renderer.draw_primitive(
+        rect.expand(spread),
+        Op::Shadow {
+            corner_radius,
+            spread,
+            opacity,
+            key,
+        },
+    );
+}
+
+#[derive(Debug)]
+enum Op {
+    Capture {
+        slot: Slot,
+        done: Option<Arc<AtomicBool>>,
+    },
+    Blur {
+        from: Slot,
+        to: Slot,
+    },
+    Composite {
+        slot: Slot,
+        key: u64,
+        look: Look,
+    },
+    Shadow {
+        corner_radius: f32,
+        spread: f32,
+        opacity: f32,
+        key: u64,
+    },
+}
+
+/// The block of numbers handed to `compositor.wgsl`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct Params {
+    dest: [f32; 4],
+    src: [f32; 4],
+    shape: [f32; 4],
+    wash: [f32; 4],
+    extra: [f32; 4],
+}
+
+const WHOLE_TARGET: [f32; 4] = [-1.0, 1.0, 1.0, -1.0];
+const WHOLE_PICTURE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+const MODE_COPY: f32 = 0.0;
+const MODE_BLUR: f32 = 1.0;
+const MODE_SHADOW: f32 = 2.0;
+/// A corner radius below zero tells the shader not to mask at all.
+const UNMASKED: f32 = -1.0;
+
+impl Params {
+    /// A plain copy of `src` (in texture coordinates) over the whole target.
+    fn copy(src: [f32; 4]) -> Self {
+        Self {
+            dest: WHOLE_TARGET,
+            src,
+            shape: [1.0, 1.0, UNMASKED, 1.0],
+            wash: [0.0; 4],
+            extra: [MODE_COPY, 1.0, 0.0, 0.0],
+        }
+    }
+
+    /// One pass of the blur over the whole target, stepping by `step` texture coordinates.
+    fn blur(step: [f32; 2]) -> Self {
+        Self {
+            extra: [MODE_BLUR, 1.0, step[0], step[1]],
+            ..Self::copy(WHOLE_PICTURE)
+        }
+    }
+}
+
+/// Converts a rectangle in physical pixels to clip space for a target of `size`.
+fn to_clip(rect: Rectangle, size: (u32, u32)) -> [f32; 4] {
+    let (w, h) = (size.0.max(1) as f32, size.1.max(1) as f32);
+    [
+        rect.x / w * 2.0 - 1.0,
+        1.0 - rect.y / h * 2.0,
+        (rect.x + rect.width) / w * 2.0 - 1.0,
+        1.0 - (rect.y + rect.height) / h * 2.0,
+    ]
+}
+
+struct Picture {
+    view: wgpu::TextureView,
+    bind_group: wgpu::BindGroup,
+    size: (u32, u32),
+    used: Instant,
+    // Kept so the texture lives as long as its view.
+    _texture: wgpu::Texture,
+}
+
+struct Setting {
+    buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    used: Instant,
+}
+
+/// Everything this module keeps on the graphics chip.
+struct Gpu {
+    format: wgpu::TextureFormat,
+    /// Overwrites the target. Used between pictures.
+    replace: wgpu::RenderPipeline,
+    /// Blends over the target. Used onto the frame.
+    blend: wgpu::RenderPipeline,
+    settings_layout: wgpu::BindGroupLayout,
+    pictures: HashMap<u64, Picture>,
+    settings: HashMap<u64, Setting>,
+    last_cleanup: Instant,
+}
+
+/// Mixes a name with a purpose so one picture can own several settings and helpers.
+fn derived(base: u64, purpose: u64) -> u64 {
+    base.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ purpose.wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
+}
+
+/// Key of the single 1×1 picture bound when a draw does not sample anything.
+const BLANK: u64 = u64::MAX;
+
+impl Gpu {
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, source: &FrameSource) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("homeview compositor shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/compositor.wgsl").into()),
+        });
+        let settings_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("homeview compositor settings layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("homeview compositor pipeline layout"),
+            bind_group_layouts: &[&source.layout, &settings_layout],
+            push_constant_ranges: &[],
+        });
+        let pipeline = |label, blend| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: "vs_main",
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: "fs_main",
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(blend),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview: None,
+            })
+        };
+        Self {
+            format,
+            replace: pipeline("homeview compositor replace", wgpu::BlendState::REPLACE),
+            blend: pipeline("homeview compositor blend", wgpu::BlendState::ALPHA_BLENDING),
+            settings_layout,
+            pictures: HashMap::new(),
+            settings: HashMap::new(),
+            last_cleanup: Instant::now(),
+        }
+    }
+
+    /// Makes sure the picture `key` exists with `size`, creating or replacing it if not.
+    fn ensure_picture(
+        &mut self,
+        device: &wgpu::Device,
+        source: &FrameSource,
+        key: u64,
+        size: (u32, u32),
+    ) {
+        let size = (size.0.max(1), size.1.max(1));
+        if let Some(picture) = self.pictures.get_mut(&key) {
+            if picture.size == size {
+                picture.used = Instant::now();
+                return;
+            }
+        }
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("homeview compositor picture"),
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("homeview compositor picture"),
+            layout: &source.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&source.sampler),
+                },
+            ],
+        });
+        self.pictures.insert(
+            key,
+            Picture {
+                view,
+                bind_group,
+                size,
+                used: Instant::now(),
+                _texture: texture,
+            },
+        );
+    }
+
+    /// Stores the numbers for one draw under `key`.
+    fn set(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, key: u64, params: Params) {
+        let layout = &self.settings_layout;
+        let setting = self.settings.entry(key).or_insert_with(|| {
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("homeview compositor settings"),
+                size: std::mem::size_of::<Params>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("homeview compositor settings"),
+                layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                }],
+            });
+            Setting {
+                buffer,
+                bind_group,
+                used: Instant::now(),
+            }
+        });
+        setting.used = Instant::now();
+        queue.write_buffer(&setting.buffer, 0, bytemuck::bytes_of(&params));
+    }
+
+    fn cleanup(&mut self) {
+        let now = Instant::now();
+        if now.duration_since(self.last_cleanup) < Duration::from_secs(2) {
+            return;
+        }
+        self.last_cleanup = now;
+        self.pictures
+            .retain(|key, p| *key == BLANK || now.duration_since(p.used) < UNUSED_AFTER);
+        self.settings
+            .retain(|_, s| now.duration_since(s.used) < UNUSED_AFTER);
+    }
+
+    /// Draws `source` over the whole of picture `target` using the settings under `setting`.
+    fn fill_picture(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: u64,
+        source: &wgpu::BindGroup,
+        setting: u64,
+    ) {
+        let (Some(target), Some(setting)) = (self.pictures.get(&target), self.settings.get(&setting))
+        else {
+            return;
+        };
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("homeview compositor picture pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &target.view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+        pass.set_pipeline(&self.replace);
+        pass.set_bind_group(0, source, &[]);
+        pass.set_bind_group(1, &setting.bind_group, &[]);
+        pass.draw(0..6, 0..1);
+    }
+
+    /// Draws picture `source` onto the frame using the settings under `setting`.
+    fn draw_on_frame(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &wgpu::TextureView,
+        clip: &Rectangle<u32>,
+        source: u64,
+        setting: u64,
+    ) {
+        let (Some(source), Some(setting)) = (self.pictures.get(&source), self.settings.get(&setting))
+        else {
+            return;
+        };
+        if clip.width == 0 || clip.height == 0 {
+            return;
+        }
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("homeview compositor frame pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: frame,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+        pass.set_scissor_rect(clip.x, clip.y, clip.width, clip.height);
+        pass.set_pipeline(&self.blend);
+        pass.set_bind_group(0, &source.bind_group, &[]);
+        pass.set_bind_group(1, &setting.bind_group, &[]);
+        pass.draw(0..6, 0..1);
+    }
+}
+
+/// The shared state, kept in the renderer's storage.
+struct Shared(Mutex<Gpu>);
+
+// Purposes for `derived`: the settings and helper pictures that belong to one named picture.
+const CAPTURE_SETTING: u64 = 1;
+/// Helper pictures and settings of the blur: one per halving, plus the two blur passes.
+const BLUR_STEP: u64 = 16;
+const BLUR_ACROSS: u64 = 30;
+const BLUR_DOWN: u64 = 31;
+
+impl Primitive for Op {
+    fn prepare(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        format: wgpu::TextureFormat,
+        storage: &mut Storage,
+        bounds: &Rectangle,
+        viewport: &Viewport,
+    ) {
+        let needs_new = match (storage.get::<Shared>(), storage.get::<FrameSource>()) {
+            (_, None) => return,
+            (None, Some(_)) => true,
+            (Some(shared), Some(_)) => shared.0.lock().map(|g| g.format != format).unwrap_or(true),
+        };
+        if needs_new {
+            let Some(source) = storage.get::<FrameSource>() else {
+                return;
+            };
+            let gpu = Gpu::new(device, format, source);
+            storage.store(Shared(Mutex::new(gpu)));
+        }
+        let (Some(shared), Some(source)) = (storage.get::<Shared>(), storage.get::<FrameSource>())
+        else {
+            return;
+        };
+        let Ok(mut gpu) = shared.0.lock() else {
+            return;
+        };
+        gpu.cleanup();
+        gpu.ensure_picture(device, source, BLANK, (1, 1));
+
+        let scale = viewport.scale_factor() as f32;
+        let frame_size = source.size;
+        let physical = Rectangle {
+            x: bounds.x * scale,
+            y: bounds.y * scale,
+            width: bounds.width * scale,
+            height: bounds.height * scale,
+        };
+
+        match self {
+            Op::Capture { slot, .. } => {
+                let Some(region) = physical.snap() else {
+                    return;
+                };
+                gpu.ensure_picture(device, source, slot.0, (region.width, region.height));
+                let (w, h) = (frame_size.0.max(1) as f32, frame_size.1.max(1) as f32);
+                let src = [
+                    region.x as f32 / w,
+                    region.y as f32 / h,
+                    (region.x + region.width) as f32 / w,
+                    (region.y + region.height) as f32 / h,
+                ];
+                gpu.set(device, queue, derived(slot.0, CAPTURE_SETTING), Params::copy(src));
+            }
+            Op::Blur { from, to } => {
+                let Some(mut size) = gpu.pictures.get(&from.0).map(|p| p.size) else {
+                    return;
+                };
+                // Each halving is a helper picture; the last one is the blurred picture itself.
+                for step in 1..=BLUR_HALVINGS {
+                    size = ((size.0 / 2).max(1), (size.1 / 2).max(1));
+                    let key = if step == BLUR_HALVINGS {
+                        to.0
+                    } else {
+                        derived(to.0, BLUR_STEP + u64::from(step))
+                    };
+                    gpu.ensure_picture(device, source, key, size);
+                    gpu.set(
+                        device,
+                        queue,
+                        derived(to.0, BLUR_STEP + u64::from(step)),
+                        Params::copy(WHOLE_PICTURE),
+                    );
+                }
+                gpu.ensure_picture(device, source, derived(to.0, BLUR_ACROSS), size);
+                let texel = [1.0 / size.0 as f32, 1.0 / size.1 as f32];
+                gpu.set(
+                    device,
+                    queue,
+                    derived(to.0, BLUR_ACROSS),
+                    Params::blur([texel[0], 0.0]),
+                );
+                gpu.set(
+                    device,
+                    queue,
+                    derived(to.0, BLUR_DOWN),
+                    Params::blur([0.0, texel[1]]),
+                );
+            }
+            Op::Composite { slot, key, look } => {
+                if let Some(picture) = gpu.pictures.get_mut(&slot.0) {
+                    picture.used = Instant::now();
+                }
+                let params = Params {
+                    dest: to_clip(physical, frame_size),
+                    src: look.crop,
+                    shape: [
+                        physical.width,
+                        physical.height,
+                        look.corner_radius.max(0.0) * scale,
+                        look.opacity.clamp(0.0, 1.0),
+                    ],
+                    wash: [
+                        look.wash.r,
+                        look.wash.g,
+                        look.wash.b,
+                        look.wash_amount.clamp(0.0, 1.0),
+                    ],
+                    extra: [MODE_COPY, look.saturation, 0.0, 0.0],
+                };
+                gpu.set(device, queue, *key, params);
+            }
+            Op::Shadow {
+                corner_radius,
+                spread,
+                opacity,
+                key,
+            } => {
+                let params = Params {
+                    dest: to_clip(physical, frame_size),
+                    src: WHOLE_PICTURE,
+                    shape: [
+                        physical.width,
+                        physical.height,
+                        corner_radius * scale,
+                        opacity.clamp(0.0, 1.0),
+                    ],
+                    // The shader reads the spread from the fourth number.
+                    wash: [0.0, 0.0, 0.0, spread * scale],
+                    extra: [MODE_SHADOW, 1.0, 0.0, 0.0],
+                };
+                gpu.set(device, queue, *key, params);
+            }
+        }
+    }
+
+    fn render(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        storage: &Storage,
+        target: &wgpu::TextureView,
+        clip_bounds: &Rectangle<u32>,
+    ) {
+        let (Some(shared), Some(source)) = (storage.get::<Shared>(), storage.get::<FrameSource>())
+        else {
+            return;
+        };
+        let Ok(gpu) = shared.0.lock() else {
+            return;
+        };
+        match self {
+            Op::Capture { slot, done } => {
+                let Some(frame) = &source.bind_group else {
+                    return;
+                };
+                gpu.fill_picture(encoder, slot.0, frame, derived(slot.0, CAPTURE_SETTING));
+                if let Some(done) = done {
+                    done.store(true, Ordering::Release);
+                }
+            }
+            Op::Blur { from, to } => {
+                let mut previous = from.0;
+                for step in 1..=BLUR_HALVINGS {
+                    let key = if step == BLUR_HALVINGS {
+                        to.0
+                    } else {
+                        derived(to.0, BLUR_STEP + u64::from(step))
+                    };
+                    let Some(input) = gpu.pictures.get(&previous) else {
+                        return;
+                    };
+                    gpu.fill_picture(
+                        encoder,
+                        key,
+                        &input.bind_group,
+                        derived(to.0, BLUR_STEP + u64::from(step)),
+                    );
+                    previous = key;
+                }
+                let across = derived(to.0, BLUR_ACROSS);
+                if let Some(input) = gpu.pictures.get(&to.0) {
+                    gpu.fill_picture(encoder, across, &input.bind_group, across);
+                }
+                if let Some(input) = gpu.pictures.get(&across) {
+                    gpu.fill_picture(encoder, to.0, &input.bind_group, derived(to.0, BLUR_DOWN));
+                }
+            }
+            Op::Composite { slot, key, .. } => {
+                gpu.draw_on_frame(encoder, target, clip_bounds, slot.0, *key);
+            }
+            Op::Shadow { key, .. } => {
+                gpu.draw_on_frame(encoder, target, clip_bounds, BLANK, *key);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rectangles_map_to_clip_space_with_y_up() {
+        let whole = to_clip(Rectangle::new((0.0, 0.0).into(), (1920.0, 1200.0).into()), (1920, 1200));
+        assert_eq!(whole, WHOLE_TARGET);
+
+        let quarter = to_clip(Rectangle::new((960.0, 0.0).into(), (960.0, 600.0).into()), (1920, 1200));
+        assert_eq!(quarter, [0.0, 1.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn derived_names_do_not_collide_for_one_picture() {
+        let base = 42;
+        let mut seen = std::collections::HashSet::new();
+        for purpose in [CAPTURE_SETTING, BLUR_STEP + 1, BLUR_STEP + 2, BLUR_STEP + 3, BLUR_ACROSS, BLUR_DOWN] {
+            assert!(seen.insert(derived(base, purpose)), "purpose {purpose} collides");
+        }
+        assert!(!seen.contains(&base));
+    }
+}
