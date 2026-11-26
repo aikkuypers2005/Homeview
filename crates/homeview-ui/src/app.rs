@@ -2093,45 +2093,29 @@ impl HomeviewApp {
     }
 }
 
+/// Rounds the corners of a picture (album art, a camera frame) with Apple's continuous curve,
+/// the same one every panel and button is drawn with.
 fn rgba_to_rounded_handle(frame: &RgbaFrame, radius: f32) -> image::Handle {
-    let w = frame.width;
-    let h = frame.height;
-    let r = radius.min(w.min(h) as f32 * 0.45);
+    let (w, h) = (frame.width, frame.height);
+    let radius = radius.min(w.min(h) as f32 * 0.45);
     let mut bytes = frame.data.as_ref().clone();
 
-    if r >= 1.0 && w > 4 && h > 4 {
-        let wf = w as f32;
-        let hf = h as f32;
-        let r_ceil = r.ceil() as u32 + 1;
-
-        for y in 0..h {
-            let dy = if y < r_ceil {
-                r - (y as f32 + 0.5)
-            } else if y >= h - r_ceil {
-                (y as f32 + 0.5) - (hf - r)
-            } else {
-                continue;
-            };
-            if dy <= 0.0 {
-                continue;
-            }
-
-            for x in 0..w {
-                let dx = if x < r_ceil {
-                    r - (x as f32 + 0.5)
-                } else if x >= w - r_ceil {
-                    (x as f32 + 0.5) - (wf - r)
-                } else {
-                    continue;
-                };
-                if dx <= 0.0 {
-                    continue;
+    if radius >= 1.0 && w > 4 && h > 4 {
+        let size = (w as f32, h as f32);
+        // Only the corners need work: the curve never reaches further in than this.
+        let reach = (radius * crate::theme::CORNER_EXTENT).ceil() as u32 + 1;
+        for y in (0..h).filter(|y| *y < reach || *y >= h.saturating_sub(reach)) {
+            for x in (0..w).filter(|x| *x < reach || *x >= w.saturating_sub(reach)) {
+                let distance = crate::theme::continuous_corner_distance(
+                    (x as f32 + 0.5, y as f32 + 0.5),
+                    size,
+                    radius,
+                );
+                let coverage = (0.5 - distance).clamp(0.0, 1.0);
+                if coverage < 1.0 {
+                    let alpha = ((y * w + x) * 4 + 3) as usize;
+                    bytes[alpha] = (f32::from(bytes[alpha]) * coverage) as u8;
                 }
-
-                let dist = (dx * dx + dy * dy).sqrt();
-                let alpha = (r + 0.5 - dist).clamp(0.0, 1.0);
-                let idx = ((y * w + x) * 4) as usize;
-                bytes[idx + 3] = (bytes[idx + 3] as f32 * alpha) as u8;
             }
         }
     }

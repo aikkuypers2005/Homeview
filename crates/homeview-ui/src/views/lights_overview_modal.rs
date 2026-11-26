@@ -352,3 +352,100 @@ fn light_tile<'a>(light: &'a LightDevice, access: UiAccessSettings) -> Element<'
         .height(Length::Fill),
     )
 }
+
+// ---- The lights card on the Home Screen ------------------------------------------------------
+
+/// Tiles across the Home Screen card. Two rows show without scrolling.
+const HOME_COLUMNS: usize = 4;
+const HOME_TILE_HEIGHT: f32 = 156.0;
+
+/// The lights on the Home Screen: every light of every make on one card, in the same order as
+/// the full list (by room, then by name). Tap a tile to switch a light, its corner button to
+/// adjust it, and By Room for the full list. More lights than fit are reached by scrolling.
+pub fn home_card<'a>(lights: &'a [LightDevice], access: UiAccessSettings) -> Element<'a, Message> {
+    let on_count = lights.iter().filter(|light| light.on).count();
+    let summary = match (lights.len(), on_count) {
+        (0, _) => "None set up".to_string(),
+        (_, 0) => "All off".to_string(),
+        (total, on) => format!("{on} of {total} on"),
+    };
+    let mut header = row![
+        icon_badge(
+            IconKind::Lightbulb,
+            44.0,
+            22.0,
+            Color::from_rgb(0.10, 0.08, 0.0),
+            LIGHT_YELLOW,
+        ),
+        column![
+            text("Lights")
+                .size(access.px(type_scale::HEADLINE + 2.0))
+                .font(theme::FONT_BOLD)
+                .color(theme::TEXT_PRIMARY),
+            text(summary)
+                .size(access.px(type_scale::FOOTNOTE))
+                .color(theme::TEXT_SECONDARY),
+        ]
+        .spacing(2),
+        Space::with_width(Length::Fill),
+    ]
+    .spacing(space::M)
+    .align_y(Alignment::Center);
+
+    let body: Element<'a, Message> =
+        if lights.is_empty() {
+            container(
+                column![
+                text("Connect a Philips Hue Bridge or WiZ lights in Settings and they appear here.")
+                    .size(access.px(type_scale::BODY))
+                    .color(theme::TEXT_SECONDARY),
+                capsule(
+                    "Set Up Lights",
+                    true,
+                    Message::OpenAppSettings(IntegrationApp::PhilipsHue),
+                    access,
+                ),
+            ]
+                .spacing(space::L)
+                .align_x(Alignment::Center),
+            )
+            .center(Length::Fill)
+            .into()
+        } else {
+            if on_count > 0 {
+                header = header.push(capsule(
+                    "All Off",
+                    false,
+                    Message::SetRoomPower("All".to_string(), false),
+                    access,
+                ));
+            }
+            // The full list grows out of this button.
+            header = header.push(source_named(
+                "home_lights_by_room",
+                capsule("By Room", false, Message::OpenLightsOverview, access),
+            ));
+
+            let mut grid = column![].spacing(space::M);
+            for chunk in lights.chunks(HOME_COLUMNS) {
+                let mut tiles = row![]
+                    .spacing(space::M)
+                    .height(Length::Fixed(access.px(HOME_TILE_HEIGHT)));
+                for light in chunk {
+                    tiles = tiles.push(light_tile(light, access));
+                }
+                for _ in chunk.len()..HOME_COLUMNS {
+                    tiles = tiles.push(Space::with_width(Length::FillPortion(1)));
+                }
+                grid = grid.push(tiles);
+            }
+            momentum_scroll(grid).height(Length::Fill).into()
+        };
+
+    container(column![header, body].spacing(space::L))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(space::XL)
+        .style(theme::dark_matte_panel(access.high_contrast))
+        .into()
+}

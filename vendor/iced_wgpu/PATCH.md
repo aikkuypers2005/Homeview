@@ -13,6 +13,7 @@ Every changed place is marked with a comment that starts with `// Homeview:`.
 | `src/lib.rs` | `pub mod frame;` and, in `Renderer::present`, a call to `frame::update` before `prepare`. |
 | `src/engine.rs` | New field `frame_readable` on `Engine`, default `false`. |
 | `src/window/compositor.rs` | New field `surface_readable` on `Compositor`. `configure_surface` asks for `TEXTURE_BINDING` when the surface supports it (and the environment variable `HOMEVIEW_NO_FRAME_READ` is not set) and records the answer. `present` and `screenshot` set `engine.frame_readable` before drawing. |
+| `src/shader/quad.wgsl` | `distance_alg` draws corners with Apple's continuous curve (a superellipse that starts up to 1.528 radii back from the corner) instead of a quarter circle. Pills and circles are unchanged. This affects every rounded panel, button and border the renderer draws. |
 
 Nothing else differs. Without a readable frame (Direct3D 12 and OpenGL in wgpu 0.19) the
 `FrameSource` carries no bind group and Homeview falls back to effects that do not need it.

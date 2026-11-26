@@ -5,15 +5,34 @@ struct Globals {
 
 @group(0) @binding(0) var<uniform> globals: Globals;
 
+// Homeview: corners follow Apple's continuous curve instead of a quarter circle.
+//
+// A quarter circle meets the straight edge abruptly. Apple's corner starts further back (up to
+// 1.528 radii from the corner along each edge) and bends in gradually, so no point shows where
+// the edge ends. The curve used here is a superellipse over that longer stretch, with the
+// exponent chosen so its middle sits exactly where the circle's would. Where there is no room
+// for the longer stretch (pills, circles) the exponent falls back to 2: a true circle.
 fn distance_alg(
     frag_coord: vec2<f32>,
     position: vec2<f32>,
     size: vec2<f32>,
     radius: f32
 ) -> f32 {
-    var inner_half_size: vec2<f32> = (size - vec2<f32>(radius, radius) * 2.0) / 2.0;
-    var top_left: vec2<f32> = position + vec2<f32>(radius, radius);
-    return rounded_box_sdf(frag_coord - top_left - inner_half_size, inner_half_size, 0.0);
+    if radius <= 0.0 {
+        let half_size = size / 2.0;
+        return rounded_box_sdf(frag_coord - position - half_size, half_size, 0.0);
+    }
+    let extent = clamp(min(size.x, size.y) / 2.0, radius, radius * 1.528);
+    let power = -0.6931472 / log(1.0 - 0.2928932 * radius / extent);
+    let inner_half_size = (size - vec2<f32>(extent, extent) * 2.0) / 2.0;
+    let top_left = position + vec2<f32>(extent, extent);
+    let corner = max(
+        abs(frag_coord - top_left - inner_half_size) - inner_half_size,
+        vec2<f32>(0.0, 0.0)
+    );
+    let along = pow(pow(corner.x, power) + pow(corner.y, power), 1.0 / power);
+    // Callers compare the result with `radius`: the edge of the shape is where they are equal.
+    return along - extent + radius;
 }
 
 // Given a vector from a point to the center of a rounded rectangle of the given `size` and

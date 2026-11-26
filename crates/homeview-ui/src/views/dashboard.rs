@@ -21,8 +21,8 @@ use crate::widgets::spinner::spinner;
 use crate::widgets::thermostat_dial::ThermostatDial;
 use crate::widgets::weather_gauges::TempRangeBar;
 
-/// Days shown in the Home Screen forecast list.
-const HOME_FORECAST_DAYS: usize = 7;
+/// Below this window height the Home Screen forecast shows two days instead of three.
+const ROOMY_HEIGHT: f32 = 1150.0;
 /// Hours shown in the Home Screen hourly strip.
 const HOME_HOURLY_SLOTS: usize = 6;
 /// Names the Dock's blurred surface among the materials on screen.
@@ -52,10 +52,24 @@ pub fn view<'a>(
     let climate = &snapshot.climate;
     let outside = (weather_state == WeatherAvailability::Ready).then_some(weather);
 
-    let left = match weather_state {
-        WeatherAvailability::Ready => weather_card(weather, prefs.temp_unit, demo, access),
+    // The left half is shared, as widgets are on an iPad: the forecast above, the lights
+    // below, each half the height.
+    let forecast_days = if viewport.height >= ROOMY_HEIGHT {
+        3
+    } else {
+        2
+    };
+    let forecast = match weather_state {
+        WeatherAvailability::Ready => weather_card(weather, prefs.temp_unit, forecast_days, access),
         other => weather_placeholder_card(other, access),
     };
+    let left = column![
+        forecast,
+        crate::views::lights_overview_modal::home_card(&snapshot.lights, access),
+    ]
+    .spacing(space::XL)
+    .width(Length::FillPortion(1))
+    .height(Length::Fill);
     let right = if climate.thermostat_available {
         climate_card(climate, prefs.temp_unit, viewport, access)
     } else {
@@ -326,7 +340,7 @@ fn weather_placeholder_card<'a>(
 fn weather_card<'a>(
     weather: &'a WeatherReport,
     unit: TempUnit,
-    demo: bool,
+    forecast_days: usize,
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
     let overcast = is_wet(weather.condition)
@@ -407,7 +421,7 @@ fn weather_card<'a>(
 
     let (range_min, range_max) = weather.ten_day_bounds();
     let mut days = column![].height(Length::Fill);
-    for (idx, day) in weather.daily_10.iter().take(HOME_FORECAST_DAYS).enumerate() {
+    for (idx, day) in weather.daily_10.iter().take(forecast_days).enumerate() {
         let chance: Element<'a, Message> = if day.precip_prob_pct >= 30 && is_wet(day.condition) {
             text(format!("{}%", day.precip_prob_pct))
                 .size(access.px(type_scale::CAPTION))
@@ -463,33 +477,16 @@ fn weather_card<'a>(
         );
     }
 
-    let footer = row![
-        text(if demo {
-            "Weather · Sample forecast".to_string()
-        } else {
-            format!("Weather · Open-Meteo · Updated {}", weather.updated_at)
-        })
-        .size(access.px(type_scale::CAPTION))
-        .color(secondary),
-        Space::with_width(Length::Fill),
-        text("Full Forecast")
-            .size(access.px(type_scale::FOOTNOTE))
-            .font(theme::FONT_SEMIBOLD)
-            .color(Color::WHITE),
-        icon(IconKind::ChevronRight, 14.0, Color::WHITE),
-    ]
-    .spacing(space::XS)
-    .align_y(Alignment::Center);
-
+    // The whole card opens the Weather app, where the full forecast and its source are.
     let card = button(
-        column![hero, sky_divider(), hourly, sky_divider(), days, footer]
-            .spacing(space::L)
+        column![hero, sky_divider(), hourly, sky_divider(), days]
+            .spacing(space::M)
             .width(Length::Fill)
             .height(Length::Fill),
     )
     .width(Length::Fill)
     .height(Length::Fill)
-    .padding(space::XXL)
+    .padding([space::XL, space::XXL])
     .style(theme::weather_home_widget_button(
         weather.is_day,
         overcast,

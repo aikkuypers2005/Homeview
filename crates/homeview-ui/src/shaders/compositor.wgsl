@@ -52,12 +52,23 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
     return out;
 }
 
-// Distance from `point` to the edge of a rounded rectangle of `size`; negative inside.
+// Distance from `point` to the edge of a rounded rectangle of `size`; negative inside. The
+// corners follow Apple's continuous curve, the same one the renderer draws for every panel
+// and button (see `distance_alg` in vendor/iced_wgpu/src/shader/quad.wgsl).
 fn rounded_distance(point: vec2<f32>, size: vec2<f32>, radius: f32) -> f32 {
     let half = size * 0.5;
-    let r = min(radius, min(half.x, half.y));
-    let q = abs(point - half) - (half - vec2<f32>(r, r));
-    return length(max(q, vec2<f32>(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - r;
+    let shorter = min(half.x, half.y);
+    let r = min(radius, shorter);
+    if r <= 0.0 {
+        let outside = abs(point - half) - half;
+        return max(outside.x, outside.y);
+    }
+    let extent = min(r * 1.528, shorter);
+    let power = -0.6931472 / log(1.0 - 0.2928932 * r / extent);
+    let q = abs(point - half) - (half - vec2<f32>(extent, extent));
+    let corner = max(q, vec2<f32>(0.0, 0.0));
+    let along = pow(pow(corner.x, power) + pow(corner.y, power), 1.0 / power);
+    return along + min(max(q.x, q.y), 0.0) - extent;
 }
 
 @fragment

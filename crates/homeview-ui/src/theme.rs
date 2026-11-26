@@ -733,3 +733,84 @@ pub fn weather_search_input(_theme: &Theme, _status: text_input::Status) -> text
         selection: Color::from_rgba(1.0, 1.0, 1.0, 0.30),
     }
 }
+
+// ---- Apple's continuous corners --------------------------------------------------------------
+
+/// Apple's corners start this many radii back from the corner along each edge (a quarter
+/// circle starts one radius back).
+pub const CORNER_EXTENT: f32 = 1.528;
+
+/// Distance from `point` to the edge of a `size` rectangle whose corners follow Apple's
+/// continuous curve; negative inside. `point` is measured from the rectangle's top-left.
+///
+/// This is the same rule the renderer uses for every panel and button (`distance_alg` in
+/// `vendor/iced_wgpu/src/shader/quad.wgsl`): a superellipse over the longer stretch, with its
+/// middle where a circle of `radius` would have it, falling back to a true circle where
+/// there is no room (pills, circles).
+pub fn continuous_corner_distance(point: (f32, f32), size: (f32, f32), radius: f32) -> f32 {
+    let half = (size.0 / 2.0, size.1 / 2.0);
+    let shorter = half.0.min(half.1);
+    let radius = radius.min(shorter);
+    let offset = ((point.0 - half.0).abs(), (point.1 - half.1).abs());
+    if radius <= 0.0 {
+        return (offset.0 - half.0).max(offset.1 - half.1);
+    }
+    let extent = (radius * CORNER_EXTENT).min(shorter);
+    let power = -std::f32::consts::LN_2
+        / (1.0 - (1.0 - std::f32::consts::FRAC_1_SQRT_2) * radius / extent).ln();
+    let q = (offset.0 - (half.0 - extent), offset.1 - (half.1 - extent));
+    let corner = (q.0.max(0.0), q.1.max(0.0));
+    let along = (corner.0.powf(power) + corner.1.powf(power)).powf(1.0 / power);
+    along + q.0.max(q.1).min(0.0) - extent
+}
+
+#[cfg(test)]
+mod corner_tests {
+    use super::*;
+
+    const SIZE: (f32, f32) = (400.0, 300.0);
+    const RADIUS: f32 = 40.0;
+
+    fn on_edge(point: (f32, f32)) -> bool {
+        continuous_corner_distance(point, SIZE, RADIUS).abs() < 0.05
+    }
+
+    #[test]
+    fn the_middle_of_the_corner_is_where_a_circle_would_put_it() {
+        // A circle of radius r passes r * (1 - 1/sqrt 2) in from each edge on the diagonal.
+        let inset = RADIUS * (1.0 - std::f32::consts::FRAC_1_SQRT_2);
+        assert!(on_edge((inset, inset)));
+        assert!(on_edge((SIZE.0 - inset, SIZE.1 - inset)));
+    }
+
+    #[test]
+    fn the_curve_leaves_the_edge_earlier_than_a_circle_does() {
+        // Where a circle has only just begun to turn (one radius from the corner), Apple's
+        // curve has already come in from the straight edge.
+        let at_circle_start = continuous_corner_distance((RADIUS, 0.0), SIZE, RADIUS);
+        assert!(at_circle_start > 0.3, "{at_circle_start}");
+        // Beyond 1.528 radii the edge is straight again.
+        assert!(on_edge((RADIUS * CORNER_EXTENT + 1.0, 0.0)));
+        assert!(on_edge((0.0, RADIUS * CORNER_EXTENT + 1.0)));
+    }
+
+    #[test]
+    fn inside_is_negative_and_outside_positive() {
+        assert!(continuous_corner_distance((200.0, 150.0), SIZE, RADIUS) < -100.0);
+        assert!(continuous_corner_distance((1.0, 1.0), SIZE, RADIUS) > 0.0);
+        assert!(continuous_corner_distance((-5.0, 150.0), SIZE, RADIUS) > 4.9);
+    }
+
+    #[test]
+    fn a_pill_keeps_round_ends_and_a_circle_stays_a_circle() {
+        // No room for the longer stretch: the ends are true half circles.
+        let circle = (64.0, 64.0);
+        for angle in [0.3_f32, 0.8, 1.2] {
+            let (sin, cos) = angle.sin_cos();
+            let point = (32.0 + 32.0 * cos, 32.0 + 32.0 * sin);
+            assert!(continuous_corner_distance(point, circle, 999.0).abs() < 0.01);
+        }
+        // With no radius at all it is a plain rectangle.
+        assert_eq!(continuous_corner_distance((0.0, 10.0), SIZE, 0.0), 0.0);
+    }
+}

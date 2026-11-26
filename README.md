@@ -13,6 +13,7 @@ A full-screen smart-home touch interface written in Rust (`iced` + `wgpu`), desi
 | Cameras and doorbell: Eufy | Through the `eufy-security-ws` helper (see `deploy/docker-compose.eufy.yml`). Live video needs `ffmpeg`. Tested against a local stand-in. **Not yet tried with real cameras.** |
 | Indoor temperature | DS18B20 sensors on the Pi. No thermostat is supported yet; the code has a place to plug one in. |
 | Preferences (units, clock, brightness, chime, accessibility, graphics level, saved cities) | **Saved** to `config/preferences.json` and restored at start. |
+| Home Screen | The forecast and the lights share the left half, one above the other; every light of every make (Hue and WiZ) is on the one lights card. The room's temperature takes the right half. |
 | Movement | Cards and apps grow out of the button that was tapped and shrink back into it, on springs that can be interrupted at any moment. Lists carry on when flicked and stretch at their ends. See [How it moves](#how-it-moves). |
 | Raspberry Pi | Service files are in `deploy/`. **Not yet run on a Pi**: touch, the backlight, blur and speed there are unverified. |
 
@@ -82,6 +83,9 @@ number there to change the feel.
 - Where the graphics driver cannot read the screen back (Direct3D 12 and OpenGL), cards
   slide in over a dimmed screen instead and surfaces are solid. Setting the environment
   variable `HOMEVIEW_NO_FRAME_READ=1` forces that behaviour.
+- Every rounded corner follows Apple's continuous curve rather than a quarter circle: it
+  starts further back along each edge and bends in gradually. That is part of the patched
+  renderer too, so it applies to every panel and button.
 - **Settings → Display & Brightness → Graphics** chooses how much is asked of the graphics
   chip. *Automatic* uses everything on a desktop and leaves blur and edge smoothing out on a
   Raspberry Pi, and turns effects down by itself if transitions keep coming out slow.
