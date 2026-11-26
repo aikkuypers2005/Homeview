@@ -776,7 +776,9 @@ impl HomeviewApp {
     }
 
     fn save_prefs_if_changed(&mut self) {
-        if self.is_scripted() {
+        // The sample home saves nothing: what happens there (a pretend update that has been
+        // asked about, say) must not end up in the real settings.
+        if self.is_demo() {
             return;
         }
         let current = self.current_prefs();
