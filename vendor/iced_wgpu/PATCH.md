@@ -12,7 +12,7 @@ Every changed place is marked with a comment that starts with `// Homeview:`.
 | `src/frame.rs` | New. `FrameSource` (the frame as a bind group), `update`, and `window_frames_readable()`. |
 | `src/lib.rs` | `pub mod frame;` and, in `Renderer::present`, a call to `frame::update` before `prepare`. |
 | `src/engine.rs` | New field `frame_readable` on `Engine`, default `false`. |
-| `src/window/compositor.rs` | New field `surface_readable` on `Compositor`. `configure_surface` asks for `TEXTURE_BINDING` when the surface supports it and records the answer. `present` and `screenshot` set `engine.frame_readable` before drawing. |
+| `src/window/compositor.rs` | New field `surface_readable` on `Compositor`. `configure_surface` asks for `TEXTURE_BINDING` when the surface supports it (and the environment variable `HOMEVIEW_NO_FRAME_READ` is not set) and records the answer. `present` and `screenshot` set `engine.frame_readable` before drawing. |
 
 Nothing else differs. Without a readable frame (Direct3D 12 and OpenGL in wgpu 0.19) the
 `FrameSource` carries no bind group and Homeview falls back to effects that do not need it.

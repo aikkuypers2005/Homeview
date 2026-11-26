@@ -69,23 +69,8 @@ pub fn view<'a>(light: &'a LightDevice, access: UiAccessSettings) -> Element<'a,
         format!("{} · {maker} · Not responding", light.room)
     };
 
+    // Done goes back one step: to the list of lights when the card was opened from there.
     let header = row![
-        pressable(
-            button(
-                row![
-                    icon(IconKind::ChevronLeft, 14.0, theme::TEXT_PRIMARY),
-                    text("All Lights")
-                        .size(access.px(type_scale::FOOTNOTE))
-                        .font(theme::FONT_SEMIBOLD),
-                ]
-                .spacing(space::S)
-                .align_y(Alignment::Center),
-            )
-            .padding([space::M, 20.0])
-            .style(theme::action_button(false, theme::SYSTEM_WHITE))
-            .on_press(Message::OpenLightsOverview),
-            press,
-        ),
         icon_badge(light_icon(light), 46.0, 22.0, badge_fg, badge_bg),
         column![
             text(&light.name)
@@ -264,7 +249,6 @@ pub fn view<'a>(light: &'a LightDevice, access: UiAccessSettings) -> Element<'a,
         column![header, main].spacing(space::XL).into(),
         width,
         access,
-        Message::CloseModal,
     )
 }
 

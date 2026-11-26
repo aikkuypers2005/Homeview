@@ -388,12 +388,7 @@ pub(super) fn activity<'a>(
     color: Color,
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
-    let phase = if access.reduce_motion {
-        0.0
-    } else {
-        access.phase
-    };
-    spinner(size, color, phase)
+    spinner(size, color, !access.reduce_motion)
 }
 
 /// A small filled circle, optionally ringed so it stays visible on a coloured background.

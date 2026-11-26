@@ -345,6 +345,20 @@ impl TempUnit {
         }
     }
 }
+/// How much the display asks of its graphics chip.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GraphicsLevel {
+    /// Chosen to suit the device, and lowered if movement turns out not to be smooth.
+    #[default]
+    Automatic,
+    /// Everything: blur behind cards, smoothed edges, lively backgrounds.
+    Full,
+    /// All the movement, without blur or edge smoothing.
+    Balanced,
+    /// As Balanced, with the backgrounds redrawn less often still.
+    Reduced,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SystemPreferences {
@@ -355,6 +369,7 @@ pub struct SystemPreferences {
     pub chime_volume_percent: u8,
     pub brightness_percent: u8,
     pub idle_dim_seconds: u64,
+    pub graphics: GraphicsLevel,
     /// Detected at startup, never read from disk.
     #[serde(skip)]
     pub lan_ip: String,
@@ -372,6 +387,7 @@ impl Default for SystemPreferences {
             chime_volume_percent: 85,
             brightness_percent: 90,
             idle_dim_seconds: 300,
+            graphics: GraphicsLevel::Automatic,
             lan_ip: "127.0.0.1".into(),
             portal_port: 8900,
         }

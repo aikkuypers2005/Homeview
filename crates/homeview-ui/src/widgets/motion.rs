@@ -1,9 +1,9 @@
-//! Movement that the stock widgets cannot do: drawing something shifted or scaled, and making
-//! a control shrink a little while a finger is on it.
+//! Small movements the stock widgets cannot do: a control that shrinks a little while a finger
+//! is on it, and a wrapper that keeps frames coming for something that turns or pulses.
 //!
 //! Both only change how the content is drawn. Layout and touch targets stay where they are.
 
-use std::time::Instant;
+use std::time::Duration;
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Renderer as _};
@@ -12,28 +12,12 @@ use iced::advanced::{overlay, Clipboard, Shell};
 use iced::{event, mouse, touch, window};
 use iced::{Element, Event, Length, Rectangle, Renderer, Size, Theme, Transformation, Vector};
 
-/// Size of a pressed control relative to its resting size.
-const PRESSED_SCALE: f32 = 0.955;
-/// Time constant of the press animation in seconds: after this long, about two thirds of the
-/// way there.
-const PRESS_TAU: f32 = 0.055;
-const SETTLED: f32 = 0.0015;
+use crate::motion::spring::Animated;
+use crate::motion::{clock, tuning};
 
-/// Draws `content` moved by `offset` and scaled about its centre.
-pub fn transformed<'a, Message: 'a>(
-    content: impl Into<Element<'a, Message>>,
-    offset: Vector,
-    scale: f32,
-) -> Element<'a, Message> {
-    // Always wrapped, even when nothing moves, so the content keeps its state (scroll
-    // position and the like) when an animation starts or ends.
-    Element::new(Motion {
-        content: content.into(),
-        offset,
-        scale,
-        press: false,
-    })
-}
+/// How often something that turns or pulses is redrawn. Thirty times a second is smooth for
+/// a spinner or equaliser bars and leaves half the frames free.
+const TICK: Duration = Duration::from_millis(33);
 
 /// Makes `content` shrink slightly while it is pressed and spring back on release.
 /// With `enabled` false (Reduce Motion) the content is returned unchanged.
@@ -47,57 +31,62 @@ pub fn pressable<'a, Message: 'a>(
     }
     Element::new(Motion {
         content,
-        offset: Vector::ZERO,
-        scale: 1.0,
         press: true,
+        tick: false,
+    })
+}
+
+/// Keeps `content` redrawn about thirty times a second while `active`, for things that read
+/// the animation clock when they draw (spinners, equaliser bars, the doorbell rings).
+pub fn ticking<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+    active: bool,
+) -> Element<'a, Message> {
+    let content = content.into();
+    if !active {
+        return content;
+    }
+    Element::new(Motion {
+        content,
+        press: false,
+        tick: true,
     })
 }
 
 struct Motion<'a, Message> {
     content: Element<'a, Message>,
-    offset: Vector,
-    scale: f32,
-    /// Whether to add the press animation on top.
+    /// Shrink while pressed.
     press: bool,
+    /// Ask for another frame after every frame.
+    tick: bool,
 }
 
-/// Where the press animation is. The scale eases from `from` towards its target, starting
-/// at `since`.
 struct PressState {
     pressed: bool,
-    from: f32,
-    since: Instant,
+    scale: Animated,
 }
 
 impl PressState {
-    fn target(&self) -> f32 {
-        if self.pressed {
-            PRESSED_SCALE
-        } else {
-            1.0
-        }
-    }
-
-    fn scale_at(&self, now: Instant) -> f32 {
-        let elapsed = now.saturating_duration_since(self.since).as_secs_f32();
-        let target = self.target();
-        target + (self.from - target) * (-elapsed / PRESS_TAU).exp()
-    }
-
-    fn is_moving(&self, now: Instant) -> bool {
-        (self.scale_at(now) - self.target()).abs() > SETTLED
-    }
-
     fn set_pressed(&mut self, pressed: bool) -> bool {
         if self.pressed == pressed {
             return false;
         }
-        let now = Instant::now();
-        self.from = self.scale_at(now);
-        self.since = now;
         self.pressed = pressed;
+        let (target, spring) = if pressed {
+            (tuning::PRESSED_SCALE, tuning::PRESS)
+        } else {
+            (1.0, tuning::RELEASE)
+        };
+        self.scale.go(target, spring, clock::now());
         true
     }
+}
+
+/// The scale a control is drawn at: one of a few fixed sizes, so its letters are only ever
+/// drawn at those sizes and stay sharp and cheap.
+fn stepped(scale: f32) -> f32 {
+    let step = (1.0 - tuning::PRESSED_SCALE) / tuning::PRESS_STEPS;
+    1.0 - ((1.0 - scale) / step).round() * step
 }
 
 impl<Message> Widget<Message, Theme, Renderer> for Motion<'_, Message> {
@@ -108,8 +97,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Motion<'_, Message> {
     fn state(&self) -> tree::State {
         tree::State::new(PressState {
             pressed: false,
-            from: 1.0,
-            since: Instant::now(),
+            scale: Animated::resting(1.0, tuning::PRESS),
         })
     }
 
@@ -163,16 +151,18 @@ impl<Message> Widget<Message, Theme, Renderer> for Motion<'_, Message> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) -> event::Status {
+        let redrawn_at = match &event {
+            Event::Window(window::Event::RedrawRequested(at)) => Some(*at),
+            _ => None,
+        };
         if self.press {
             let state = tree.state.downcast_mut::<PressState>();
             let bounds = layout.bounds();
             let changed = match &event {
-                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                    cursor.is_over(bounds) && state.set_pressed(true)
-                }
-                // The cursor follows the finger and, unlike the event's own position, allows
-                // for the content having been scrolled.
-                Event::Touch(touch::Event::FingerPressed { .. }) => {
+                // The cursor follows the finger and, unlike a touch event's own position,
+                // allows for the content having been scrolled.
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+                | Event::Touch(touch::Event::FingerPressed { .. }) => {
                     cursor.is_over(bounds) && state.set_pressed(true)
                 }
                 Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
@@ -181,9 +171,13 @@ impl<Message> Widget<Message, Theme, Renderer> for Motion<'_, Message> {
                 | Event::Touch(touch::Event::FingerLost { .. }) => state.set_pressed(false),
                 _ => false,
             };
-            let redrawing = matches!(event, Event::Window(window::Event::RedrawRequested(_)));
-            if changed || (redrawing && state.is_moving(Instant::now())) {
+            if changed || (redrawn_at.is_some() && state.scale.is_moving(clock::now())) {
                 shell.request_redraw(window::RedrawRequest::NextFrame);
+            }
+        }
+        if self.tick {
+            if let Some(at) = redrawn_at {
+                shell.request_redraw(window::RedrawRequest::At(at + TICK));
             }
         }
 
@@ -226,14 +220,16 @@ impl<Message> Widget<Message, Theme, Renderer> for Motion<'_, Message> {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        let press_scale = if self.press {
-            tree.state
-                .downcast_ref::<PressState>()
-                .scale_at(Instant::now())
+        let scale = if self.press {
+            stepped(
+                tree.state
+                    .downcast_ref::<PressState>()
+                    .scale
+                    .value(clock::now()),
+            )
         } else {
             1.0
         };
-        let scale = self.scale * press_scale;
         let draw = |renderer: &mut Renderer| {
             self.content.as_widget().draw(
                 &tree.children[0],
@@ -246,16 +242,15 @@ impl<Message> Widget<Message, Theme, Renderer> for Motion<'_, Message> {
             );
         };
 
-        if self.offset == Vector::ZERO && (scale - 1.0).abs() < SETTLED {
+        if scale >= 1.0 {
             draw(renderer);
             return;
         }
         // Scale about the centre: move the centre to the origin, scale, and move it back.
         let center = layout.bounds().center();
-        let transformation =
-            Transformation::translate(center.x + self.offset.x, center.y + self.offset.y)
-                * Transformation::scale(scale)
-                * Transformation::translate(-center.x, -center.y);
+        let transformation = Transformation::translate(center.x, center.y)
+            * Transformation::scale(scale)
+            * Transformation::translate(-center.x, -center.y);
         renderer.with_transformation(transformation, draw);
     }
 
@@ -274,28 +269,33 @@ impl<Message> Widget<Message, Theme, Renderer> for Motion<'_, Message> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
 
     #[test]
-    fn press_scale_eases_towards_its_target_and_settles() {
-        let start = Instant::now();
+    fn a_press_is_drawn_at_a_few_fixed_sizes() {
+        assert_eq!(stepped(1.0), 1.0);
+        assert!((stepped(tuning::PRESSED_SCALE) - tuning::PRESSED_SCALE).abs() < 1e-6);
+        // A bounce that carries a hair past full size is still drawn at full size.
+        assert_eq!(stepped(1.002), 1.0);
+
+        let mut sizes = std::collections::BTreeSet::new();
+        for i in 0..=1000 {
+            let scale = 1.0 - (1.0 - tuning::PRESSED_SCALE) * i as f32 / 1000.0;
+            sizes.insert((stepped(scale) * 100_000.0).round() as i32);
+        }
+        assert_eq!(sizes.len(), tuning::PRESS_STEPS as usize + 1);
+    }
+
+    #[test]
+    fn pressing_twice_changes_nothing_and_release_springs_back() {
         let mut state = PressState {
             pressed: false,
-            from: 1.0,
-            since: start,
+            scale: Animated::resting(1.0, tuning::PRESS),
         };
-        assert!(!state.is_moving(start), "at rest nothing moves");
-
         assert!(state.set_pressed(true));
-        assert!(!state.set_pressed(true), "pressing twice changes nothing");
-        let since = state.since;
-        let early = state.scale_at(since + Duration::from_millis(20));
-        let late = state.scale_at(since + Duration::from_millis(400));
-        assert!(early < 1.0 && early > PRESSED_SCALE, "{early}");
-        assert!((late - PRESSED_SCALE).abs() < SETTLED, "{late}");
-        assert!(state.is_moving(since + Duration::from_millis(20)));
-        assert!(!state.is_moving(since + Duration::from_millis(400)));
+        assert!(!state.set_pressed(true));
+        assert_eq!(state.scale.destination(), tuning::PRESSED_SCALE);
+        assert!(state.set_pressed(false));
+        assert_eq!(state.scale.destination(), 1.0);
     }
 }

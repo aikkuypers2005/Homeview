@@ -1,0 +1,6 @@
+# Build settings that only apply when compiling for the Raspberry Pi (64-bit).
+#
+# The Pi 4's processor is a Cortex-A72. Telling the compiler so lets it use everything that
+# processor has; the result runs on a Pi 4 or newer and nowhere else, which is the point.
+[target.aarch64-unknown-linux-gnu]
+rustflags = ["-C", "target-cpu=cortex-a72"]

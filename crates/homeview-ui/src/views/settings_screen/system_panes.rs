@@ -1,7 +1,7 @@
 //! The system panes: General, Network, Display & Brightness, Sounds & Chime and
 //! Climate & Sensors. Everything shown is a saved preference or a reading from the hub.
 
-use homeview_core::accounts::TempUnit;
+use homeview_core::accounts::{GraphicsLevel, TempUnit};
 use homeview_core::models::SensorReading;
 use iced::widget::column;
 use iced::{Element, Length};
@@ -217,6 +217,21 @@ pub(super) fn display<'a>(ctx: Context<'a>) -> Element<'a, Message> {
             )
         })
         .collect();
+    let graphics_choices = [
+        (GraphicsLevel::Automatic, "Automatic"),
+        (GraphicsLevel::Full, "Full"),
+        (GraphicsLevel::Balanced, "Balanced"),
+        (GraphicsLevel::Reduced, "Reduced"),
+    ]
+    .into_iter()
+    .map(|(level, label)| {
+        (
+            label,
+            ctx.prefs.graphics == level,
+            Message::SetGraphicsLevel(level),
+        )
+    })
+    .collect();
     pane(vec![
         section(
             Some("Brightness"),
@@ -241,6 +256,17 @@ pub(super) fn display<'a>(ctx: Context<'a>) -> Element<'a, Message> {
             Some("Dim When Idle"),
             group(vec![choice_row(None, dim_choices, access)], access),
             Some("The screen dims after this long without a touch. The next touch wakes it."),
+            access,
+        ),
+        section(
+            Some("Graphics"),
+            group(vec![choice_row(None, graphics_choices, access)], access),
+            Some(
+                "Automatic suits the device and turns effects down by itself if movement is not \
+                 smooth. Full adds blur behind cards and smoother edges. Balanced and Reduced \
+                 leave those out and redraw the moving backgrounds less often. Edge smoothing \
+                 changes the next time the display starts.",
+            ),
             access,
         ),
     ])

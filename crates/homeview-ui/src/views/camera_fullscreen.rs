@@ -5,16 +5,16 @@ use std::collections::HashMap;
 use homeview_core::accounts::{AccountStore, IntegrationApp};
 use homeview_core::models::{CameraFeedInfo, FeedState, HomeStateSnapshot};
 use homeview_core::setup::LinkStatus;
-use iced::widget::{column, container, image, row, scrollable, stack, text, Column, Space};
+use iced::widget::{column, container, image, row, stack, text, Column, Space};
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Length, Padding, Radians, Theme,
 };
 
 use crate::app::Message;
+use crate::motion::scroll::momentum_scroll;
 use crate::theme::{self, radius, space, type_scale, UiAccessSettings};
 use crate::views::sonos_modal::{
-    motion_phase, sheet_header, single_line, status_sheet, waiting, Capsule, CapsuleLook,
-    SHEET_PADDING,
+    sheet_header, single_line, status_sheet, waiting, Capsule, CapsuleLook, SHEET_PADDING,
 };
 use crate::views::{empty_state, modal_sheet_frame};
 use crate::widgets::icon::{icon, icon_badge, IconKind};
@@ -225,14 +225,12 @@ pub fn view<'a>(
                 overview(cameras, frames, trouble, access),
                 SHEET_WIDTH,
                 access,
-                Message::CloseModal,
             )
         }
         SheetState::Watching(index) => modal_sheet_frame(
             watching(&cameras[index], frames, access),
             SHEET_WIDTH,
             access,
-            Message::CloseModal,
         ),
     }
 }
@@ -282,7 +280,7 @@ fn overview<'a>(
     let rows = cameras.len().div_ceil(columns) as f32;
     let grid_height = rows * tile_height + (rows - 1.0) * TILE_GAP;
     let grid: Element<'a, Message> = if grid_height > MAX_GRID_HEIGHT {
-        scrollable(grid)
+        momentum_scroll(grid)
             .height(Length::Fixed(MAX_GRID_HEIGHT))
             .into()
     } else {
@@ -611,11 +609,7 @@ pub(super) fn feed_picture<'a>(
         }
         _ => container(
             column![
-                spinner(
-                    44.0,
-                    theme::TEXT_SECONDARY,
-                    motion_phase(access).unwrap_or(0.0)
-                ),
+                spinner(44.0, theme::TEXT_SECONDARY, !access.reduce_motion),
                 text("Waking the camera…")
                     .size(access.px(type_scale::HEADLINE + 2.0))
                     .font(theme::FONT_BOLD)

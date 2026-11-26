@@ -14,18 +14,17 @@ use std::collections::HashMap;
 
 use homeview_core::accounts::{AccountStore, IntegrationApp, PairingSession, SystemPreferences};
 use homeview_core::models::HomeStateSnapshot;
-use iced::widget::{button, column, container, image, keyed_column, row, scrollable, text, Space};
-use iced::{Alignment, Background, Color, Element, Length, Padding, Vector};
+use iced::widget::{button, column, container, image, keyed_column, row, text, Space};
+use iced::{Alignment, Background, Color, Element, Length, Padding};
 
 use crate::app::Message;
+use crate::motion::scroll::momentum_scroll;
 use crate::theme::{self, space, type_scale, UiAccessSettings};
 use crate::widgets::icon::IconKind;
-use crate::widgets::motion::{pressable, transformed};
+use crate::widgets::motion::pressable;
 
 /// The widest the detail column gets; on a wide screen it is centred.
 const DETAIL_MAX_WIDTH: f32 = 940.0;
-/// How far below its resting place a newly chosen pane starts, in logical pixels.
-const PANE_RISE: f32 = 14.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsPane {
@@ -113,8 +112,7 @@ pub struct Context<'a> {
     pub snapshot: &'a HomeStateSnapshot,
     /// The sample home is showing (--demo); nothing here is a real device.
     pub demo: bool,
-    /// 0.0 to 1.0 as a newly chosen pane settles into place; 1.0 when nothing is moving.
-    pub pane_progress: f32,
+
     pub access: UiAccessSettings,
 }
 
@@ -130,11 +128,6 @@ pub fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
-}
-
-/// How far below its resting place the pane is drawn at `progress` through settling.
-fn pane_offset(progress: f32) -> f32 {
-    (1.0 - progress.clamp(0.0, 1.0)) * PANE_RISE
 }
 
 /// Draws the right-hand side: the pane's title and Done, fixed, above its scrolling content.
@@ -172,7 +165,7 @@ fn detail<'a>(ctx: Context<'a>) -> Element<'a, Message> {
         SettingsPane::App(app) => app_pane::view(app, ctx),
     };
 
-    let content = scrollable(
+    let content = momentum_scroll(
         container(
             container(body)
                 .max_width(DETAIL_MAX_WIDTH)
@@ -187,7 +180,6 @@ fn detail<'a>(ctx: Context<'a>) -> Element<'a, Message> {
         .width(Length::Fill)
         .center_x(Length::Fill),
     )
-    .width(Length::Fill)
     .height(Length::Fill);
 
     // Keyed by pane, so each pane starts scrolled to its top with fresh control state rather
@@ -211,7 +203,7 @@ fn detail<'a>(ctx: Context<'a>) -> Element<'a, Message> {
             })
             .width(Length::Fill)
             .center_x(Length::Fill),
-            transformed(keyed, Vector::new(0.0, pane_offset(ctx.pane_progress)), 1.0),
+            keyed,
         ]
         .width(Length::Fill)
         .height(Length::Fill),
@@ -225,16 +217,6 @@ fn detail<'a>(ctx: Context<'a>) -> Element<'a, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_pane_starts_low_and_ends_in_place() {
-        assert_eq!(pane_offset(0.0), PANE_RISE);
-        assert_eq!(pane_offset(1.0), 0.0);
-        assert!(pane_offset(0.5) > 0.0 && pane_offset(0.5) < PANE_RISE);
-        // Values outside the range are treated as the nearest end.
-        assert_eq!(pane_offset(-1.0), PANE_RISE);
-        assert_eq!(pane_offset(2.0), 0.0);
-    }
 
     #[test]
     fn every_pane_has_its_own_key() {

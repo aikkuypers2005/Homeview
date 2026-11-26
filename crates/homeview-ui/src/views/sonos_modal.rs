@@ -198,11 +198,6 @@ pub(super) fn artist_and_album(artist: &str, album: &str, separator: &str) -> St
     }
 }
 
-/// The animation clock for things that turn or pulse, or `None` when they should hold still.
-pub(super) fn motion_phase(access: UiAccessSettings) -> Option<f32> {
-    (!access.reduce_motion).then_some(access.phase)
-}
-
 /// One line of text that takes at most `width`, shortened with an ellipsis when it is too
 /// long. The box is one line high and clipped, so even text the estimate lets through too
 /// wide cannot push anything around: it loses its last word instead.
@@ -413,11 +408,7 @@ pub(super) fn waiting<'a>(
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
     let mut content = column![
-        spinner(
-            40.0,
-            theme::TEXT_SECONDARY,
-            motion_phase(access).unwrap_or(0.0)
-        ),
+        spinner(40.0, theme::TEXT_SECONDARY, !access.reduce_motion),
         text(label)
             .size(access.px(type_scale::HEADLINE))
             .font(theme::FONT_SEMIBOLD)
@@ -452,7 +443,7 @@ pub(super) fn status_sheet<'a>(
         content,
     ]
     .width(Length::Fill);
-    modal_sheet_frame(body.into(), STATUS_SHEET_WIDTH, access, Message::CloseModal)
+    modal_sheet_frame(body.into(), STATUS_SHEET_WIDTH, access)
 }
 
 /// A square cover `size` across: the picture when there is one, otherwise a tile tinted
@@ -546,7 +537,6 @@ pub fn view<'a>(
             ),
             SHEET_WIDTH,
             access,
-            Message::CloseModal,
         ),
     }
 }
@@ -1085,19 +1075,5 @@ mod tests {
         assert_eq!(artist_and_album("M83", "", "—"), "M83");
         assert_eq!(artist_and_album(" ", "Hurry Up", "·"), "Hurry Up");
         assert_eq!(artist_and_album("", "", "·"), "");
-    }
-
-    #[test]
-    fn reduce_motion_stops_the_clock() {
-        let moving = UiAccessSettings {
-            phase: 3.5,
-            ..UiAccessSettings::default()
-        };
-        assert_eq!(motion_phase(moving), Some(3.5));
-        let still = UiAccessSettings {
-            reduce_motion: true,
-            ..moving
-        };
-        assert_eq!(motion_phase(still), None);
     }
 }

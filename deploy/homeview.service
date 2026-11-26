@@ -1,5 +1,5 @@
 [Unit]
-Description=Homeview Apple HomePod Smart Home Kiosk UI
+Description=Homeview smart home display
 After=network-online.target sound.target systemd-user-sessions.service
 Wants=network-online.target
 
@@ -12,6 +12,13 @@ WorkingDirectory=/opt/homeview
 Environment=XDG_RUNTIME_DIR=/run/user/1000
 Environment=WLR_LIBINPUT_NO_DEVICES=1
 Environment=RUST_LOG=info,homeview=debug
+# Use the Pi's Vulkan driver. It is the one that can blur what is behind cards; if the
+# screen stays black or the picture is wrong, change "vulkan" to "gl" (cards then get a
+# plain dimmed background instead of a blurred one).
+Environment=WGPU_BACKEND=vulkan
+# Uncomment to switch off reading the screen back (blur and picture-based transitions)
+# without changing the driver:
+#Environment=HOMEVIEW_NO_FRAME_READ=1
 ExecStart=/usr/bin/cage -s -- /opt/homeview/homeview --fullscreen
 Restart=always
 RestartSec=3

@@ -1,13 +1,14 @@
 //! The left-hand column of Settings: the way back, search, and the list of panes.
 
 use homeview_core::accounts::IntegrationApp;
-use iced::widget::{button, column, container, row, scrollable, text, Space};
+use iced::widget::{button, column, container, row, text, Space};
 use iced::{Alignment, Color, Element, Length, Padding};
 
 use super::rows::{activity, card, dot, hairline, section};
 use super::status::{set_up_summary, AppStatus};
 use super::{app_visuals, Context, SettingsPane};
 use crate::app::Message;
+use crate::motion::scroll::momentum_scroll;
 use crate::theme::{self, space, type_scale, UiAccessSettings};
 use crate::widgets::icon::{app_squircle_badge, icon, IconKind};
 use crate::widgets::motion::pressable;
@@ -165,7 +166,7 @@ pub(super) fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
             row![back, Space::with_width(Length::Fill)],
             title,
             search,
-            scrollable(list).height(Length::Fill),
+            momentum_scroll(list).height(Length::Fill),
         ]
         .spacing(space::L)
         .padding(Padding {

@@ -4,15 +4,14 @@
 use std::collections::HashMap;
 
 use homeview_core::models::{CameraFeedInfo, DoorbellAlert};
-use iced::widget::{column, container, image, mouse_area, row, stack, text, Space};
-use iced::{Alignment, Background, Color, Element, Length, Vector};
+use iced::widget::{column, container, image, row, stack, text, Space};
+use iced::{Alignment, Color, Element, Length};
 
 use crate::app::Message;
 use crate::theme::{self, space, type_scale, UiAccessSettings};
 use crate::views::camera_fullscreen::{feed_picture, picture_frame, picture_height};
-use crate::views::sonos_modal::{motion_phase, Capsule, CapsuleLook};
+use crate::views::sonos_modal::{Capsule, CapsuleLook};
 use crate::widgets::icon::{icon, IconKind};
-use crate::widgets::motion::transformed;
 use crate::widgets::now_playing::pulse_rings;
 
 const CARD_WIDTH: f32 = 1640.0;
@@ -24,13 +23,6 @@ const PICTURE_WIDTH: f32 = CARD_WIDTH - 2.0 * CARD_PADDING - SIDE_WIDTH - COLUMN
 const BUTTON_HEIGHT: f32 = 64.0;
 /// Across the ring indicator, rings included.
 const RING_SIZE: f32 = 124.0;
-/// How far below its place the card starts when the takeover appears.
-const ENTRANCE_RISE: f32 = 56.0;
-/// How large the card is drawn when the takeover appears, relative to its resting size.
-const ENTRANCE_SCALE: f32 = 0.94;
-/// How dark everything behind the card gets. Blending is done in linear light, where this
-/// leaves the Home screen recognisable but far in the background.
-const SCRIM: f32 = 0.93;
 
 /// The line that says when the takeover will close by itself.
 fn countdown_label(remaining_secs: u32, held: bool) -> String {
@@ -41,21 +33,9 @@ fn countdown_label(remaining_secs: u32, held: bool) -> String {
     }
 }
 
-/// Offset and scale of the card for an entrance that is `progress` (0.0..=1.0) of the way in.
-fn entrance(progress: f32) -> (Vector, f32) {
-    let progress = if progress.is_finite() {
-        progress.clamp(0.0, 1.0)
-    } else {
-        1.0
-    };
-    (
-        Vector::new(0.0, (1.0 - progress) * ENTRANCE_RISE),
-        ENTRANCE_SCALE + (1.0 - ENTRANCE_SCALE) * progress,
-    )
-}
-
-/// The takeover: everything behind is darkened, and a card shows the picture from the door
-/// beside who rang, when, and the buttons to answer it with.
+/// The doorbell card: the picture from the door beside who rang, when, and the buttons to
+/// answer it with. The stage centres it, darkens everything behind it and keeps touches away
+/// from what is underneath.
 pub fn view<'a>(
     alert: &'a DoorbellAlert,
     camera: Option<&'a CameraFeedInfo>,
@@ -63,8 +43,6 @@ pub fn view<'a>(
     frames: &'a HashMap<String, image::Handle>,
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
-    let progress = access.sheet_progress.clamp(0.0, 1.0);
-
     let picture = match camera {
         Some(camera) => feed_picture(
             &camera.feed,
@@ -76,7 +54,7 @@ pub fn view<'a>(
         None => picture_frame(no_camera(access), PICTURE_WIDTH, access),
     };
 
-    let card = container(
+    container(
         row![
             picture,
             container(side_column(alert, timer_held, access))
@@ -87,33 +65,7 @@ pub fn view<'a>(
     )
     .width(Length::Fixed(CARD_WIDTH))
     .padding(CARD_PADDING)
-    .style(theme::glass_modal_sheet(access.high_contrast));
-
-    // Nothing underneath can be touched while the door is being answered, and a stray touch
-    // beside the card does not dismiss it.
-    let scrim = mouse_area(
-        container(Space::new(Length::Fill, Length::Fill))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(move |_theme| container::Style {
-                background: Some(Background::Color(Color::from_rgba(
-                    0.0,
-                    0.0,
-                    0.0,
-                    SCRIM * progress,
-                ))),
-                ..container::Style::default()
-            }),
-    )
-    .on_press(Message::NoOp);
-
-    let (offset, scale) = entrance(progress);
-    stack![
-        scrim,
-        container(transformed(card, offset, scale)).center(Length::Fill),
-    ]
-    .width(Length::Fill)
-    .height(Length::Fill)
+    .style(theme::glass_modal_sheet(access.high_contrast))
     .into()
 }
 
@@ -142,7 +94,7 @@ fn side_column<'a>(
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
     let bell = stack![
-        pulse_rings(RING_SIZE, theme::SYSTEM_GREEN, motion_phase(access)),
+        pulse_rings(RING_SIZE, theme::SYSTEM_GREEN, !access.reduce_motion),
         container(icon(
             IconKind::Bell,
             RING_SIZE * 0.26,
@@ -227,23 +179,6 @@ mod tests {
         assert_eq!(countdown_label(1, false), "Closes in 1 second");
         assert_eq!(countdown_label(0, false), "Closes in 0 seconds");
         assert_eq!(countdown_label(41, true), "Stays open until dismissed");
-    }
-
-    #[test]
-    fn the_card_rises_and_grows_into_place() {
-        let (offset, scale) = entrance(0.0);
-        assert_eq!(offset, Vector::new(0.0, ENTRANCE_RISE));
-        assert_eq!(scale, ENTRANCE_SCALE);
-
-        let (offset, scale) = entrance(0.5);
-        assert!(offset.y > 0.0 && offset.y < ENTRANCE_RISE);
-        assert!(scale > ENTRANCE_SCALE && scale < 1.0);
-
-        // At rest, and for anything out of range, the card is exactly in place.
-        for progress in [1.0, 1.7, f32::NAN, f32::INFINITY] {
-            assert_eq!(entrance(progress), (Vector::ZERO, 1.0), "{progress}");
-        }
-        assert_eq!(entrance(-3.0), entrance(0.0));
     }
 
     #[test]

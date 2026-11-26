@@ -12,6 +12,7 @@ use iced::{Renderer, Theme};
 
 use crate::app::Message;
 use crate::compositor::material::material;
+use crate::motion::source::source_named;
 use crate::theme::{self, space, type_scale, UiAccessSettings};
 use crate::views::settings_screen::SettingsPane;
 use crate::widgets::icon::{icon, weather_condition_icon, IconKind};
@@ -184,28 +185,33 @@ fn top_header<'a>(
         );
     }
 
-    let pill = |glyph: IconKind, tint: Color, label: String, message: Message| {
-        pressable(
-            button(
-                row![
-                    icon(glyph, 18.0, tint),
-                    text(label)
-                        .size(access.px(type_scale::FOOTNOTE))
-                        .font(theme::FONT_SEMIBOLD),
-                ]
-                .spacing(space::S)
-                .align_y(Alignment::Center),
-            )
-            .padding([space::M, 20.0])
-            .style(theme::status_pill_button(access.high_contrast))
-            .on_press(message),
-            !access.reduce_motion,
+    // Each pill opens a card, which grows out of the pill.
+    let pill = |name, glyph: IconKind, tint: Color, label: String, message: Message| {
+        source_named(
+            name,
+            pressable(
+                button(
+                    row![
+                        icon(glyph, 18.0, tint),
+                        text(label)
+                            .size(access.px(type_scale::FOOTNOTE))
+                            .font(theme::FONT_SEMIBOLD),
+                    ]
+                    .spacing(space::S)
+                    .align_y(Alignment::Center),
+                )
+                .padding([space::M, 20.0])
+                .style(theme::status_pill_button(access.high_contrast))
+                .on_press(message),
+                !access.reduce_motion,
+            ),
         )
     };
 
     if let Some(label) = now_playing_label(sonos) {
         let audible = sonos.transport == TransportState::Playing && !sonos.muted;
         bar = bar.push(pill(
+            "pill_sonos",
             if audible {
                 IconKind::SpeakerWave
             } else {
@@ -220,6 +226,7 @@ fn top_header<'a>(
     if !lights.is_empty() {
         let lights_on = lights.iter().filter(|l| l.on).count();
         bar = bar.push(pill(
+            "pill_lights",
             IconKind::Lightbulb,
             if lights_on > 0 {
                 Color::from_rgb8(255, 214, 10)
@@ -260,7 +267,7 @@ fn weather_placeholder_card<'a>(
     let secondary = Color::from_rgba(1.0, 1.0, 1.0, 0.82);
     let content: Element<'a, Message> = if state == WeatherAvailability::Loading {
         column![
-            spinner(36.0, Color::WHITE, access.phase),
+            spinner(36.0, Color::WHITE, !access.reduce_motion),
             text("Getting the Forecast")
                 .size(access.px(type_scale::HEADLINE))
                 .font(theme::FONT_SEMIBOLD)
@@ -490,10 +497,14 @@ fn weather_card<'a>(
     ))
     .on_press(Message::OpenWeatherApp);
 
-    container(pressable(card, !access.reduce_motion))
-        .width(Length::FillPortion(1))
-        .height(Length::Fill)
-        .into()
+    // The Weather app grows out of this card.
+    container(source_named(
+        "weather_card",
+        pressable(card, !access.reduce_motion),
+    ))
+    .width(Length::FillPortion(1))
+    .height(Length::Fill)
+    .into()
 }
 
 /// The lowest and highest reading in `history`, widened so a flat line still has a band.
@@ -1062,41 +1073,47 @@ fn climate_card<'a>(
 
 /// The four app buttons: Spotify, Sonos, Eufy and Settings.
 fn bottom_dock<'a>(access: UiAccessSettings) -> Element<'a, Message> {
-    let dock_item = |bg: Color,
+    let dock_item = |name: &'static str,
+                     bg: Color,
                      icon_kind: IconKind,
                      label: &'static str,
                      fg: Color,
                      msg: Message|
      -> Element<'a, Message> {
-        pressable(
-            button(
-                container(
-                    row![
-                        icon(icon_kind, 26.0, fg),
-                        text(label)
-                            .size(access.px(type_scale::BODY))
-                            .font(theme::FONT_SEMIBOLD)
-                            .color(fg),
-                    ]
-                    .spacing(10)
-                    .align_y(Alignment::Center),
+        // What each button opens grows out of the button.
+        source_named(
+            name,
+            pressable(
+                button(
+                    container(
+                        row![
+                            icon(icon_kind, 26.0, fg),
+                            text(label)
+                                .size(access.px(type_scale::BODY))
+                                .font(theme::FONT_SEMIBOLD)
+                                .color(fg),
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill),
                 )
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .center_x(Length::Fill)
-                .center_y(Length::Fill),
-            )
-            .width(Length::Fixed(access.px(156.0)))
-            .height(Length::Fixed(64.0))
-            .padding(0)
-            .style(theme::dock_app_button(bg))
-            .on_press(msg),
-            !access.reduce_motion,
+                .width(Length::Fixed(access.px(156.0)))
+                .height(Length::Fixed(64.0))
+                .padding(0)
+                .style(theme::dock_app_button(bg))
+                .on_press(msg),
+                !access.reduce_motion,
+            ),
         )
     };
 
     let dock_row = row![
         dock_item(
+            "dock_spotify",
             Color::from_rgb8(30, 215, 96),
             IconKind::SpotifyWaves,
             "Spotify",
@@ -1104,6 +1121,7 @@ fn bottom_dock<'a>(access: UiAccessSettings) -> Element<'a, Message> {
             Message::OpenSpotifyDrawer,
         ),
         dock_item(
+            "dock_sonos",
             Color::from_rgb8(58, 58, 62),
             IconKind::HomePod,
             "Sonos",
@@ -1111,6 +1129,7 @@ fn bottom_dock<'a>(access: UiAccessSettings) -> Element<'a, Message> {
             Message::OpenSonosModal,
         ),
         dock_item(
+            "dock_eufy",
             Color::from_rgb8(10, 132, 255),
             IconKind::Video,
             "Eufy",
@@ -1118,6 +1137,7 @@ fn bottom_dock<'a>(access: UiAccessSettings) -> Element<'a, Message> {
             Message::OpenCameras,
         ),
         dock_item(
+            "dock_settings",
             Color::from_rgb8(99, 99, 102),
             IconKind::Gear,
             "Settings",

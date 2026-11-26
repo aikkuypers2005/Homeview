@@ -1,8 +1,12 @@
 use bytemuck::{Pod, Zeroable};
 use homeview_core::weather::WeatherCondition;
-use iced::mouse;
+use iced::advanced::Shell;
 use iced::widget::shader::{self, wgpu, Viewport};
 use iced::Rectangle;
+use iced::{event, mouse, window};
+
+use crate::compositor::{self, Slot};
+use crate::motion::ambient::{self, RunningClock};
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -18,9 +22,10 @@ pub struct WeatherSkyUniforms {
     pub _pad: [f32; 3],
 }
 
+/// The moving sky behind the Weather screen. It redraws itself a few times a second while
+/// it is on screen.
 #[derive(Debug, Clone, Copy)]
 pub struct AppleWeatherSky {
-    pub time: f32,
     pub condition: WeatherCondition,
     pub is_day: bool,
     pub reduce_motion: bool,
@@ -35,22 +40,44 @@ struct WeatherSkyPipeline {
     pipeline: wgpu::RenderPipeline,
     uniform_buf: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    /// This frame is drawn into a small picture and stretched, not straight onto the frame.
+    drawn_small: bool,
 }
 
+/// Names the small picture the sky is drawn into.
+const SKY_PICTURE: Slot = Slot(0xA0A0_0002);
+
 impl<Message> shader::Program<Message> for AppleWeatherSky {
-    type State = ();
+    type State = RunningClock;
     type Primitive = WeatherSkyPrimitive;
+
+    fn update(
+        &self,
+        state: &mut Self::State,
+        event: shader::Event,
+        _bounds: Rectangle,
+        _cursor: mouse::Cursor,
+        shell: &mut Shell<'_, Message>,
+    ) -> (event::Status, Option<Message>) {
+        if let shader::Event::RedrawRequested(at) = event {
+            state.step(!self.reduce_motion);
+            if !self.reduce_motion {
+                shell.request_redraw(window::RedrawRequest::At(at + ambient::tick()));
+            }
+        }
+        (event::Status::Ignored, None)
+    }
 
     fn draw(
         &self,
-        _state: &Self::State,
+        state: &Self::State,
         _cursor: mouse::Cursor,
         bounds: Rectangle,
     ) -> Self::Primitive {
         WeatherSkyPrimitive {
             uniforms: WeatherSkyUniforms {
                 resolution: [bounds.width.max(1.0), bounds.height.max(1.0)],
-                time: self.time,
+                time: state.seconds(),
                 is_day: if self.is_day { 1.0 } else { 0.0 },
                 cloud_cover: self.condition.cloud_cover(),
                 precip_intensity: self.condition.precip_intensity(),
@@ -74,7 +101,7 @@ impl shader::Primitive for WeatherSkyPrimitive {
         queue: &wgpu::Queue,
         format: wgpu::TextureFormat,
         storage: &mut shader::Storage,
-        _bounds: &Rectangle,
+        bounds: &Rectangle,
         viewport: &Viewport,
     ) {
         if !storage.has::<WeatherSkyPipeline>() {
@@ -148,14 +175,31 @@ impl shader::Primitive for WeatherSkyPrimitive {
                 pipeline,
                 uniform_buf,
                 bind_group,
+                drawn_small: false,
             });
         }
 
+        // At the lower graphics levels the sky is drawn small and stretched: clouds and
+        // haze lose little, and the graphics chip has a fraction of the work.
+        let small = compositor::prepare_stretched(
+            device,
+            queue,
+            format,
+            storage,
+            bounds,
+            viewport,
+            SKY_PICTURE,
+            ambient::sky_divisor(),
+        );
         let phys = viewport.physical_size();
         let mut updated = self.uniforms;
-        updated.resolution = [phys.width.max(1) as f32, phys.height.max(1) as f32];
+        updated.resolution = match small {
+            Some((width, height)) => [width as f32, height as f32],
+            None => [phys.width.max(1) as f32, phys.height.max(1) as f32],
+        };
 
         if let Some(pipe) = storage.get_mut::<WeatherSkyPipeline>() {
+            pipe.drawn_small = small.is_some();
             queue.write_buffer(&pipe.uniform_buf, 0, bytemuck::bytes_of(&updated));
         }
     }
@@ -170,6 +214,32 @@ impl shader::Primitive for WeatherSkyPrimitive {
         let Some(pipe) = storage.get::<WeatherSkyPipeline>() else {
             return;
         };
+
+        if pipe.drawn_small {
+            let drawn = compositor::with_picture(storage, SKY_PICTURE, |picture| {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("homeview_weather_sky_small_pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: picture,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                pass.set_pipeline(&pipe.pipeline);
+                pass.set_bind_group(0, &pipe.bind_group, &[]);
+                pass.draw(0..3, 0..1);
+            });
+            if drawn.is_some() {
+                compositor::stretch(storage, encoder, target, clip_bounds, SKY_PICTURE);
+                return;
+            }
+        }
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("homeview_weather_sky_pass"),

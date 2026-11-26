@@ -3,22 +3,27 @@
 use iced::widget::canvas::{self, Canvas, Path, Stroke};
 use iced::{mouse, Color, Element, Length, Point, Rectangle, Renderer, Theme};
 
+use crate::motion::clock;
+use crate::widgets::motion::ticking;
+
 const SPOKES: usize = 8;
 /// Full turns per second.
 const TURNS_PER_SECOND: f32 = 1.1;
 
-/// A spinner `size` pixels across. `phase` is the animation clock in seconds; with Reduce
-/// Motion it is passed as a constant and the spinner stands still.
-pub fn spinner<'a, Message: 'a>(size: f32, color: Color, phase: f32) -> Element<'a, Message> {
-    Canvas::new(Spinner { color, phase })
-        .width(Length::Fixed(size))
-        .height(Length::Fixed(size))
-        .into()
+/// A spinner `size` pixels across. It turns while `moving`; with Reduce Motion it is passed
+/// false and stands still.
+pub fn spinner<'a, Message: 'a>(size: f32, color: Color, moving: bool) -> Element<'a, Message> {
+    ticking(
+        Canvas::new(Spinner { color, moving })
+            .width(Length::Fixed(size))
+            .height(Length::Fixed(size)),
+        moving,
+    )
 }
 
 struct Spinner {
     color: Color,
-    phase: f32,
+    moving: bool,
 }
 
 /// Which spoke is brightest at `phase`.
@@ -41,7 +46,7 @@ impl<Message> canvas::Program<Message> for Spinner {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         let center = frame.center();
         let radius = bounds.width.min(bounds.height) / 2.0;
-        let lead = leading_spoke(self.phase);
+        let lead = leading_spoke(if self.moving { clock::phase() } else { 0.0 });
 
         for spoke in 0..SPOKES {
             // Spokes fade the further they trail behind the leading one.

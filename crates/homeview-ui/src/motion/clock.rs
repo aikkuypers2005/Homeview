@@ -21,6 +21,12 @@ pub fn now() -> f64 {
     }
 }
 
+/// The time as a small number, for things that turn or pulse for ever. It starts again every
+/// six hours so it never loses precision however long the display stays on.
+pub fn phase() -> f32 {
+    (now() % 21_600.0) as f32
+}
+
 /// Switches to the hand-advanced clock, starting from the current time.
 pub fn use_manual() {
     let micros = (now() * 1_000_000.0) as u64;
@@ -31,9 +37,4 @@ pub fn use_manual() {
 /// Moves the hand-advanced clock forward.
 pub fn advance(seconds: f64) {
     MANUAL_MICROS.fetch_add((seconds * 1_000_000.0) as u64, Ordering::Relaxed);
-}
-
-/// True while the clock is advanced by hand.
-pub fn is_manual() -> bool {
-    MANUAL.load(Ordering::Relaxed)
 }

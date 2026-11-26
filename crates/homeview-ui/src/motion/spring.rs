@@ -45,7 +45,8 @@ impl Spring {
             let decay = (-z * w * t).exp();
             let (sin, cos) = (wd * t).sin_cos();
             let position = to + decay * (offset * cos + b * sin);
-            let velocity = decay * ((b * wd - z * w * offset) * cos - (offset * wd + z * w * b) * sin);
+            let velocity =
+                decay * ((b * wd - z * w * offset) * cos - (offset * wd + z * w * b) * sin);
             (position, velocity)
         }
     }
@@ -115,6 +116,12 @@ impl Animated {
         self.speed = speed;
     }
 
+    /// Moves the start of the current move `seconds` into the past, so it is already a
+    /// little way along the first time it is looked at.
+    pub fn head_start(&mut self, seconds: f64) {
+        self.started -= seconds;
+    }
+
     /// Puts the value at `value` at once.
     pub fn jump(&mut self, value: f32) {
         self.from = value;
@@ -136,6 +143,14 @@ impl Animated {
         !self.arrived
     }
 
+    /// True once the value is within `distance` of its destination and slower than `speed`.
+    /// For values measured in pixels, where the limits of [`is_moving`](Self::is_moving) are
+    /// far too fine.
+    pub fn has_settled(&self, now: f64, distance: f32, speed: f32) -> bool {
+        let (position, velocity) = self.state(now);
+        self.arrived || ((position - self.to).abs() < distance && velocity.abs() < speed)
+    }
+
     /// True when the value is at rest at its destination.
     pub fn at_rest(&self) -> bool {
         self.arrived
@@ -152,14 +167,23 @@ mod tests {
     #[test]
     fn a_smooth_spring_starts_at_once_and_never_overshoots() {
         // Worked by hand from x(t) = 1 - (1 + wt) e^(-wt) with w = 2π / 0.5.
-        for (t, expected) in [(0.0, 0.0), (0.05, 0.131), (0.1, 0.358), (0.2, 0.715), (0.5, 0.986)] {
+        for (t, expected) in [
+            (0.0, 0.0),
+            (0.05, 0.131),
+            (0.1, 0.358),
+            (0.2, 0.715),
+            (0.5, 0.986),
+        ] {
             let (x, _) = SMOOTH.at(0.0, 0.0, 1.0, t);
             assert!((x - expected).abs() < 0.004, "t={t}: {x} vs {expected}");
         }
         let mut last = 0.0;
         for step in 0..200 {
             let (x, v) = SMOOTH.at(0.0, 0.0, 1.0, step as f32 * 0.01);
-            assert!(x >= last - 1e-6 && x <= 1.0 + 1e-5, "overshoot or reversal at step {step}");
+            assert!(
+                x >= last - 1e-6 && x <= 1.0 + 1e-5,
+                "overshoot or reversal at step {step}"
+            );
             assert!(v >= -1e-4);
             last = x;
         }
@@ -183,7 +207,10 @@ mod tests {
                 let slope = (spring.at(0.2, 1.5, 1.0, t + h).0 - spring.at(0.2, 1.5, 1.0, t - h).0)
                     / (2.0 * h);
                 let (_, v) = spring.at(0.2, 1.5, 1.0, t);
-                assert!((slope - v).abs() < 0.02, "t={t}: slope {slope} vs speed {v}");
+                assert!(
+                    (slope - v).abs() < 0.02,
+                    "t={t}: slope {slope} vs speed {v}"
+                );
             }
         }
     }

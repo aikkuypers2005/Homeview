@@ -1,7 +1,11 @@
 use bytemuck::{Pod, Zeroable};
-use iced::mouse;
+use iced::advanced::Shell;
 use iced::widget::shader::{self, wgpu, Viewport};
 use iced::Rectangle;
+use iced::{event, mouse, window};
+
+use crate::compositor::{self, Slot};
+use crate::motion::ambient::{self, RunningClock};
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -17,13 +21,67 @@ pub struct AuraUniforms {
     pub _pad: [f32; 2],
 }
 
+/// The glow behind the Home Screen. It follows the colours of the album art and redraws
+/// itself a few times a second while it is on screen.
 #[derive(Debug, Clone)]
 pub struct HomePodAura {
-    pub time: f32,
     pub energy: f32,
+    /// The colours to drift towards.
     pub palette: [[f32; 3]; 3],
-    pub alert_mix: f32,
+    /// The doorbell is ringing: the glow turns towards its alert colours.
+    pub alert: bool,
     pub reduce_motion: bool,
+    /// Hold still (the screen is dimmed).
+    pub paused: bool,
+    /// Take on new colours at once instead of drifting to them.
+    pub instant: bool,
+}
+
+/// Differences smaller than this count as arrived.
+const SETTLED: f32 = 0.004;
+
+/// What the glow remembers between frames.
+#[derive(Debug, Default)]
+pub struct AuraState {
+    clock: RunningClock,
+    /// The colours as drawn; `None` until the first frame.
+    palette: Option<[[f32; 3]; 3]>,
+    alert_mix: f32,
+}
+
+impl AuraState {
+    /// Moves the drawn colours towards the wanted ones. True while they are still moving.
+    fn ease(&mut self, wanted: &HomePodAura, elapsed: f32) -> bool {
+        let alert_target = if wanted.alert { 1.0 } else { 0.0 };
+        let Some(palette) = self.palette.as_mut().filter(|_| !wanted.instant) else {
+            self.palette = Some(wanted.palette);
+            self.alert_mix = alert_target;
+            return false;
+        };
+        let mut moving = false;
+        let share = (elapsed * 3.2).min(1.0);
+        for (now, target) in palette
+            .iter_mut()
+            .flatten()
+            .zip(wanted.palette.iter().flatten())
+        {
+            let delta = target - *now;
+            if delta.abs() < SETTLED {
+                *now = *target;
+            } else {
+                *now += delta * share;
+                moving = true;
+            }
+        }
+        let delta = alert_target - self.alert_mix;
+        if delta.abs() < SETTLED {
+            self.alert_mix = alert_target;
+        } else {
+            self.alert_mix += delta * (elapsed * 6.0).min(1.0);
+            moving = true;
+        }
+        moving
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -35,28 +93,52 @@ struct AuraPipeline {
     pipeline: wgpu::RenderPipeline,
     uniform_buf: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    /// This frame is drawn into a small picture and stretched, not straight onto the frame.
+    drawn_small: bool,
 }
 
+/// Names the small picture the glow is drawn into.
+const AURA_PICTURE: Slot = Slot(0xA0A0_0001);
+
 impl<Message> shader::Program<Message> for HomePodAura {
-    type State = ();
+    type State = AuraState;
     type Primitive = AuraPrimitive;
+
+    fn update(
+        &self,
+        state: &mut Self::State,
+        event: shader::Event,
+        _bounds: Rectangle,
+        _cursor: mouse::Cursor,
+        shell: &mut Shell<'_, Message>,
+    ) -> (event::Status, Option<Message>) {
+        if let shader::Event::RedrawRequested(at) = event {
+            let drifting = !self.reduce_motion && !self.paused;
+            let elapsed = state.clock.step(drifting);
+            let colours_moving = state.ease(self, elapsed);
+            if drifting || colours_moving {
+                shell.request_redraw(window::RedrawRequest::At(at + ambient::tick()));
+            }
+        }
+        (event::Status::Ignored, None)
+    }
 
     fn draw(
         &self,
-        _state: &Self::State,
+        state: &Self::State,
         _cursor: mouse::Cursor,
         bounds: Rectangle,
     ) -> Self::Primitive {
-        let [ca, cb, cc] = self.palette;
+        let [ca, cb, cc] = state.palette.unwrap_or(self.palette);
         AuraPrimitive {
             uniforms: AuraUniforms {
                 resolution: [bounds.width.max(1.0), bounds.height.max(1.0)],
-                time: self.time,
+                time: state.clock.seconds(),
                 energy: self.energy,
                 color_a: [ca[0], ca[1], ca[2], 1.0],
                 color_b: [cb[0], cb[1], cb[2], 1.0],
                 color_c: [cc[0], cc[2].max(0.15), cc[2], 1.0],
-                alert_mix: self.alert_mix,
+                alert_mix: state.alert_mix,
                 reduce_motion: if self.reduce_motion { 1.0 } else { 0.0 },
                 _pad: [0.0; 2],
             },
@@ -71,7 +153,7 @@ impl shader::Primitive for AuraPrimitive {
         queue: &wgpu::Queue,
         format: wgpu::TextureFormat,
         storage: &mut shader::Storage,
-        _bounds: &Rectangle,
+        bounds: &Rectangle,
         viewport: &Viewport,
     ) {
         if !storage.has::<AuraPipeline>() {
@@ -145,14 +227,31 @@ impl shader::Primitive for AuraPrimitive {
                 pipeline,
                 uniform_buf,
                 bind_group,
+                drawn_small: false,
             });
         }
 
+        // The glow is all soft shapes, so it is drawn small and stretched: a fraction of
+        // the work for the same picture.
+        let small = compositor::prepare_stretched(
+            device,
+            queue,
+            format,
+            storage,
+            bounds,
+            viewport,
+            AURA_PICTURE,
+            ambient::aura_divisor(),
+        );
         let phys = viewport.physical_size();
         let mut updated = self.uniforms;
-        updated.resolution = [phys.width.max(1) as f32, phys.height.max(1) as f32];
+        updated.resolution = match small {
+            Some((width, height)) => [width as f32, height as f32],
+            None => [phys.width.max(1) as f32, phys.height.max(1) as f32],
+        };
 
         if let Some(pipe) = storage.get_mut::<AuraPipeline>() {
+            pipe.drawn_small = small.is_some();
             queue.write_buffer(&pipe.uniform_buf, 0, bytemuck::bytes_of(&updated));
         }
     }
@@ -167,6 +266,32 @@ impl shader::Primitive for AuraPrimitive {
         let Some(pipe) = storage.get::<AuraPipeline>() else {
             return;
         };
+
+        if pipe.drawn_small {
+            let drawn = compositor::with_picture(storage, AURA_PICTURE, |picture| {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("homeview_aura_small_pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: picture,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                pass.set_pipeline(&pipe.pipeline);
+                pass.set_bind_group(0, &pipe.bind_group, &[]);
+                pass.draw(0..3, 0..1);
+            });
+            if drawn.is_some() {
+                compositor::stretch(storage, encoder, target, clip_bounds, AURA_PICTURE);
+                return;
+            }
+        }
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("homeview_aura_pass"),

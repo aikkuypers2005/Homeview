@@ -86,12 +86,8 @@ pub struct UiAccessSettings {
     pub reduce_motion: bool,
     pub high_contrast: bool,
     pub large_text: bool,
-    /// 0.0 (closed) to 1.0 (fully open) for the sheet on screen. Set fresh every frame.
-    pub sheet_progress: f32,
     /// Set fresh every frame.
     pub keyboard: crate::views::keyboard::KeyboardUi,
-    /// Seconds on the animation clock, for things that turn or pulse. Set fresh every frame.
-    pub phase: f32,
 }
 
 impl Default for UiAccessSettings {
@@ -100,9 +96,7 @@ impl Default for UiAccessSettings {
             reduce_motion: false,
             high_contrast: false,
             large_text: false,
-            sheet_progress: 1.0,
             keyboard: crate::views::keyboard::KeyboardUi::default(),
-            phase: 0.0,
         }
     }
 }
@@ -398,24 +392,6 @@ pub fn dark_matte_panel(high_contrast: bool) -> impl Fn(&Theme) -> container::St
             color: Color::from_rgba(0.0, 0.0, 0.0, 0.34),
             offset: Vector::new(0.0, 10.0),
             blur_radius: 26.0,
-        },
-    }
-}
-
-/// Bottom Floating Frosted-Glass Dock Container.
-pub fn dock_frosted_pill(high_contrast: bool) -> impl Fn(&Theme) -> container::Style {
-    move |_theme: &Theme| container::Style {
-        text_color: Some(Color::WHITE),
-        background: Some(Background::Color(SURFACE_ELEVATED)),
-        border: Border {
-            color: Color::from_rgba(1.0, 1.0, 1.0, if high_contrast { 0.36 } else { 0.12 }),
-            width: 1.0,
-            radius: radius::PANEL.into(),
-        },
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.28),
-            offset: Vector::new(0.0, 8.0),
-            blur_radius: 24.0,
         },
     }
 }

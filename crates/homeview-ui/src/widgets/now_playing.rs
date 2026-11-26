@@ -15,6 +15,9 @@ use iced::{
     Vector,
 };
 
+use crate::motion::clock;
+use crate::widgets::motion::ticking;
+
 // ---- Equaliser bars ------------------------------------------------------------------------
 
 pub const BAR_COUNT: usize = 4;
@@ -41,23 +44,24 @@ pub fn bar_heights(phase: Option<f32>) -> [f32; BAR_COUNT] {
     })
 }
 
-/// Equaliser bars in a box `width` by `height`. They dance while `phase` is `Some` and rest
-/// otherwise.
+/// Equaliser bars in a box `width` by `height`. They dance while `moving` and rest otherwise.
 pub fn equalizer_bars<'a, Message: 'a>(
     width: f32,
     height: f32,
     color: Color,
-    phase: Option<f32>,
+    moving: bool,
 ) -> Element<'a, Message> {
-    Canvas::new(EqualizerBars { color, phase })
-        .width(Length::Fixed(width))
-        .height(Length::Fixed(height))
-        .into()
+    ticking(
+        Canvas::new(EqualizerBars { color, moving })
+            .width(Length::Fixed(width))
+            .height(Length::Fixed(height)),
+        moving,
+    )
 }
 
 struct EqualizerBars {
     color: Color,
-    phase: Option<f32>,
+    moving: bool,
 }
 
 impl<Message> canvas::Program<Message> for EqualizerBars {
@@ -74,7 +78,10 @@ impl<Message> canvas::Program<Message> for EqualizerBars {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         // Bars and the gaps between them share the width; a gap is half a bar.
         let bar_width = bounds.width / (BAR_COUNT as f32 * 1.5 - 0.5);
-        for (bar, share) in bar_heights(self.phase).into_iter().enumerate() {
+        for (bar, share) in bar_heights(self.moving.then(clock::phase))
+            .into_iter()
+            .enumerate()
+        {
             let bar_height = (bounds.height * share).max(bar_width);
             let bar_path = Path::rounded_rectangle(
                 Point::new(bar as f32 * bar_width * 1.5, bounds.height - bar_height),
@@ -113,22 +120,20 @@ pub fn ring_stages(phase: Option<f32>) -> [(f32, f32); RING_COUNT] {
     })
 }
 
-/// A solid round badge `size` across with rings spreading from it while `phase` is `Some`.
+/// A solid round badge `size` across with rings spreading from it while `moving`.
 /// The caller stacks a glyph on top.
-pub fn pulse_rings<'a, Message: 'a>(
-    size: f32,
-    color: Color,
-    phase: Option<f32>,
-) -> Element<'a, Message> {
-    Canvas::new(PulseRings { color, phase })
-        .width(Length::Fixed(size))
-        .height(Length::Fixed(size))
-        .into()
+pub fn pulse_rings<'a, Message: 'a>(size: f32, color: Color, moving: bool) -> Element<'a, Message> {
+    ticking(
+        Canvas::new(PulseRings { color, moving })
+            .width(Length::Fixed(size))
+            .height(Length::Fixed(size)),
+        moving,
+    )
 }
 
 struct PulseRings {
     color: Color,
-    phase: Option<f32>,
+    moving: bool,
 }
 
 impl<Message> canvas::Program<Message> for PulseRings {
@@ -148,7 +153,7 @@ impl<Message> canvas::Program<Message> for PulseRings {
         let outer = bounds.width.min(bounds.height) / 2.0 - stroke_width;
         let badge = outer * BADGE_SHARE;
 
-        for (spread, opacity) in ring_stages(self.phase) {
+        for (spread, opacity) in ring_stages(self.moving.then(clock::phase)) {
             frame.stroke(
                 &Path::circle(center, badge + (outer - badge) * spread),
                 Stroke::default()

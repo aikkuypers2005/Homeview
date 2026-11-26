@@ -9,16 +9,17 @@ use homeview_core::models::{
     TransportState,
 };
 use homeview_core::setup::LinkStatus;
-use iced::widget::{button, column, container, image, row, scrollable, stack, text, Column, Space};
+use iced::widget::{button, column, container, image, row, stack, text, Column, Space};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Theme};
 
 use crate::app::Message;
+use crate::motion::scroll::momentum_scroll;
 use crate::theme::{self, radius, space, type_scale, UiAccessSettings};
 use crate::views::keyboard::KeyboardTarget;
 use crate::views::sonos_modal::{
-    artist_and_album, cover_tile, ellipsize, format_clock, motion_phase, player_state,
-    round_button, sheet_header, single_line, status_sheet, waiting, PlayerState, RoundLook,
-    SHEET_PADDING, SPOTIFY_GREEN, TOUCH_TARGET,
+    artist_and_album, cover_tile, ellipsize, format_clock, player_state, round_button,
+    sheet_header, single_line, status_sheet, waiting, PlayerState, RoundLook, SHEET_PADDING,
+    SPOTIFY_GREEN, TOUCH_TARGET,
 };
 use crate::views::{empty_state, modal_sheet_frame, search_field};
 use crate::widgets::icon::{icon, icon_badge, IconKind};
@@ -185,7 +186,6 @@ pub fn view<'a>(
                 browser(snapshot, covers, search_query, now_playing, access),
                 SHEET_WIDTH,
                 access,
-                Message::CloseModal,
             )
         }
     }
@@ -319,34 +319,13 @@ fn browser<'a>(
 
 /// Puts `content` in the scrolling area, clear of the scroll bar.
 fn scrolling<'a>(content: Element<'a, Message>, height: f32) -> Element<'a, Message> {
-    scrollable(container(content).padding(Padding {
+    momentum_scroll(container(content).padding(Padding {
         right: SCROLL_GUTTER,
         bottom: space::S,
         ..Padding::ZERO
     }))
-    .width(Length::Fill)
     .height(Length::Fixed(height))
-    .style(scroll_bar)
     .into()
-}
-
-/// A thin scroll bar that stays out of the way of the covers.
-fn scroll_bar(theme: &Theme, status: scrollable::Status) -> scrollable::Style {
-    let mut style = scrollable::default(theme, status);
-    let rail = scrollable::Rail {
-        background: None,
-        border: Border::default(),
-        scroller: scrollable::Scroller {
-            color: Color::from_rgba(1.0, 1.0, 1.0, 0.24),
-            border: Border {
-                radius: 999.0.into(),
-                ..Border::default()
-            },
-        },
-    };
-    style.vertical_rail = rail;
-    style.horizontal_rail = rail;
-    style
 }
 
 /// The title above a group in the list.
@@ -500,10 +479,10 @@ fn track_row<'a>(
     );
     let cover: Element<'a, Message> = if current {
         // The bars dance only while the music does.
-        let phase = motion_phase(access).filter(|_| player.transport == TransportState::Playing);
+        let dancing = !access.reduce_motion && player.transport == TransportState::Playing;
         stack![
             cover,
-            container(equalizer_bars(22.0, 20.0, SPOTIFY_GREEN, phase))
+            container(equalizer_bars(22.0, 20.0, SPOTIFY_GREEN, dancing))
                 .center(Length::Fill)
                 .style(cover_scrim),
         ]

@@ -22,11 +22,9 @@ pub fn view<'a>(
     search_results: &'a [SavedLocation],
     search_pending: bool,
     editing_cities: bool,
-    shader_time: f32,
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
     let sky_backdrop: Element<'a, Message> = shader(AppleWeatherSky {
-        time: shader_time,
         condition: report.condition,
         is_day: report.is_day,
         reduce_motion: access.reduce_motion,

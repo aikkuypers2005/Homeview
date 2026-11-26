@@ -333,10 +333,12 @@ impl graphics::Compositor for Compositor {
         height: u32,
     ) {
         // Homeview: ask for a readable frame where the driver offers one.
-        self.surface_readable = surface
-            .get_capabilities(&self.adapter)
-            .usages
-            .contains(wgpu::TextureUsages::TEXTURE_BINDING);
+        // Setting HOMEVIEW_NO_FRAME_READ turns this off, for drivers where it causes trouble.
+        self.surface_readable = std::env::var_os("HOMEVIEW_NO_FRAME_READ").is_none()
+            && surface
+                .get_capabilities(&self.adapter)
+                .usages
+                .contains(wgpu::TextureUsages::TEXTURE_BINDING);
         crate::frame::set_window_frames_readable(self.surface_readable);
 
         surface.configure(

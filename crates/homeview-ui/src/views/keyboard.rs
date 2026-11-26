@@ -3,7 +3,6 @@
 //! When it is enabled the search fields become tap targets that raise this keyboard instead of
 //! waiting for hardware keys. Hardware keys still work while it is open.
 
-use iced::alignment::Vertical;
 use iced::widget::{button, column, container, mouse_area, row, text, Space};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Theme};
 
@@ -159,7 +158,8 @@ fn key<'a>(
     .into()
 }
 
-/// The keyboard panel, docked to the bottom of the screen.
+/// The keyboard panel: as wide as the screen and as tall as its keys. The caller slides it
+/// up from the bottom edge.
 pub fn view<'a>(
     state: KeyboardState,
     current_text: &'a str,
@@ -300,13 +300,7 @@ pub fn view<'a>(
     });
 
     // Swallow taps between the keys so they never reach the screen underneath.
-    let panel = mouse_area(panel).on_press(Message::NoOp);
-
-    container(panel)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_y(Vertical::Bottom)
-        .into()
+    mouse_area(panel).on_press(Message::NoOp).into()
 }
 
 #[cfg(test)]

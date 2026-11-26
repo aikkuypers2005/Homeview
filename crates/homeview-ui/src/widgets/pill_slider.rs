@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use iced::mouse;
 use iced::touch;
 use iced::widget::canvas::{self, Event, Frame, Geometry, Path, Stroke};
@@ -26,9 +28,55 @@ pub struct PillSlider<'a, Message> {
     pub on_change: Box<dyn Fn(f32) -> Message + 'a>,
 }
 
+/// The value is reported at most this often while a finger drags the slider. The slider
+/// itself follows the finger on every frame; only the messages are spaced out, so a slow
+/// device (a light, a speaker) is not flooded.
+const REPORT_INTERVAL: Duration = Duration::from_millis(33);
+/// After the finger lifts, the slider stays where it was left for this long, so it does not
+/// jump back while the device is still catching up.
+const HOLD_AFTER_RELEASE: Duration = Duration::from_millis(600);
+
 #[derive(Default)]
 pub struct PillSliderState {
     dragging: bool,
+    /// The value under the finger, and when the finger lifted (if it has).
+    local: Option<(f32, Option<Instant>)>,
+    last_report: Option<Instant>,
+    /// The value under the finger has not been reported yet.
+    unreported: bool,
+}
+
+impl PillSliderState {
+    /// The finger is at `value`. Returns the value to report now, if it is time.
+    fn drag_to(&mut self, value: f32, now: Instant) -> Option<f32> {
+        self.local = Some((value, None));
+        let due = self
+            .last_report
+            .map_or(true, |last| now.duration_since(last) >= REPORT_INTERVAL);
+        self.unreported = !due;
+        if due {
+            self.last_report = Some(now);
+        }
+        due.then_some(value)
+    }
+
+    /// The finger has lifted. Returns the last value if it was never reported.
+    fn release(&mut self, now: Instant) -> Option<f32> {
+        self.dragging = false;
+        let (value, _) = self.local?;
+        self.local = Some((value, Some(now)));
+        std::mem::take(&mut self.unreported).then_some(value)
+    }
+
+    /// The value to draw: the finger's while it drags and for a moment after, otherwise
+    /// the one the app gives.
+    fn shown(&self, given: f32, now: Instant) -> f32 {
+        match self.local {
+            Some((value, None)) if self.dragging => value,
+            Some((value, Some(lifted))) if now.duration_since(lifted) < HOLD_AFTER_RELEASE => value,
+            _ => given,
+        }
+    }
 }
 
 impl<'a, Message> PillSlider<'a, Message> {
@@ -93,9 +141,9 @@ impl<'a, Message> PillSlider<'a, Message> {
         self
     }
 
-    fn normalized(&self) -> f32 {
+    fn normalized(&self, value: f32) -> f32 {
         let span = (self.max - self.min).max(f32::EPSILON);
-        ((self.value - self.min) / span).clamp(0.0, 1.0)
+        ((value - self.min) / span).clamp(0.0, 1.0)
     }
 
     fn value_at_point(&self, bounds: Rectangle, pos: Point) -> f32 {
@@ -121,56 +169,39 @@ impl<'a, Message> canvas::Program<Message> for PillSlider<'a, Message> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> (canvas::event::Status, Option<Message>) {
-        match event {
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                if let Some(pos) = cursor.position() {
-                    if bounds.contains(pos) {
-                        state.dragging = true;
-                        let next = self.value_at_point(bounds, pos);
-                        return (
-                            canvas::event::Status::Captured,
-                            Some((self.on_change)(next)),
-                        );
-                    }
-                }
-            }
-            Event::Mouse(mouse::Event::CursorMoved { position }) if state.dragging => {
-                let next = self.value_at_point(bounds, position);
-                return (
-                    canvas::event::Status::Captured,
-                    Some((self.on_change)(next)),
-                );
-            }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.dragging => {
-                state.dragging = false;
-                return (canvas::event::Status::Captured, None);
-            }
-            Event::Touch(touch::Event::FingerPressed { position, .. }) => {
-                if bounds.contains(position) {
-                    state.dragging = true;
-                    let next = self.value_at_point(bounds, position);
-                    return (
-                        canvas::event::Status::Captured,
-                        Some((self.on_change)(next)),
-                    );
-                }
-            }
-            Event::Touch(touch::Event::FingerMoved { position, .. }) if state.dragging => {
-                let next = self.value_at_point(bounds, position);
-                return (
-                    canvas::event::Status::Captured,
-                    Some((self.on_change)(next)),
-                );
-            }
-            Event::Touch(touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. })
-                if state.dragging =>
-            {
-                state.dragging = false;
-                return (canvas::event::Status::Captured, None);
-            }
-            _ => {}
-        }
-        (canvas::event::Status::Ignored, None)
+        let now = Instant::now();
+        let pressed_at = match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => cursor.position(),
+            Event::Touch(touch::Event::FingerPressed { position, .. }) => Some(position),
+            _ => None,
+        };
+        let moved_to = match event {
+            Event::Mouse(mouse::Event::CursorMoved { position })
+            | Event::Touch(touch::Event::FingerMoved { position, .. }) => Some(position),
+            _ => None,
+        };
+        let lifted = matches!(
+            event,
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+                | Event::Touch(touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. })
+        );
+
+        let report = if let Some(position) = pressed_at.filter(|at| bounds.contains(*at)) {
+            // A press is always reported at once.
+            state.dragging = true;
+            state.last_report = None;
+            state.drag_to(self.value_at_point(bounds, position), now)
+        } else if let (Some(position), true) = (moved_to, state.dragging) {
+            state.drag_to(self.value_at_point(bounds, position), now)
+        } else if lifted && state.dragging {
+            state.release(now)
+        } else {
+            return (canvas::event::Status::Ignored, None);
+        };
+        (
+            canvas::event::Status::Captured,
+            report.map(|value| (self.on_change)(value)),
+        )
     }
 
     fn draw(
@@ -184,7 +215,7 @@ impl<'a, Message> canvas::Program<Message> for PillSlider<'a, Message> {
         let mut frame = Frame::new(renderer, bounds.size());
         let w = bounds.width;
         let h = bounds.height;
-        let ratio = self.normalized();
+        let ratio = self.normalized(state.shown(self.value, Instant::now()));
 
         if self.style == SliderVisualStyle::MediaScrubber {
             let track_h = 6.0_f32;
@@ -296,5 +327,50 @@ impl<'a, Message> canvas::Program<Message> for PillSlider<'a, Message> {
         } else {
             mouse::Interaction::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_slider_follows_the_finger_but_reports_at_a_steady_pace() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut state = PillSliderState {
+            dragging: true,
+            ..PillSliderState::default()
+        };
+
+        // The first position is reported at once; the next two come too soon after it.
+        assert_eq!(state.drag_to(10.0, at(0)), Some(10.0));
+        assert_eq!(state.drag_to(11.0, at(8)), None);
+        assert_eq!(state.drag_to(12.0, at(16)), None);
+        // What is drawn is always where the finger is, reported or not.
+        assert_eq!(state.shown(50.0, at(16)), 12.0);
+        // Once the interval has passed, the current position goes out.
+        assert_eq!(state.drag_to(13.0, at(40)), Some(13.0));
+
+        // Lifting right after an unreported move reports that last position.
+        assert_eq!(state.drag_to(14.0, at(45)), None);
+        assert_eq!(state.release(at(50)), Some(14.0));
+        assert!(!state.dragging);
+
+        // The slider stays where it was left while the device catches up, then follows it.
+        assert_eq!(state.shown(13.0, at(300)), 14.0);
+        assert_eq!(state.shown(14.0, at(2000)), 14.0);
+        assert_eq!(state.shown(20.0, at(2000)), 20.0);
+    }
+
+    #[test]
+    fn lifting_after_a_reported_move_sends_nothing_more() {
+        let start = Instant::now();
+        let mut state = PillSliderState {
+            dragging: true,
+            ..PillSliderState::default()
+        };
+        assert_eq!(state.drag_to(30.0, start), Some(30.0));
+        assert_eq!(state.release(start + Duration::from_millis(5)), None);
     }
 }

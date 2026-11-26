@@ -1,16 +1,18 @@
 mod app;
 mod backlight;
 mod compositor;
+mod graphics;
 mod motion;
 mod theme;
 mod views;
 mod widgets;
 
 use homeview_core::config::HomeviewConfig;
+use homeview_core::prefs_store::PersistedPrefs;
 use iced::{window, Size};
 use tracing_subscriber::EnvFilter;
 
-use crate::app::{ActiveScreen, HomeviewApp, RunFlags, SmokeTestPlan};
+use crate::app::{ActiveScreen, HomeviewApp, RunFlags, ScriptKind, SmokeTestPlan};
 
 fn main() -> iced::Result {
     tracing_subscriber::fmt()
@@ -49,8 +51,19 @@ fn main() -> iced::Result {
             _ => None,
         });
 
+    let value_of = |flag: &str| {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|pos| args.get(pos + 1))
+            .cloned()
+    };
+    let script = value_of("--filmstrip")
+        .map(ScriptKind::Filmstrip)
+        .or_else(|| value_of("--bench").map(ScriptKind::Bench));
+
     let flags = RunFlags {
         start_screen,
+        script,
         demo: args.iter().any(|a| a == "--demo"),
         capture: args
             .iter()
@@ -66,6 +79,17 @@ fn main() -> iced::Result {
         },
     };
 
+    // Whether drawn edges are smoothed is fixed when the window is made, so it follows the
+    // graphics level that was saved the last time. Screenshot and scripted runs use defaults.
+    let saved_level = if smoke_test.enabled || flags.script.is_some() {
+        Default::default()
+    } else {
+        PersistedPrefs::load(std::path::Path::new(PersistedPrefs::DEFAULT_PATH))
+            .system
+            .graphics
+    };
+    let smooth_edges = graphics::effects(saved_level).smooth_edges;
+
     let win_size = Size::new(cfg.display.width as f32, cfg.display.height as f32);
     let decorations = !cfg.display.fullscreen;
 
@@ -77,7 +101,7 @@ fn main() -> iced::Result {
         .font(include_bytes!("../assets/fonts/Inter-SemiBold.ttf").as_slice())
         .font(include_bytes!("../assets/fonts/Inter-Bold.ttf").as_slice())
         .default_font(theme::FONT_REGULAR)
-        .antialiasing(true)
+        .antialiasing(smooth_edges)
         .window(window::Settings {
             size: win_size,
             min_size: Some(Size::new(1024.0, 600.0)),

@@ -9,14 +9,14 @@ pub mod sonos_modal;
 pub mod spotify_sheet;
 pub mod weather_screen;
 
-use iced::widget::{button, column, container, mouse_area, row, stack, text, text_input, Space};
-use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Theme, Vector};
+use iced::widget::{button, column, container, mouse_area, row, text, text_input, Space};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Theme};
 
 use crate::app::Message;
 use crate::theme::{self, space, type_scale, UiAccessSettings};
 use crate::views::keyboard::{KeyboardTarget, KeyboardUi};
 use crate::widgets::icon::{icon, IconKind};
-use crate::widgets::motion::{pressable, transformed};
+use crate::widgets::motion::pressable;
 
 /// What a sheet shows instead of its controls when there is nothing to control yet: an icon,
 /// a sentence, and one button that leads to where it can be fixed.
@@ -82,12 +82,11 @@ pub fn empty_state<'a>(
         .into()
 }
 
-/// A banner that drops in from the top edge to say something did not work. progress runs
-/// from 0.0 (out of sight) to 1.0 (in place). Tapping it sends it away.
+/// The banner that says something did not work. Tapping it sends it away. The caller slides
+/// it in from the top edge.
 pub fn toast_banner<'a>(
     title: &'a str,
     message: &'a str,
-    progress: f32,
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
     let card = container(
@@ -124,43 +123,20 @@ pub fn toast_banner<'a>(
     .padding([space::L, 20.0])
     .style(theme::glass_modal_sheet(access.high_contrast));
 
-    let banner = transformed(
-        mouse_area(card).on_press(Message::DismissToast),
-        Vector::new(0.0, (progress.clamp(0.0, 1.0) - 1.0) * 160.0),
-        1.0,
-    );
-
-    container(banner)
-        .width(Length::Fill)
-        .padding(Padding {
-            top: space::XL,
-            ..Padding::ZERO
-        })
-        .center_x(Length::Fill)
-        .into()
+    mouse_area(card).on_press(Message::DismissToast).into()
 }
 
-/// How far below its resting place a sheet starts when it opens, in logical pixels.
-const SHEET_RISE: f32 = 110.0;
-/// How large a sheet is drawn at the start of its rise, relative to its resting size.
-const SHEET_START_SCALE: f32 = 0.94;
-/// Opacity of the dimming layer behind a fully open sheet.
-const BACKDROP_DIM: f32 = 0.55;
-
-/// Wraps sheet content in a card with a grabber, centred over a dimmed backdrop that dismisses
-/// the sheet when tapped. `access.sheet_progress` drives the open and close motion.
+/// Wraps sheet content in a card with a grabber. The stage centres the card over the blurred
+/// screen, moves it in and out, and closes it when the area around it is tapped.
 pub fn modal_sheet_frame<'a>(
     sheet_body: Element<'a, Message>,
     width: f32,
     access: UiAccessSettings,
-    dismiss_msg: Message,
 ) -> Element<'a, Message> {
-    let progress = access.sheet_progress.clamp(0.0, 1.0);
-
     let grabber =
         container(Space::new(Length::Fixed(42.0), Length::Fixed(5.0))).style(theme::sheet_grabber);
 
-    let card = container(
+    container(
         column![grabber, sheet_body]
             .spacing(20)
             .align_x(Alignment::Center),
@@ -172,44 +148,7 @@ pub fn modal_sheet_frame<'a>(
         bottom: 30.0,
         left: 32.0,
     })
-    .style(theme::glass_modal_sheet(access.high_contrast));
-
-    // Taps on the card itself must not fall through to the backdrop.
-    let interactive_card = mouse_area(card).on_press(Message::NoOp);
-
-    let backdrop = mouse_area(
-        container(Space::new(Length::Fill, Length::Fill))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(move |_theme| container::Style {
-                background: Some(iced::Background::Color(Color::from_rgba(
-                    0.0,
-                    0.0,
-                    0.0,
-                    BACKDROP_DIM * progress,
-                ))),
-                ..container::Style::default()
-            }),
-    )
-    .on_press(dismiss_msg);
-
-    // The card rises into place and grows the last few percent as it arrives.
-    let lifted = transformed(
-        interactive_card,
-        Vector::new(0.0, (1.0 - progress) * SHEET_RISE),
-        SHEET_START_SCALE + (1.0 - SHEET_START_SCALE) * progress,
-    );
-
-    stack![
-        backdrop,
-        container(lifted)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
-    ]
-    .width(Length::Fill)
-    .height(Length::Fill)
+    .style(theme::glass_modal_sheet(access.high_contrast))
     .into()
 }
 

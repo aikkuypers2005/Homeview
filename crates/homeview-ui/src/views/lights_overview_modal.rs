@@ -1,10 +1,12 @@
 use homeview_core::accounts::{AccountStore, IntegrationApp};
 use homeview_core::models::{HomeStateSnapshot, LightDevice};
 use homeview_core::setup::LinkStatus;
-use iced::widget::{button, column, container, row, scrollable, stack, text, Space};
+use iced::widget::{button, column, container, row, stack, text, Space};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 use crate::app::Message;
+use crate::motion::scroll::momentum_scroll;
+use crate::motion::source::source_named;
 use crate::theme::{self, space, type_scale, UiAccessSettings};
 use crate::views::light_modal::light_icon;
 use crate::views::{empty_state, modal_sheet_frame};
@@ -70,15 +72,14 @@ pub fn view<'a>(
         column![
             header(Some(lights), access),
             problems(snapshot, accounts, access),
-            container(scrollable(rooms(lights, access)).width(Length::Fill))
-                .max_height(LIST_MAX_HEIGHT),
+            container(momentum_scroll(rooms(lights, access))).max_height(LIST_MAX_HEIGHT),
         ]
         .spacing(space::L)
         .width(Length::Fill)
         .into()
     };
 
-    modal_sheet_frame(body, SHEET_WIDTH, access, Message::CloseModal)
+    modal_sheet_frame(body, SHEET_WIDTH, access)
 }
 
 fn capsule<'a>(
@@ -336,15 +337,18 @@ fn light_tile<'a>(light: &'a LightDevice, access: UiAccessSettings) -> Element<'
         !access.reduce_motion,
     );
 
-    // The adjust button sits on top, so pressing it does not also switch the light.
-    container(stack![
-        tile,
-        container(adjust)
-            .width(Length::Fill)
-            .padding(space::L)
-            .align_x(Alignment::End),
-    ])
-    .width(Length::FillPortion(1))
-    .height(Length::Fill)
-    .into()
+    // The adjust button sits on top, so pressing it does not also switch the light. The
+    // light's own card grows out of the whole tile.
+    source_named(
+        "light_tile",
+        container(stack![
+            tile,
+            container(adjust)
+                .width(Length::Fill)
+                .padding(space::L)
+                .align_x(Alignment::End),
+        ])
+        .width(Length::FillPortion(1))
+        .height(Length::Fill),
+    )
 }

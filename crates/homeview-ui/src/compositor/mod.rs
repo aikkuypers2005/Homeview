@@ -223,6 +223,106 @@ struct Gpu {
     last_cleanup: Instant,
 }
 
+/// Makes sure the shared state exists for `format`. False when it cannot be made yet.
+fn ensure_shared(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    storage: &mut Storage,
+) -> bool {
+    let needs_new = match (storage.get::<Shared>(), storage.get::<FrameSource>()) {
+        (_, None) => return false,
+        (None, Some(_)) => true,
+        (Some(shared), Some(_)) => shared.0.lock().map(|g| g.format != format).unwrap_or(true),
+    };
+    if needs_new {
+        let Some(source) = storage.get::<FrameSource>() else {
+            return false;
+        };
+        let gpu = Gpu::new(device, format, source);
+        storage.store(Shared(Mutex::new(gpu)));
+    }
+    true
+}
+
+/// For a background that is cheaper to draw small: gets ready to draw it at one `divisor`th
+/// of its size into `slot` and stretch the result over `bounds`. Returns the size to draw
+/// at, or `None` when the caller should draw straight onto the frame instead.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_stretched(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    format: wgpu::TextureFormat,
+    storage: &mut Storage,
+    bounds: &Rectangle,
+    viewport: &Viewport,
+    slot: Slot,
+    divisor: u32,
+) -> Option<(u32, u32)> {
+    if divisor <= 1 || !ensure_shared(device, format, storage) {
+        return None;
+    }
+    let (shared, source) = (storage.get::<Shared>()?, storage.get::<FrameSource>()?);
+    let mut gpu = shared.0.lock().ok()?;
+    let scale = viewport.scale_factor() as f32;
+    let physical = Rectangle {
+        x: bounds.x * scale,
+        y: bounds.y * scale,
+        width: bounds.width * scale,
+        height: bounds.height * scale,
+    };
+    let size = small_size(physical, divisor);
+    gpu.ensure_picture(device, source, slot.0, size);
+    gpu.set(
+        device,
+        queue,
+        derived(slot.0, STRETCH_SETTING),
+        Params {
+            dest: to_clip(physical, source.size),
+            ..Params::copy(WHOLE_PICTURE)
+        },
+    );
+    Some(size)
+}
+
+/// The size of a picture of `physical` drawn at one `divisor`th of its size.
+fn small_size(physical: Rectangle, divisor: u32) -> (u32, u32) {
+    let divisor = divisor.max(1) as f32;
+    (
+        ((physical.width / divisor).ceil() as u32).max(1),
+        ((physical.height / divisor).ceil() as u32).max(1),
+    )
+}
+
+/// Hands `draw` the picture in `slot` to draw into. `None` when there is no such picture.
+pub fn with_picture<R>(
+    storage: &Storage,
+    slot: Slot,
+    draw: impl FnOnce(&wgpu::TextureView) -> R,
+) -> Option<R> {
+    let gpu = storage.get::<Shared>()?.0.lock().ok()?;
+    gpu.pictures.get(&slot.0).map(|picture| draw(&picture.view))
+}
+
+/// Stretches the picture in `slot` over the place given to [`prepare_stretched`].
+pub fn stretch(
+    storage: &Storage,
+    encoder: &mut wgpu::CommandEncoder,
+    target: &wgpu::TextureView,
+    clip_bounds: &Rectangle<u32>,
+    slot: Slot,
+) {
+    let Some(Ok(gpu)) = storage.get::<Shared>().map(|shared| shared.0.lock()) else {
+        return;
+    };
+    gpu.draw_on_frame(
+        encoder,
+        target,
+        clip_bounds,
+        slot.0,
+        derived(slot.0, STRETCH_SETTING),
+    );
+}
+
 /// Mixes a name with a purpose so one picture can own several settings and helpers.
 fn derived(base: u64, purpose: u64) -> u64 {
     base.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ purpose.wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
@@ -282,7 +382,10 @@ impl Gpu {
         Self {
             format,
             replace: pipeline("homeview compositor replace", wgpu::BlendState::REPLACE),
-            blend: pipeline("homeview compositor blend", wgpu::BlendState::ALPHA_BLENDING),
+            blend: pipeline(
+                "homeview compositor blend",
+                wgpu::BlendState::ALPHA_BLENDING,
+            ),
             settings_layout,
             pictures: HashMap::new(),
             settings: HashMap::new(),
@@ -394,7 +497,8 @@ impl Gpu {
         source: &wgpu::BindGroup,
         setting: u64,
     ) {
-        let (Some(target), Some(setting)) = (self.pictures.get(&target), self.settings.get(&setting))
+        let (Some(target), Some(setting)) =
+            (self.pictures.get(&target), self.settings.get(&setting))
         else {
             return;
         };
@@ -427,7 +531,8 @@ impl Gpu {
         source: u64,
         setting: u64,
     ) {
-        let (Some(source), Some(setting)) = (self.pictures.get(&source), self.settings.get(&setting))
+        let (Some(source), Some(setting)) =
+            (self.pictures.get(&source), self.settings.get(&setting))
         else {
             return;
         };
@@ -461,6 +566,7 @@ struct Shared(Mutex<Gpu>);
 
 // Purposes for `derived`: the settings and helper pictures that belong to one named picture.
 const CAPTURE_SETTING: u64 = 1;
+const STRETCH_SETTING: u64 = 2;
 /// Helper pictures and settings of the blur: one per halving, plus the two blur passes.
 const BLUR_STEP: u64 = 16;
 const BLUR_ACROSS: u64 = 30;
@@ -476,17 +582,8 @@ impl Primitive for Op {
         bounds: &Rectangle,
         viewport: &Viewport,
     ) {
-        let needs_new = match (storage.get::<Shared>(), storage.get::<FrameSource>()) {
-            (_, None) => return,
-            (None, Some(_)) => true,
-            (Some(shared), Some(_)) => shared.0.lock().map(|g| g.format != format).unwrap_or(true),
-        };
-        if needs_new {
-            let Some(source) = storage.get::<FrameSource>() else {
-                return;
-            };
-            let gpu = Gpu::new(device, format, source);
-            storage.store(Shared(Mutex::new(gpu)));
+        if !ensure_shared(device, format, storage) {
+            return;
         }
         let (Some(shared), Some(source)) = (storage.get::<Shared>(), storage.get::<FrameSource>())
         else {
@@ -520,7 +617,12 @@ impl Primitive for Op {
                     (region.x + region.width) as f32 / w,
                     (region.y + region.height) as f32 / h,
                 ];
-                gpu.set(device, queue, derived(slot.0, CAPTURE_SETTING), Params::copy(src));
+                gpu.set(
+                    device,
+                    queue,
+                    derived(slot.0, CAPTURE_SETTING),
+                    Params::copy(src),
+                );
             }
             Op::Blur { from, to } => {
                 let Some(mut size) = gpu.pictures.get(&from.0).map(|p| p.size) else {
@@ -671,19 +773,49 @@ mod tests {
 
     #[test]
     fn rectangles_map_to_clip_space_with_y_up() {
-        let whole = to_clip(Rectangle::new((0.0, 0.0).into(), (1920.0, 1200.0).into()), (1920, 1200));
+        let whole = to_clip(
+            Rectangle::new((0.0, 0.0).into(), (1920.0, 1200.0).into()),
+            (1920, 1200),
+        );
         assert_eq!(whole, WHOLE_TARGET);
 
-        let quarter = to_clip(Rectangle::new((960.0, 0.0).into(), (960.0, 600.0).into()), (1920, 1200));
+        let quarter = to_clip(
+            Rectangle::new((960.0, 0.0).into(), (960.0, 600.0).into()),
+            (1920, 1200),
+        );
         assert_eq!(quarter, [0.0, 1.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn a_background_drawn_small_keeps_its_shape() {
+        let window = Rectangle::new((0.0, 0.0).into(), (1920.0, 1200.0).into());
+        assert_eq!(small_size(window, 4), (480, 300));
+        assert_eq!(small_size(window, 2), (960, 600));
+        // Odd sizes round up, and nothing is ever smaller than one pixel.
+        assert_eq!(
+            small_size(Rectangle::new((0.0, 0.0).into(), (1921.0, 3.0).into()), 4),
+            (481, 1)
+        );
+        assert_eq!(small_size(window, 0), (1920, 1200));
     }
 
     #[test]
     fn derived_names_do_not_collide_for_one_picture() {
         let base = 42;
         let mut seen = std::collections::HashSet::new();
-        for purpose in [CAPTURE_SETTING, BLUR_STEP + 1, BLUR_STEP + 2, BLUR_STEP + 3, BLUR_ACROSS, BLUR_DOWN] {
-            assert!(seen.insert(derived(base, purpose)), "purpose {purpose} collides");
+        for purpose in [
+            CAPTURE_SETTING,
+            STRETCH_SETTING,
+            BLUR_STEP + 1,
+            BLUR_STEP + 2,
+            BLUR_STEP + 3,
+            BLUR_ACROSS,
+            BLUR_DOWN,
+        ] {
+            assert!(
+                seen.insert(derived(base, purpose)),
+                "purpose {purpose} collides"
+            );
         }
         assert!(!seen.contains(&base));
     }
