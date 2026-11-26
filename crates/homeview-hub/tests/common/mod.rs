@@ -188,6 +188,8 @@ pub fn brief(event: &HomeEvent) -> String {
             format!("LinkStatusChanged({app:?}, {status:?})")
         }
         HomeEvent::Notice { title, message } => format!("Notice({title:?}, {message:?})"),
+        // Wi-Fi, updates and power: the hub never publishes these.
+        HomeEvent::System(_) => "System".to_string(),
     }
 }
 

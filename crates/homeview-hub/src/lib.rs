@@ -22,7 +22,7 @@ use homeview_core::config::HomeviewConfig;
 use homeview_core::events::{EventBus, EventSink, HomeCommand, HomeEvent};
 use homeview_core::models::{DoorbellAlert, HomeStateSnapshot};
 use homeview_core::qr_portal::{
-    build_pairing_session, spawn_qr_portal_server, PairingRegistry, SharedPairing,
+    build_pairing_session, detect_lan_ipv4, spawn_qr_portal_server, PairingRegistry, SharedPairing,
     DEFAULT_PORTAL_PORT,
 };
 use homeview_core::secrets::Secrets;
@@ -87,7 +87,11 @@ pub(crate) struct Hub {
     pub(crate) secrets: Secrets,
     pub(crate) paths: HubPaths,
     pub(crate) endpoints: HubEndpoints,
+    /// The display's address when the hub started.
     pub(crate) lan_ip: String,
+    /// Write pairing links with the address the display has now rather than the one it
+    /// started with: it may have joined a network since.
+    pub(crate) follows_network: bool,
     pub(crate) state: HomeStateSnapshot,
     pub(crate) pairing: SharedPairing,
     pub(crate) portal_active: watch::Sender<bool>,
@@ -107,6 +111,9 @@ pub(crate) struct Hub {
 }
 
 /// Starts the hub. It runs until the command channel closes.
+///
+/// `lan_ip` is the display's address now. The links in pairing QR codes are written with
+/// the address it has when each is made, because Wi-Fi can be set up after the start.
 pub fn spawn_live_hub(
     cfg: HomeviewConfig,
     bus: EventBus,
@@ -115,25 +122,41 @@ pub fn spawn_live_hub(
     paths: HubPaths,
     lan_ip: String,
 ) -> JoinHandle<()> {
-    spawn_live_hub_with(
+    spawn_hub(
         cfg,
         bus,
         cmd_rx,
         accounts,
         paths,
         lan_ip,
+        true,
         HubEndpoints::default(),
     )
 }
 
-/// As [`spawn_live_hub`], with the outside services' addresses given explicitly.
+/// As [`spawn_live_hub`], with the outside services' addresses given explicitly and
+/// `lan_ip` used in every pairing link.
 pub fn spawn_live_hub_with(
+    cfg: HomeviewConfig,
+    bus: EventBus,
+    cmd_rx: mpsc::UnboundedReceiver<HomeCommand>,
+    accounts: Arc<Mutex<AccountStore>>,
+    paths: HubPaths,
+    lan_ip: String,
+    endpoints: HubEndpoints,
+) -> JoinHandle<()> {
+    spawn_hub(cfg, bus, cmd_rx, accounts, paths, lan_ip, false, endpoints)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_hub(
     cfg: HomeviewConfig,
     bus: EventBus,
     mut cmd_rx: mpsc::UnboundedReceiver<HomeCommand>,
     accounts: Arc<Mutex<AccountStore>>,
     paths: HubPaths,
     lan_ip: String,
+    follows_network: bool,
     endpoints: HubEndpoints,
 ) -> JoinHandle<()> {
     let pairing: SharedPairing = Arc::new(Mutex::new(PairingRegistry::default()));
@@ -174,6 +197,7 @@ pub fn spawn_live_hub_with(
             paths,
             endpoints,
             lan_ip,
+            follows_network,
             state,
             pairing,
             portal_active,
@@ -452,7 +476,12 @@ impl Hub {
             .lock()
             .expect("pairing registry poisoned")
             .issue(app);
-        let session = build_pairing_session(app, &self.lan_ip, self.endpoints.portal_port, &code);
+        let lan_ip = if self.follows_network {
+            detect_lan_ipv4()
+        } else {
+            self.lan_ip.clone()
+        };
+        let session = build_pairing_session(app, &lan_ip, self.endpoints.portal_port, &code);
         self.publish(HomeEvent::PairingSessionUpdated(session));
     }
 
