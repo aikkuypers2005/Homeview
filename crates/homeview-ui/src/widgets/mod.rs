@@ -1,6 +1,8 @@
 pub mod aura_background;
 pub mod cached;
+pub mod glyphs;
 pub mod icon;
+pub mod logo;
 pub mod motion;
 pub mod now_playing;
 pub mod pill_slider;

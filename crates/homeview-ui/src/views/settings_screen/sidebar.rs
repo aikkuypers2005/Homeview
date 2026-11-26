@@ -105,11 +105,29 @@ pub(super) fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
         .into_iter()
         .filter(|(pane, _, _, keywords)| matches_search(ctx.search, pane.title(), keywords))
         .map(|(pane, glyph, tint, _)| {
+            // Software Update lives inside General.
+            let selected = ctx.pane == pane
+                || (pane == SettingsPane::General && ctx.pane == SettingsPane::SoftwareUpdate);
+            let trailing: Option<Element<'a, Message>> = match pane {
+                // A waiting update shows as a red badge, as on an iPad.
+                SettingsPane::General if ctx.system.badge() => Some(update_badge(access)),
+                SettingsPane::WifiNetwork => ctx.system.wifi.connected().map(|network| {
+                    text(network.name.clone())
+                        .size(access.px(type_scale::FOOTNOTE))
+                        .color(if selected {
+                            Color::WHITE
+                        } else {
+                            theme::IOS_GRAY
+                        })
+                        .into()
+                }),
+                _ => None,
+            };
             pane_row(
                 pane,
                 app_squircle_badge(glyph, BADGE, 18.0, Color::WHITE, tint),
-                None,
-                ctx.pane == pane,
+                trailing,
+                selected,
                 access,
             )
         })
@@ -183,6 +201,26 @@ pub(super) fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
     .into()
 }
 
+/// The red "1" that says an update is waiting.
+fn update_badge<'a>(access: UiAccessSettings) -> Element<'a, Message> {
+    container(
+        text("1")
+            .size(access.px(type_scale::CAPTION))
+            .font(theme::FONT_BOLD)
+            .color(Color::WHITE),
+    )
+    .center(Length::Fixed(22.0))
+    .style(|_theme| container::Style {
+        background: Some(iced::Background::Color(theme::SYSTEM_RED)),
+        border: iced::Border {
+            radius: 11.0.into(),
+            ..iced::Border::default()
+        },
+        ..container::Style::default()
+    })
+    .into()
+}
+
 /// The card at the top: this display's name and how many integrations are set up.
 /// Tapping it opens General.
 fn device_card<'a>(ctx: Context<'a>) -> Element<'a, Message> {
@@ -190,13 +228,7 @@ fn device_card<'a>(ctx: Context<'a>) -> Element<'a, Message> {
     card(
         button(
             row![
-                app_squircle_badge(
-                    IconKind::HouseAmber,
-                    52.0,
-                    30.0,
-                    Color::WHITE,
-                    theme::SURFACE_RAISED,
-                ),
+                crate::widgets::logo::logo(52.0),
                 column![
                     text(&ctx.prefs.device_name)
                         .size(access.px(type_scale::HEADLINE))

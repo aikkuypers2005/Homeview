@@ -7,6 +7,7 @@ pub mod lights_overview_modal;
 pub mod settings_screen;
 pub mod sonos_modal;
 pub mod spotify_sheet;
+pub mod system_cards;
 pub mod weather_screen;
 
 use iced::widget::{button, column, container, mouse_area, row, text, text_input, Space};

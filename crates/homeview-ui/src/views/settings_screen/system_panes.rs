@@ -3,16 +3,19 @@
 
 use homeview_core::accounts::{GraphicsLevel, TempUnit};
 use homeview_core::models::SensorReading;
-use iced::widget::column;
+use homeview_system::power::PowerAction;
+use iced::widget::{column, row};
 use iced::{Element, Length};
 
 use super::rows::{
-    action_row, choice_row, group, note_row, section, slider_row, toggle_row, value_row, GroupRow,
+    action_row, choice_row, framed, group, nav_row, note_row, row_label, section, slider_row,
+    toggle_row, value_row, GroupRow,
 };
 use super::status::set_up_summary;
 use super::Context;
-use crate::app::Message;
+use crate::app::{Message, SystemMessage};
 use crate::theme::{self, space, UiAccessSettings};
+use crate::views::keyboard::KeyboardTarget;
 use crate::widgets::icon::IconKind;
 
 /// How long without a touch before the screen dims, as offered in Display & Brightness.
@@ -25,7 +28,7 @@ const IDLE_DIM_CHOICES: [(u64, &str); 4] = [
 ];
 
 /// Stacks a pane's sections with the standard gap.
-fn pane<'a>(sections: Vec<Element<'a, Message>>) -> Element<'a, Message> {
+pub(super) fn pane<'a>(sections: Vec<Element<'a, Message>>) -> Element<'a, Message> {
     column(sections)
         .spacing(space::XL)
         .width(Length::Fill)
@@ -61,8 +64,18 @@ pub(super) fn general<'a>(ctx: Context<'a>) -> Element<'a, Message> {
             Some("About"),
             group(
                 vec![
-                    value_row("Name", ctx.prefs.device_name.as_str(), access),
-                    value_row("Software Version", env!("CARGO_PKG_VERSION"), access),
+                    name_row(ctx),
+                    value_row("Model", ctx.system.model.as_str(), access),
+                    nav_row(
+                        "Software Update",
+                        if ctx.system.badge() {
+                            "1 Update".to_string()
+                        } else {
+                            format!("Version {}", ctx.system.updates.running)
+                        },
+                        Message::System(SystemMessage::OpenSoftwareUpdate),
+                        access,
+                    ),
                     value_row(
                         "Integrations",
                         set_up_summary(ctx.accounts.connected_count()),
@@ -129,79 +142,61 @@ pub(super) fn general<'a>(ctx: Context<'a>) -> Element<'a, Message> {
             None,
             access,
         ),
-    ])
-}
-
-/// True when `lan_ip` is an address other devices on the network can reach.
-fn has_network(lan_ip: &str) -> bool {
-    !lan_ip.trim().is_empty() && lan_ip != "127.0.0.1"
-}
-
-/// Where a phone finds the setup page, or why it cannot.
-fn setup_page_address(lan_ip: &str, port: u16) -> String {
-    if has_network(lan_ip) {
-        format!("http://{lan_ip}:{port}")
-    } else {
-        "Needs a network connection".to_string()
-    }
-}
-
-/// Draws Network: this display's address, where the phone setup page is, and where Wi-Fi is
-/// configured.
-pub(super) fn network<'a>(ctx: Context<'a>) -> Element<'a, Message> {
-    let access = ctx.access;
-    let lan_ip = ctx.prefs.lan_ip.as_str();
-    pane(vec![
         section(
-            Some("This Display"),
-            group(
-                vec![value_row(
-                    "IP Address",
-                    if has_network(lan_ip) {
-                        lan_ip
-                    } else {
-                        "No network found"
-                    },
-                    access,
-                )],
-                access,
-            ),
             None,
-            access,
-        ),
-        section(
-            Some("Phone Setup Page"),
             group(
                 vec![
-                    value_row(
-                        "Address",
-                        setup_page_address(lan_ip, ctx.prefs.portal_port),
+                    action_row(
+                        "Restart",
+                        theme::SYSTEM_BLUE,
+                        Some(Message::System(SystemMessage::AskPower(
+                            PowerAction::Restart,
+                        ))),
                         access,
                     ),
-                    value_row("Port", ctx.prefs.portal_port.to_string(), access),
+                    action_row(
+                        "Shut Down",
+                        theme::SYSTEM_RED,
+                        Some(Message::System(SystemMessage::AskPower(
+                            PowerAction::ShutDown,
+                        ))),
+                        access,
+                    ),
                 ],
                 access,
             ),
-            Some(
-                "The page is only open while an integration's setup pane is showing, and it \
-                 needs the code shown on that pane.",
-            ),
-            access,
-        ),
-        section(
-            Some("Wi-Fi"),
-            group(
-                vec![note_row(
-                    None,
-                    "Wi-Fi is configured in the Raspberry Pi's system settings, not in Homeview.",
-                    access,
-                )],
-                access,
-            ),
             None,
             access,
         ),
     ])
+}
+
+/// What this display is called: a field that can be typed into.
+fn name_row<'a>(ctx: Context<'a>) -> GroupRow<'a> {
+    let access = ctx.access;
+    GroupRow::Plain(framed(
+        row![
+            row_label("Name", access).width(Length::Fixed(access.px(96.0))),
+            crate::views::search_field(
+                "Name",
+                ctx.prefs.device_name.as_str(),
+                KeyboardTarget::DeviceName,
+                access.keyboard,
+                |name| Message::System(SystemMessage::NameTyped(name)),
+                access.px(crate::theme::type_scale::BODY),
+                [8.0, 12.0],
+                Length::Fill,
+                theme::settings_search_input,
+            ),
+        ]
+        .spacing(space::M)
+        .align_y(iced::Alignment::Center),
+    ))
+}
+
+/// True when `lan_ip` is an address other devices on the network can reach.
+pub(super) fn has_network(lan_ip: &str) -> bool {
+    !lan_ip.trim().is_empty() && lan_ip != "127.0.0.1"
 }
 
 /// Draws Display & Brightness: the backlight slider and when the screen dims.
@@ -369,43 +364,76 @@ pub(super) fn climate<'a>(ctx: Context<'a>) -> Element<'a, Message> {
     } else {
         vec![note_row(
             Some("No temperature sensor found"),
-            "A DS18B20 sensor on the Raspberry Pi's 1-Wire pin is found automatically. A \
-             different sensor can be named as pi_sensor_path in config/homeview.toml.",
+            "A DS18B20 temperature sensor on the Raspberry Pi's 1-Wire pin is found by itself \
+             and its reading appears here and on the Home Screen.",
             access,
         )]
     };
 
-    let thermostat_rows = if climate.thermostat_available {
-        vec![
-            value_row(
-                "Target",
-                unit.format_with_unit(climate.target_celsius),
+    let mut sections = vec![section(
+        Some("Room Sensor"),
+        group(sensor_rows, access),
+        None,
+        access,
+    )];
+    // With more than one sensor on the pin, choose which one is the room's.
+    let found = &ctx.system.sensors;
+    if found.len() > 1 {
+        let chosen = ctx.system.room_sensor.as_deref();
+        let rows = found
+            .iter()
+            .enumerate()
+            .map(|(index, sensor)| {
+                let is_chosen = match chosen {
+                    Some(id) => id == sensor.id,
+                    None => index == 0,
+                };
+                GroupRow::Tappable(
+                    framed(
+                        row![
+                            row_label(format!("Sensor {}", sensor.id), access).width(Length::Fill),
+                            if is_chosen {
+                                crate::widgets::glyphs::glyph(
+                                    crate::widgets::glyphs::Glyph::Tick,
+                                    18.0,
+                                    theme::SYSTEM_BLUE,
+                                )
+                            } else {
+                                iced::widget::Space::with_width(Length::Fixed(18.0)).into()
+                            },
+                        ]
+                        .align_y(iced::Alignment::Center),
+                    ),
+                    Message::System(SystemMessage::ChooseRoomSensor(Some(sensor.id.clone()))),
+                )
+            })
+            .collect();
+        sections.push(section(
+            Some("Which Sensor"),
+            group(rows, access),
+            Some("The choice is used from the next time Homeview starts."),
+            access,
+        ));
+    }
+    // A thermostat has its own group once one is connected.
+    if climate.thermostat_available {
+        sections.push(section(
+            Some("Thermostat"),
+            group(
+                vec![
+                    value_row(
+                        "Target",
+                        unit.format_with_unit(climate.target_celsius),
+                        access,
+                    ),
+                    value_row("Mode", climate.mode.label(), access),
+                ],
                 access,
             ),
-            value_row("Mode", climate.mode.label(), access),
-        ]
-    } else {
-        vec![note_row(
-            Some("No thermostat connected"),
-            "A thermostat can be added as thermostat_api_url in config/homeview.toml.",
-            access,
-        )]
-    };
-
-    let mut sections = vec![
-        section(
-            Some("Room Sensor"),
-            group(sensor_rows, access),
             None,
             access,
-        ),
-        section(
-            Some("Thermostat"),
-            group(thermostat_rows, access),
-            None,
-            access,
-        ),
-    ];
+        ));
+    }
     // The thermostat's own sensors, when it is connected and reports any.
     if climate.thermostat_available && !climate.external_sensors.is_empty() {
         let rows = climate
@@ -441,18 +469,6 @@ mod tests {
         assert!(!has_network("127.0.0.1"));
         assert!(!has_network(""));
         assert!(!has_network("  "));
-    }
-
-    #[test]
-    fn the_setup_page_address_is_the_display_address_and_port() {
-        assert_eq!(
-            setup_page_address("192.168.1.23", 8900),
-            "http://192.168.1.23:8900"
-        );
-        assert_eq!(
-            setup_page_address("127.0.0.1", 8900),
-            "Needs a network connection"
-        );
     }
 
     #[test]

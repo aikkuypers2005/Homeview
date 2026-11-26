@@ -9,6 +9,8 @@ mod setup_flow;
 mod sidebar;
 mod status;
 mod system_panes;
+mod update_pane;
+mod wifi_pane;
 
 use std::collections::HashMap;
 
@@ -20,7 +22,7 @@ use iced::{Alignment, Background, Color, Element, Length, Padding};
 use crate::app::Message;
 use crate::motion::scroll::momentum_scroll;
 use crate::theme::{self, space, type_scale, UiAccessSettings};
-use crate::widgets::icon::IconKind;
+use crate::widgets::icon::{icon, IconKind};
 use crate::widgets::motion::pressable;
 
 /// The widest the detail column gets; on a wide screen it is centred.
@@ -33,6 +35,8 @@ pub enum SettingsPane {
     DisplayBrightness,
     SoundsChime,
     ClimateSensors,
+    /// Reached from General, as on an iPad.
+    SoftwareUpdate,
     App(IntegrationApp),
 }
 
@@ -41,7 +45,8 @@ impl SettingsPane {
     pub fn title(self) -> &'static str {
         match self {
             Self::General => "General",
-            Self::WifiNetwork => "Network",
+            Self::WifiNetwork => "Wi-Fi",
+            Self::SoftwareUpdate => "Software Update",
             Self::DisplayBrightness => "Display & Brightness",
             Self::SoundsChime => "Sounds & Chime",
             Self::ClimateSensors => "Climate & Sensors",
@@ -58,6 +63,7 @@ impl SettingsPane {
             Self::DisplayBrightness => 2,
             Self::SoundsChime => 3,
             Self::ClimateSensors => 4,
+            Self::SoftwareUpdate => 20,
             Self::App(IntegrationApp::Spotify) => 5,
             Self::App(IntegrationApp::Sonos) => 6,
             Self::App(IntegrationApp::Eufy) => 7,
@@ -112,6 +118,8 @@ pub struct Context<'a> {
     pub snapshot: &'a HomeStateSnapshot,
     /// The sample home is showing (--demo); nothing here is a real device.
     pub demo: bool,
+    /// Wi-Fi, software updates and what the display runs on.
+    pub system: &'a crate::app::SystemUi,
 
     pub access: UiAccessSettings,
 }
@@ -134,7 +142,29 @@ pub fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
 fn detail<'a>(ctx: Context<'a>) -> Element<'a, Message> {
     let access = ctx.access;
 
+    // Software Update is reached from General and goes back to it.
+    let back: Element<'a, Message> = if ctx.pane == SettingsPane::SoftwareUpdate {
+        pressable(
+            button(
+                row![
+                    icon(IconKind::ChevronLeft, 15.0, theme::SYSTEM_BLUE),
+                    text("General")
+                        .size(access.px(type_scale::BODY))
+                        .color(theme::SYSTEM_BLUE),
+                ]
+                .spacing(space::XS)
+                .align_y(Alignment::Center),
+            )
+            .padding([space::M, space::M])
+            .style(theme::settings_nav_back_button)
+            .on_press(Message::SelectSettingsPane(SettingsPane::General)),
+            !access.reduce_motion,
+        )
+    } else {
+        Space::with_width(Length::Shrink).into()
+    };
     let top_bar = row![
+        back,
         text(ctx.pane.title())
             .size(access.px(type_scale::TITLE))
             .font(theme::FONT_BOLD)
@@ -158,7 +188,8 @@ fn detail<'a>(ctx: Context<'a>) -> Element<'a, Message> {
 
     let body: Element<'a, Message> = match ctx.pane {
         SettingsPane::General => system_panes::general(ctx),
-        SettingsPane::WifiNetwork => system_panes::network(ctx),
+        SettingsPane::WifiNetwork => wifi_pane::view(ctx),
+        SettingsPane::SoftwareUpdate => update_pane::view(ctx),
         SettingsPane::DisplayBrightness => system_panes::display(ctx),
         SettingsPane::SoundsChime => system_panes::sounds(ctx),
         SettingsPane::ClimateSensors => system_panes::climate(ctx),
@@ -226,6 +257,7 @@ mod tests {
             SettingsPane::DisplayBrightness,
             SettingsPane::SoundsChime,
             SettingsPane::ClimateSensors,
+            SettingsPane::SoftwareUpdate,
         ];
         panes.extend(IntegrationApp::ALL.map(SettingsPane::App));
         for (idx, pane) in panes.iter().enumerate() {

@@ -10,6 +10,8 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+homeview-system.workspace = true
+semver = "1"
 bytemuck.workspace = true
 chrono.workspace = true
 futures.workspace = true
@@ -25,3 +27,7 @@ png = "0.17"
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[dev-dependencies]
+# Reads QR codes back, to check that the ones on screen say what they should.
+rqrr = "0.7"

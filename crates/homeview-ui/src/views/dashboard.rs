@@ -46,6 +46,7 @@ pub fn view<'a>(
     viewport: iced::Size,
     weather_state: WeatherAvailability,
     demo: bool,
+    update_waiting: bool,
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
     let weather = &snapshot.weather;
@@ -88,7 +89,7 @@ pub fn view<'a>(
             .spacing(space::XL)
             .width(Length::Fill)
             .height(Length::Fill),
-        bottom_dock(access),
+        bottom_dock(update_waiting, access),
     ]
     .spacing(space::XL)
     .padding(Padding {
@@ -1069,7 +1070,21 @@ fn climate_card<'a>(
 }
 
 /// The four app buttons: Spotify, Sonos, Eufy and Settings.
-fn bottom_dock<'a>(access: UiAccessSettings) -> Element<'a, Message> {
+/// The red dot on the Settings button that says an update is waiting.
+fn badge_dot<'a>() -> Element<'a, Message> {
+    container(Space::new(Length::Fixed(10.0), Length::Fixed(10.0)))
+        .style(|_theme| container::Style {
+            background: Some(Background::Color(theme::SYSTEM_RED)),
+            border: iced::Border {
+                radius: 5.0.into(),
+                ..iced::Border::default()
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn bottom_dock<'a>(update_waiting: bool, access: UiAccessSettings) -> Element<'a, Message> {
     let dock_item = |name: &'static str,
                      bg: Color,
                      icon_kind: IconKind,
@@ -1091,7 +1106,8 @@ fn bottom_dock<'a>(access: UiAccessSettings) -> Element<'a, Message> {
                                 .color(fg),
                         ]
                         .spacing(10)
-                        .align_y(Alignment::Center),
+                        .align_y(Alignment::Center)
+                        .push_maybe((update_waiting && label == "Settings").then(badge_dot)),
                     )
                     .width(Length::Fill)
                     .height(Length::Fill)

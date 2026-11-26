@@ -15,6 +15,11 @@ pub enum KeyboardTarget {
     SpotifySearch,
     SettingsSearch,
     WeatherCity,
+    /// What this display is called, in Settings.
+    DeviceName,
+    /// The name of a Wi-Fi network that does not announce itself.
+    WifiName,
+    WifiPassword,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +30,8 @@ pub enum KeyPress {
     Clear,
     Shift,
     ToggleSymbols,
+    /// Switches between the two pages of numbers and symbols.
+    MoreSymbols,
     Done,
 }
 
@@ -32,7 +39,31 @@ pub enum KeyPress {
 pub struct KeyboardState {
     pub target: Option<KeyboardTarget>,
     pub shift: bool,
+    /// Shift was tapped twice: capitals until it is tapped again.
+    pub caps: bool,
     pub symbols: bool,
+    /// The second page of symbols is showing.
+    pub more_symbols: bool,
+}
+
+/// What is shown for a password: dots, with the last character readable while
+/// `reveal_last` (just after it was typed), or the text itself when `shown`.
+pub fn masked(password: &str, shown: bool, reveal_last: bool) -> String {
+    if shown {
+        return password.to_string();
+    }
+    let count = password.chars().count();
+    password
+        .chars()
+        .enumerate()
+        .map(|(index, c)| {
+            if reveal_last && index + 1 == count {
+                c
+            } else {
+                '\u{2022}'
+            }
+        })
+        .collect()
 }
 
 /// What a view needs to know to draw its search field.
@@ -51,20 +82,26 @@ impl KeyboardUi {
 
 /// Applies a key to `text`. Returns `true` if the keyboard should close.
 pub fn apply_key(state: &mut KeyboardState, text: &mut String, key: KeyPress) -> bool {
-    const MAX_CHARS: usize = 60;
+    // The longest a Wi-Fi password can be, which is also plenty for a name or a search.
+    const MAX_CHARS: usize = 63;
+    let room = text.chars().count() < MAX_CHARS;
     match key {
         KeyPress::Char(c) => {
-            if text.chars().count() < MAX_CHARS {
-                if state.shift {
+            if room {
+                if state.shift || state.caps {
                     text.extend(c.to_uppercase());
                 } else {
                     text.push(c);
                 }
             }
+            // One capital, unless Shift was tapped twice.
             state.shift = false;
         }
         KeyPress::Space => {
-            if !text.is_empty() && !text.ends_with(' ') && text.chars().count() < MAX_CHARS {
+            // A password may hold any spaces; everything else gets single spaces between
+            // words.
+            let anywhere = state.target == Some(KeyboardTarget::WifiPassword);
+            if room && (anywhere || (!text.is_empty() && !text.ends_with(' '))) {
                 text.push(' ');
             }
         }
@@ -72,11 +109,24 @@ pub fn apply_key(state: &mut KeyboardState, text: &mut String, key: KeyPress) ->
             text.pop();
         }
         KeyPress::Clear => text.clear(),
-        KeyPress::Shift => state.shift = !state.shift,
+        KeyPress::Shift => {
+            if state.caps {
+                state.caps = false;
+                state.shift = false;
+            } else if state.shift {
+                // A second tap: capitals stay on.
+                state.caps = true;
+                state.shift = false;
+            } else {
+                state.shift = true;
+            }
+        }
         KeyPress::ToggleSymbols => {
             state.symbols = !state.symbols;
+            state.more_symbols = false;
             state.shift = false;
         }
+        KeyPress::MoreSymbols => state.more_symbols = !state.more_symbols,
         KeyPress::Done => return true,
     }
     false
@@ -85,6 +135,8 @@ pub fn apply_key(state: &mut KeyboardState, text: &mut String, key: KeyPress) ->
 const KEY_HEIGHT: f32 = 60.0;
 const LETTER_ROWS: [&str; 3] = ["qwertyuiop", "asdfghjkl", "zxcvbnm"];
 const SYMBOL_ROWS: [&str; 3] = ["1234567890", "-/:;()&@\"", ".,?!'"];
+/// The second page of symbols: what passwords use that the first page lacks.
+const MORE_SYMBOL_ROWS: [&str; 3] = ["[]{}#%^*+=", "_\\|~<>$\u{20ac}\u{a3}", ".,?!'"];
 
 fn key_style(emphasis: KeyEmphasis) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme: &Theme, status: button::Status| {
@@ -162,17 +214,18 @@ fn key<'a>(
 /// up from the bottom edge.
 pub fn view<'a>(
     state: KeyboardState,
-    current_text: &'a str,
+    current_text: String,
     placeholder: &'static str,
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
-    let rows = if state.symbols {
-        SYMBOL_ROWS
-    } else {
-        LETTER_ROWS
+    let rows = match (state.symbols, state.more_symbols) {
+        (false, _) => LETTER_ROWS,
+        (true, false) => SYMBOL_ROWS,
+        (true, true) => MORE_SYMBOL_ROWS,
     };
+    let capitals = state.shift || state.caps;
     let char_key = |c: char| {
-        let shown = if state.shift && !state.symbols {
+        let shown = if capitals && !state.symbols {
             c.to_uppercase().to_string()
         } else {
             c.to_string()
@@ -185,7 +238,7 @@ pub fn view<'a>(
         text(if current_text.is_empty() {
             placeholder.to_string()
         } else {
-            current_text.to_string()
+            current_text.clone()
         })
         .size(access.px(type_scale::HEADLINE))
         .color(if current_text.is_empty() {
@@ -226,12 +279,19 @@ pub fn view<'a>(
 
     let mut third = row![].spacing(space::S);
     third = third.push(if state.symbols {
-        Space::with_width(Length::FillPortion(3)).into()
+        // Where Shift is for letters, symbols have the way to their second page.
+        key(
+            if state.more_symbols { "123" } else { "#+=" }.to_string(),
+            3,
+            KeyEmphasis::Function,
+            KeyPress::MoreSymbols,
+            access,
+        )
     } else {
         key(
-            "Shift".to_string(),
+            if state.caps { "CAPS" } else { "Shift" }.to_string(),
             3,
-            if state.shift {
+            if capitals {
                 KeyEmphasis::Active
             } else {
                 KeyEmphasis::Function
@@ -305,7 +365,7 @@ pub fn view<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_key, KeyPress, KeyboardState};
+    use super::{apply_key, masked, KeyPress, KeyboardState, KeyboardTarget};
 
     fn type_all(state: &mut KeyboardState, text: &mut String, keys: &[KeyPress]) -> bool {
         keys.iter().any(|key| apply_key(state, text, *key))
@@ -363,9 +423,118 @@ mod tests {
         for _ in 0..200 {
             assert!(!apply_key(&mut state, &mut text, KeyPress::Char('x')));
         }
-        assert_eq!(text.chars().count(), 60);
+        assert_eq!(
+            text.chars().count(),
+            63,
+            "as long as a Wi-Fi password can be"
+        );
         assert!(apply_key(&mut state, &mut text, KeyPress::Done));
-        assert_eq!(text.chars().count(), 60, "Done does not change the text");
+        assert_eq!(text.chars().count(), 63, "Done does not change the text");
+    }
+
+    #[test]
+    fn shift_twice_keeps_capitals_until_it_is_tapped_again() {
+        let mut state = KeyboardState::default();
+        let mut text = String::new();
+        type_all(
+            &mut state,
+            &mut text,
+            &[
+                KeyPress::Shift,
+                KeyPress::Shift,
+                KeyPress::Char('w'),
+                KeyPress::Char('i'),
+                KeyPress::Char('f'),
+                KeyPress::Char('i'),
+            ],
+        );
+        assert_eq!(text, "WIFI");
+        assert!(state.caps);
+
+        type_all(
+            &mut state,
+            &mut text,
+            &[KeyPress::Shift, KeyPress::Char('x')],
+        );
+        assert_eq!(text, "WIFIx");
+        assert!(!state.caps && !state.shift);
+    }
+
+    #[test]
+    fn the_second_page_of_symbols_opens_and_closes_with_the_first() {
+        let mut state = KeyboardState::default();
+        let mut text = String::new();
+        type_all(
+            &mut state,
+            &mut text,
+            &[KeyPress::ToggleSymbols, KeyPress::MoreSymbols],
+        );
+        assert!(state.symbols && state.more_symbols);
+        apply_key(&mut state, &mut text, KeyPress::Char('#'));
+        assert_eq!(text, "#");
+        assert!(state.more_symbols, "typing a symbol stays on its page");
+
+        // Back to letters and to symbols again starts on the first page.
+        type_all(
+            &mut state,
+            &mut text,
+            &[KeyPress::ToggleSymbols, KeyPress::ToggleSymbols],
+        );
+        assert!(state.symbols && !state.more_symbols);
+    }
+
+    #[test]
+    fn every_printable_ascii_character_can_be_typed() {
+        let on_keys: String = super::LETTER_ROWS
+            .iter()
+            .chain(&super::SYMBOL_ROWS)
+            .chain(&super::MORE_SYMBOL_ROWS)
+            .flat_map(|row| row.chars())
+            .collect();
+        for code in 0x21u8..=0x7e {
+            let c = code as char;
+            // Capitals come from Shift; the grave accent is the one character left out.
+            if c.is_ascii_uppercase() || c == '`' {
+                continue;
+            }
+            assert!(on_keys.contains(c), "no key types {c:?}");
+        }
+    }
+
+    #[test]
+    fn a_password_keeps_every_space_and_other_fields_tidy_them() {
+        let keys = [
+            KeyPress::Space,
+            KeyPress::Char('a'),
+            KeyPress::Space,
+            KeyPress::Space,
+            KeyPress::Char('b'),
+        ];
+        let mut state = KeyboardState {
+            target: Some(KeyboardTarget::WifiPassword),
+            ..KeyboardState::default()
+        };
+        let mut password = String::new();
+        type_all(&mut state, &mut password, &keys);
+        assert_eq!(password, " a  b");
+
+        let mut state = KeyboardState {
+            target: Some(KeyboardTarget::WifiName),
+            ..KeyboardState::default()
+        };
+        let mut name = String::new();
+        type_all(&mut state, &mut name, &keys);
+        assert_eq!(name, "a b");
+    }
+
+    #[test]
+    fn a_password_shows_as_dots_unless_asked_otherwise() {
+        assert_eq!(masked("", false, true), "");
+        assert_eq!(masked("abc", false, false), "\u{2022}\u{2022}\u{2022}");
+        assert_eq!(masked("abc", false, true), "\u{2022}\u{2022}c");
+        assert_eq!(masked("abc", true, false), "abc");
+        // One dot for each character, however many bytes it takes.
+        assert_eq!(masked("é€", false, false), "\u{2022}\u{2022}");
     }
 
     #[test]

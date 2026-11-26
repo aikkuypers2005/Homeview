@@ -26,8 +26,10 @@ use iced::{Element, Length, Subscription, Task, Theme};
 use tokio::sync::broadcast;
 
 mod script;
+mod system;
 
 pub use script::ScriptKind;
+pub use system::{SystemMessage, SystemUi};
 
 use crate::backlight::BacklightController;
 use crate::motion::overlay::{self, Edge};
@@ -55,6 +57,16 @@ pub enum ActiveModal {
     SonosDetail,
     SpotifyDrawer,
     Cameras,
+    /// Typing the password of a Wi-Fi network.
+    WifiPassword,
+    /// What is known about the connected network, and forgetting it.
+    WifiDetails(String),
+    /// The QR codes for setting Wi-Fi up from a phone.
+    WifiPhone,
+    /// "Restart?" or "Shut Down?".
+    ConfirmPower(homeview_system::power::PowerAction),
+    /// "A new version is ready: Update Now or Later".
+    UpdatePrompt,
 }
 
 // Names of the layers on the stage. A layer keeps its name for as long as it is on screen,
@@ -83,6 +95,11 @@ impl ActiveModal {
             Self::SonosDetail => Some(11),
             Self::SpotifyDrawer => Some(12),
             Self::Cameras => Some(13),
+            Self::WifiPassword => Some(14),
+            Self::WifiDetails(_) => Some(15),
+            Self::WifiPhone => Some(16),
+            Self::ConfirmPower(_) => Some(17),
+            Self::UpdatePrompt => Some(18),
             // One name per light (FNV-1a of its id), kept clear of the fixed names above.
             Self::LightDetail(id) => Some(
                 id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
@@ -174,6 +191,8 @@ pub enum Message {
     SetDisplayBrightness(u8),
     SetIdleDimSeconds(u64),
     SetGraphicsLevel(GraphicsLevel),
+    /// Wi-Fi, software updates, power and the display's name.
+    System(SystemMessage),
     ToggleChimeEnabled,
     SetChimeVolume(u8),
     PreviewChimeSound,
@@ -290,6 +309,8 @@ pub struct HomeviewApp {
     prefs: SystemPreferences,
     /// The graphics level in force: the chosen one, or what Automatic has settled on.
     graphics_in_force: GraphicsLevel,
+    /// Wi-Fi, software updates and what the display runs on.
+    sys: SystemUi,
     /// Last preferences written to disk, to detect changes worth saving.
     persisted: PersistedPrefs,
     /// False until the weather service has reported its city list for the first time.
@@ -399,6 +420,43 @@ impl HomeviewApp {
             .as_ref()
             .map(|f| rgba_to_rounded_handle(f, 22.0));
 
+        // A temperature sensor chosen in Settings takes the place of the one found by itself.
+        let mut cfg = cfg;
+        if let Some(chosen) = &persisted.room_sensor {
+            let found = homeview_system::device::temperature_sensors();
+            if let Some(sensor) = found.iter().find(|sensor| sensor.id == *chosen) {
+                cfg.climate.pi_sensor_path = sensor.path.to_string_lossy().to_string();
+            }
+        }
+
+        // The task that looks after Wi-Fi, updates and power. In the sample home it works
+        // on pretend networks and pretend releases and touches nothing real.
+        let running = semver::Version::parse(env!("CARGO_PKG_VERSION"))
+            .unwrap_or_else(|_| semver::Version::new(0, 0, 0));
+        let update_settings = homeview_system::service::UpdateSettings::resolve(
+            &cfg.updates.repository,
+            &cfg.updates.public_key,
+        );
+        let updates = homeview_system::service::UpdateStatus::new(
+            &running,
+            &update_settings,
+            demo || homeview_system::update::can_install_here(),
+        );
+        let system_bus = bus.clone();
+        let system_service = homeview_system::service::SystemService::spawn(
+            homeview_system::wifi::Wifi::for_this_device(demo),
+            update_settings,
+            running,
+            demo,
+            move |event| system_bus.publish_event(HomeEvent::System(event)),
+        );
+        let sys = SystemUi::new(
+            system_service,
+            updates,
+            &persisted,
+            cfg.updates.install_hour,
+        );
+
         let fullscreen = cfg.display.fullscreen;
         let viewport = iced::Size::new(cfg.display.width as f32, cfg.display.height as f32);
         let weather_service = WeatherServiceHandle::spawn(
@@ -451,6 +509,7 @@ impl HomeviewApp {
             confirm_sign_out: None,
             prefs,
             graphics_in_force,
+            sys,
             spotify_search: String::new(),
             access: UiAccessSettings {
                 reduce_motion: persisted.reduce_motion,
@@ -633,6 +692,13 @@ impl HomeviewApp {
                     }
                     KeyboardTarget::SettingsSearch => self.active_screen == ActiveScreen::Settings,
                     KeyboardTarget::WeatherCity => self.active_screen == ActiveScreen::Weather,
+                    KeyboardTarget::DeviceName => {
+                        self.active_screen == ActiveScreen::Settings
+                            && self.settings_pane == SettingsPane::General
+                    }
+                    KeyboardTarget::WifiName | KeyboardTarget::WifiPassword => {
+                        matches!(self.active_modal, ActiveModal::WifiPassword)
+                    }
                 };
             if !field_visible {
                 self.osk.target = None;
@@ -702,6 +768,10 @@ impl HomeviewApp {
             large_text: self.access.large_text,
             weather_cities,
             active_city,
+            automatic_updates: self.sys.automatic,
+            update_first_seen: self.sys.first_seen.clone(),
+            update_asked: self.sys.asked.clone(),
+            room_sensor: self.sys.room_sensor.clone(),
         }
     }
 
@@ -785,6 +855,9 @@ impl HomeviewApp {
             KeyboardTarget::SpotifySearch => self.spotify_search.clone(),
             KeyboardTarget::SettingsSearch => self.settings_search.clone(),
             KeyboardTarget::WeatherCity => self.weather_search_query.clone(),
+            KeyboardTarget::DeviceName => self.prefs.device_name.clone(),
+            KeyboardTarget::WifiName => self.sys.entry.name.clone(),
+            KeyboardTarget::WifiPassword => self.sys.entry.password.clone(),
         };
         let before = text.clone();
         if views::keyboard::apply_key(&mut self.osk, &mut text, key) {
@@ -795,6 +868,9 @@ impl HomeviewApp {
                 KeyboardTarget::SpotifySearch => self.set_spotify_query(text),
                 KeyboardTarget::SettingsSearch => self.settings_search = text,
                 KeyboardTarget::WeatherCity => self.set_weather_query(text),
+                KeyboardTarget::DeviceName => self.prefs.device_name = text,
+                KeyboardTarget::WifiName => self.sys.entry.name = text,
+                KeyboardTarget::WifiPassword => self.sys.entry.typed(text),
             }
         }
         Task::none()
@@ -844,6 +920,9 @@ impl HomeviewApp {
                 if self.smoke_test.enabled {
                     return self.advance_smoke_test();
                 }
+                if !self.is_scripted() {
+                    self.system_tick();
+                }
                 if !self.capture_taken && self.started_at.elapsed() >= CAPTURE_AFTER {
                     if let Some(path) = self.flags.capture.clone() {
                         self.capture_taken = true;
@@ -873,6 +952,7 @@ impl HomeviewApp {
             Message::Home(event) => self.apply_home_event(event),
             Message::BusLagged => self.bus.send_command(HomeCommand::RequestSnapshot),
             Message::UserActivity => self.backlight.record_activity(),
+            Message::System(message) => self.handle_system_message(message),
             Message::WakeScreen => self.backlight.wake_immediately(),
             Message::OpenKeyboard(target) => {
                 self.backlight.record_activity();
@@ -1081,6 +1161,8 @@ impl HomeviewApp {
             }
             Message::CloseSettings => {
                 self.backlight.record_activity();
+                self.system_card_closing();
+                self.dismiss_cards();
                 self.confirm_sign_out = None;
                 self.active_screen = ActiveScreen::Home;
             }
@@ -1203,6 +1285,7 @@ impl HomeviewApp {
                     self.bus
                         .send_command(HomeCommand::SelectActiveCamera { camera_id: None });
                 }
+                self.system_card_closing();
                 self.close_modal();
             }
             Message::DismissToast => {
@@ -1245,6 +1328,26 @@ impl HomeviewApp {
         "settings_display",
         "settings_sounds",
         "settings_climate",
+        // Settings: Wi-Fi
+        "settings_wifi_password",
+        "settings_wifi_wrong_password",
+        "settings_wifi_details",
+        "settings_wifi_phone",
+        "settings_wifi_phone_offline",
+        "settings_wifi_off",
+        "settings_wifi_on_a_computer",
+        // Settings: Software Update, and power
+        "settings_update_up_to_date",
+        "settings_update_available",
+        "settings_update_experimental",
+        "settings_update_installing",
+        "settings_update_failed",
+        "settings_update_not_set_up",
+        "settings_update_rolled_back",
+        "settings_general_update_badge",
+        "settings_restart_confirm",
+        "home_update_prompt",
+        "home_update_waiting",
         // Settings: integrations in each state of setup
         "settings_spotify_setup",
         "settings_spotify_connected",
@@ -1334,6 +1437,11 @@ impl HomeviewApp {
         self.modals_leaving.clear();
         self.doorbell_shown = None;
         self.osk_shown = None;
+        self.sys.reset_for_pictures();
+        self.prefs.device_name = SystemPreferences::default().device_name;
+        self.prefs.lan_ip = "192.168.1.42".to_string();
+        self.osk = KeyboardState::default();
+        self.osk_enabled = false;
         self.access = UiAccessSettings::default();
         self.confirm_sign_out = None;
         self.setup.clear();
@@ -1427,6 +1535,105 @@ impl HomeviewApp {
             "settings_display" => settings(self, SettingsPane::DisplayBrightness),
             "settings_sounds" => settings(self, SettingsPane::SoundsChime),
             "settings_climate" => settings(self, SettingsPane::ClimateSensors),
+            "settings_wifi_password" => {
+                // As on the panel: the keyboard is up, and the last letter typed still shows.
+                settings(self, SettingsPane::WifiNetwork);
+                self.sys.entry.network = Some("Kuypers Guests".into());
+                self.sys.entry.typed("welcome".into());
+                self.open_modal(ActiveModal::WifiPassword);
+                self.osk_enabled = true;
+                self.osk = KeyboardState {
+                    target: Some(KeyboardTarget::WifiPassword),
+                    ..KeyboardState::default()
+                };
+            }
+            "settings_wifi_wrong_password" => {
+                settings(self, SettingsPane::WifiNetwork);
+                self.sys.entry.network = Some("Kuypers Guests".into());
+                self.sys.entry.password = "welcome-out".into();
+                self.sys.entry.shown = true;
+                self.sys.wifi_problem =
+                    Some(homeview_system::wifi::WifiError::WrongPassword.to_string());
+                self.open_modal(ActiveModal::WifiPassword);
+            }
+            "settings_wifi_details" => {
+                settings(self, SettingsPane::WifiNetwork);
+                self.open_modal(ActiveModal::WifiDetails("Kuypers Home".into()));
+            }
+            "settings_wifi_phone" => {
+                // Already on a network: one code, straight to the page.
+                settings(self, SettingsPane::WifiNetwork);
+                self.sys.picture_phone_setup(false);
+                self.open_modal(ActiveModal::WifiPhone);
+            }
+            "settings_wifi_phone_offline" => {
+                settings(self, SettingsPane::WifiNetwork);
+                self.prefs.lan_ip = "127.0.0.1".to_string();
+                self.sys.picture_phone_setup(true);
+                self.open_modal(ActiveModal::WifiPhone);
+            }
+            "settings_wifi_off" => {
+                settings(self, SettingsPane::WifiNetwork);
+                self.sys.wifi.enabled = false;
+                self.sys.wifi.networks.clear();
+                self.sys.wifi.address = None;
+                self.sys.wifi.ethernet = true;
+            }
+            "settings_wifi_on_a_computer" => {
+                settings(self, SettingsPane::WifiNetwork);
+                self.sys.wifi.manageable = false;
+                self.sys.wifi.networks.truncate(1);
+            }
+            "settings_update_up_to_date" => settings(self, SettingsPane::SoftwareUpdate),
+            "settings_update_available" => {
+                settings(self, SettingsPane::SoftwareUpdate);
+                self.sys.picture_offers();
+            }
+            "settings_update_experimental" => {
+                settings(self, SettingsPane::SoftwareUpdate);
+                self.sys.picture_offers();
+                self.sys.tab = homeview_system::update::Channel::Experimental;
+            }
+            "settings_update_installing" => {
+                settings(self, SettingsPane::SoftwareUpdate);
+                self.sys.picture_installing();
+            }
+            "settings_update_failed" => {
+                settings(self, SettingsPane::SoftwareUpdate);
+                self.sys.picture_offers();
+                self.sys.updates.problem =
+                    Some(homeview_system::update::UpdateError::SignatureWrong.to_string());
+            }
+            "settings_update_not_set_up" => {
+                settings(self, SettingsPane::SoftwareUpdate);
+                self.sys.updates.set_up = false;
+            }
+            "settings_update_rolled_back" => {
+                settings(self, SettingsPane::SoftwareUpdate);
+                self.sys.updates.outcome = Some(
+                    homeview_system::update::UpdateOutcome::RolledBack("0.2.0".into()),
+                );
+            }
+            "settings_general_update_badge" => {
+                settings(self, SettingsPane::General);
+                self.sys.picture_offers();
+            }
+            "settings_restart_confirm" => {
+                settings(self, SettingsPane::General);
+                self.open_modal(ActiveModal::ConfirmPower(
+                    homeview_system::power::PowerAction::Restart,
+                ));
+            }
+            "home_update_prompt" => {
+                self.snapshot.climate.thermostat_available = false;
+                self.sys.picture_offers();
+                self.open_modal(ActiveModal::UpdatePrompt);
+            }
+            "home_update_waiting" => {
+                // "Later" was tapped: the update waits behind a red dot on Settings.
+                self.snapshot.climate.thermostat_available = false;
+                self.sys.picture_offers();
+            }
             "settings_spotify_setup" => {
                 setting_up(self, IntegrationApp::Spotify, SetupState::Idle);
                 self.snapshot.spotify = SpotifyCatalog::signed_out();
@@ -1821,6 +2028,7 @@ impl HomeviewApp {
             HomeEvent::LinkStatusChanged { app, status } => {
                 self.snapshot.links.insert(app, status);
             }
+            HomeEvent::System(event) => self.apply_system_event(event),
             HomeEvent::Notice { title, message } => {
                 self.backlight.record_activity();
                 self.toast = Some(Toast {
@@ -1924,11 +2132,26 @@ impl HomeviewApp {
         let keyboard = match self.osk.target.or(self.osk_shown) {
             Some(target) => {
                 let (typed, placeholder) = match target {
-                    KeyboardTarget::SpotifySearch => (&self.spotify_search, "Search Spotify"),
-                    KeyboardTarget::SettingsSearch => (&self.settings_search, "Search Settings"),
-                    KeyboardTarget::WeatherCity => {
-                        (&self.weather_search_query, "Search for a city")
+                    KeyboardTarget::SpotifySearch => {
+                        (self.spotify_search.clone(), "Search Spotify")
                     }
+                    KeyboardTarget::SettingsSearch => {
+                        (self.settings_search.clone(), "Search Settings")
+                    }
+                    KeyboardTarget::WeatherCity => {
+                        (self.weather_search_query.clone(), "Search for a city")
+                    }
+                    KeyboardTarget::DeviceName => (self.prefs.device_name.clone(), "Name"),
+                    KeyboardTarget::WifiName => (self.sys.entry.name.clone(), "Network Name"),
+                    // What is being typed is repeated above the keys; a password as dots.
+                    KeyboardTarget::WifiPassword => (
+                        views::keyboard::masked(
+                            &self.sys.entry.password,
+                            self.sys.entry.shown,
+                            self.sys.entry.reveal_last(),
+                        ),
+                        "Password",
+                    ),
                 };
                 overlay::slide(
                     Edge::Bottom,
@@ -2006,6 +2229,7 @@ impl HomeviewApp {
                     prefs: &self.prefs,
                     snapshot: &self.snapshot,
                     demo: self.is_demo(),
+                    system: &self.sys,
                     access,
                 },
             )),
@@ -2051,6 +2275,17 @@ impl HomeviewApp {
                 &self.camera_handles,
                 access,
             )),
+            ActiveModal::WifiPassword => {
+                Some(views::system_cards::wifi_password(&self.sys, access))
+            }
+            ActiveModal::WifiDetails(name) => {
+                Some(views::system_cards::wifi_details(&self.sys, name, access))
+            }
+            ActiveModal::WifiPhone => Some(views::system_cards::wifi_phone(&self.sys, access)),
+            ActiveModal::ConfirmPower(action) => {
+                Some(views::system_cards::confirm_power(*action, access))
+            }
+            ActiveModal::UpdatePrompt => views::system_cards::update_prompt(&self.sys, access),
         }
     }
 
@@ -2083,6 +2318,7 @@ impl HomeviewApp {
             self.viewport,
             self.weather_availability(),
             self.is_demo(),
+            self.sys.badge(),
             access,
         );
 

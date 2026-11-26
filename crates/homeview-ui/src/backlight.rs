@@ -69,6 +69,11 @@ impl BacklightController {
         self.is_dimmed
     }
 
+    /// How long the screen has gone without a touch.
+    pub fn idle_for(&self) -> std::time::Duration {
+        self.last_activity.elapsed()
+    }
+
     fn write_brightness(&self, value: u8) {
         #[cfg(target_os = "linux")]
         {

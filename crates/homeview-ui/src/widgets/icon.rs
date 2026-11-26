@@ -8,7 +8,6 @@ use crate::widgets::cached::Cached;
 use iced::{Background, Border, Color, Element, Length, Point, Rectangle, Renderer, Size, Theme};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IconKind {
-    HouseAmber,
     Gear,
     SunCloud,
     SpotifyWaves,
@@ -192,36 +191,6 @@ impl<Message> canvas::Program<Message> for VectorIcon {
             };
 
             match self.kind {
-                IconKind::HouseAmber => {
-                    let body = Path::new(|b| {
-                        b.move_to(p(5.2, 11.0));
-                        b.line_to(p(12.0, 5.0));
-                        b.line_to(p(18.8, 11.0));
-                        b.line_to(p(18.8, 20.2));
-                        b.line_to(p(5.2, 20.2));
-                        b.close();
-                    });
-                    frame.fill(&body, Color::from_rgb8(255, 159, 10));
-                    let inner_glow = Path::rounded_rectangle(
-                        p(8.2, 11.8),
-                        Size::new(7.6 * s, 8.4 * s),
-                        (1.6 * s).into(),
-                    );
-                    frame.fill(&inner_glow, Color::from_rgb8(255, 214, 42));
-                    let roof = Path::new(|b| {
-                        b.move_to(p(3.0, 11.8));
-                        b.line_to(p(12.0, 3.8));
-                        b.line_to(p(21.0, 11.8));
-                    });
-                    frame.stroke(
-                        &roof,
-                        Stroke::default()
-                            .with_color(Color::from_rgb8(245, 130, 8))
-                            .with_width((2.6 * s).max(1.8))
-                            .with_line_cap(LineCap::Round)
-                            .with_line_join(LineJoin::Round),
-                    );
-                }
                 IconKind::Gear => {
                     let outer = Path::circle(p(12.0, 12.0), 6.2 * s);
                     frame.stroke(
