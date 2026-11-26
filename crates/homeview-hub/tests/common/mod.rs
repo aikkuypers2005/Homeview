@@ -2298,43 +2298,44 @@ impl FakeEufy {
 }
 
 /// The stand-in for ffmpeg built from the cameras crate (`fake_decoder`). Built on first use
-/// if it is not there yet.
+/// if it is not there yet; Cargo is asked where it put it, since where test programs and
+/// other programs live differs between Cargo versions.
 pub fn fake_decoder_path() -> String {
     static PATH: std::sync::OnceLock<Result<String, String>> = std::sync::OnceLock::new();
     PATH.get_or_init(|| {
-        // The test binary is <target>/debug/deps/<name>; the decoder is <target>/debug/fake_decoder.
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let profile_dir = exe
-            .parent()
-            .and_then(Path::parent)
-            .ok_or("unexpected test binary location")?;
-        let target_dir = profile_dir.parent().ok_or("unexpected test binary location")?;
-        let decoder = profile_dir.join(format!("fake_decoder{}", std::env::consts::EXE_SUFFIX));
-        if !decoder.exists() {
-            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-            let mut build = std::process::Command::new(cargo);
-            build
-                .args(["build", "-p", "homeview-cameras", "--bin", "fake_decoder"])
-                .arg("--target-dir")
-                .arg(target_dir)
-                .current_dir(env!("CARGO_MANIFEST_DIR"));
-            if profile_dir.file_name().is_some_and(|name| name == "release") {
-                build.arg("--release");
-            }
-            let output = build.output().map_err(|e| format!("could not run cargo: {e}"))?;
-            if !output.status.success() {
-                return Err(format!(
-                    "building fake_decoder failed:\n{}",
-                    String::from_utf8_lossy(&output.stderr)
-                ));
-            }
+        let release = exe
+            .components()
+            .any(|part| part.as_os_str() == std::ffi::OsStr::new("release"));
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+        let mut build = std::process::Command::new(cargo);
+        build
+            .args(["build", "-p", "homeview-cameras", "--bin", "fake_decoder"])
+            .args(["--message-format", "json"])
+            .current_dir(env!("CARGO_MANIFEST_DIR"));
+        if release {
+            build.arg("--release");
         }
-        if decoder.exists() {
-            Ok(decoder.to_string_lossy().to_string())
+        let output = build.output().map_err(|e| format!("could not run cargo: {e}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "building fake_decoder failed:\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        let decoder = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|message| message["target"]["name"] == "fake_decoder")
+            .find_map(|message| message["executable"].as_str().map(str::to_string))
+            .ok_or("cargo did not say where it put fake_decoder")?;
+        if Path::new(&decoder).exists() {
+            Ok(decoder)
         } else {
-            Err(format!("{} was not built", decoder.display()))
+            Err(format!("{decoder} was not built"))
         }
     })
+
     .clone()
     .unwrap_or_else(|problem| {
         panic!(

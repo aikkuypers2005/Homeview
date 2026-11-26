@@ -22,7 +22,7 @@ jobs:
     # that what it builds also runs on Raspberry Pi OS 12 (Bookworm).
     runs-on: ubuntu-22.04-arm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Check the tag against the version in Cargo.toml
         id: version
