@@ -20,8 +20,6 @@ use super::spring::{Animated, Spring};
 use super::{clock, probe, tuning};
 
 /// Which way a push goes.
-// Nothing uses the pager until the Setup Assistant arrives.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
     /// To a later step: it comes in from the right.
@@ -45,8 +43,6 @@ pub enum Direction {
 ///
 /// Each step is drawn on black, so steps with see-through backgrounds never show through one
 /// another.
-// Nothing uses the pager until the Setup Assistant arrives.
-#[allow(dead_code)]
 #[allow(clippy::too_many_arguments)]
 pub fn pager<'a, Message: Clone + 'a>(
     key: u64,
