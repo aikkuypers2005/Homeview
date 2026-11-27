@@ -2058,7 +2058,10 @@ impl HomeviewApp {
             return Task::none();
         }
         if let Some(size) = self.smoke_test.wanted_size {
-            if self.viewport == size {
+            // Within a pixel: on a scaled display the size reported can come back a fraction off.
+            let arrived = (self.viewport.width - size.width).abs() <= 1.0
+                && (self.viewport.height - size.height).abs() <= 1.0;
+            if arrived {
                 // The size has arrived: a few frames for the screen to be laid out and drawn
                 // at it, then the picture.
                 self.smoke_test.wanted_size = None;
