@@ -255,7 +255,9 @@ impl HomeviewApp {
                 self.sys.updates = status;
                 self.sys.note_offer();
             }
-            SystemEvent::PowerFailed(error) => self.tell(tr("That Did Not Work"), error.to_string()),
+            SystemEvent::PowerFailed(error) => {
+                self.tell(tr("That Did Not Work"), error.to_string())
+            }
             // Only the Setup Assistant asks for a time zone, and it shows how that went.
             SystemEvent::TimeZoneSet(zone) => {
                 if let Some(assistant) = self.assistant.as_mut() {

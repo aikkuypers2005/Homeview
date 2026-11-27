@@ -1,5 +1,6 @@
 //! The Setup Assistant on screen: the sideways push between its pages, and which page is which.
 
+pub mod centred;
 pub mod hello;
 pub mod panes;
 pub mod scaffold;

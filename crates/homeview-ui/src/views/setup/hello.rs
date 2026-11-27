@@ -27,11 +27,18 @@ pub const GREETINGS: [&str; 9] = [
 ];
 
 /// The logo's colours, for the glow: sky, rose, and a violet between them.
-const GLOW: [[f32; 3]; 3] = [[0.208, 0.839, 0.961], [0.941, 0.282, 0.608], [0.42, 0.0, 0.78]];
+const GLOW: [[f32; 3]; 3] = [
+    [0.208, 0.839, 0.961],
+    [0.941, 0.282, 0.608],
+    [0.42, 0.0, 0.78],
+];
 
 /// Borel's letters reach well above and below the line, so it needs this much line height.
 const LINE_HEIGHT: f32 = 2.1;
-/// How far a stroke may run out past the letters' own width (the entry stroke of an "h").
+/// How far strokes may run out past the letters' own width, before the first letter and after
+/// the last, as a share of the lettering's size. The pen starts close to the first letter so
+/// ink shows from the first moment; the end leaves room for a trailing flourish.
+const LEAD_IN: f32 = 0.04;
 const OVERHANG: f32 = 0.2;
 /// The lettering's size as a share of the screen's width.
 const LETTERING_SHARE: f32 = 0.115;
@@ -48,7 +55,10 @@ pub struct Greeting {
 
 /// One greeting from its first stroke to the start of the next.
 fn round_secs() -> f64 {
-    tuning::HELLO_WRITE_SECS + tuning::HELLO_HOLD_SECS + tuning::HELLO_FADE_SECS + tuning::HELLO_GAP_SECS
+    tuning::HELLO_WRITE_SECS
+        + tuning::HELLO_HOLD_SECS
+        + tuning::HELLO_FADE_SECS
+        + tuning::HELLO_GAP_SECS
 }
 
 /// A pen starts and ends a word a little slower than it moves through the middle.
@@ -131,7 +141,7 @@ pub fn view<'a>(
         reduce_motion: access.reduce_motion,
         size: (viewport.width * LETTERING_SHARE).clamp(120.0, 260.0),
         hint: homeview_i18n::tr("Tap to begin"),
-        hint_size: access.px(type_scale::HEADLINE),
+        hint_size: access.px(type_scale::HEADLINE + 2.0),
     });
     mouse_area(
         stack![glow, lettering]
@@ -242,13 +252,16 @@ impl Widget<Message, Theme, Renderer> for Lettering {
         let elapsed = self.frozen.unwrap_or_else(|| clock::now() - self.since);
         let greeting = greeting_at(elapsed, self.reduce_motion);
         let word = GREETINGS[greeting.index];
-        let width = state.widths.get(greeting.index).copied().unwrap_or(bounds.width);
+        let width = state
+            .widths
+            .get(greeting.index)
+            .copied()
+            .unwrap_or(bounds.width);
         let centre = Point::new(bounds.center_x(), bounds.center_y() - self.size * 0.12);
 
         // The pen's path runs from a little before the word to a little after it.
-        let overhang = self.size * OVERHANG;
-        let start = centre.x - width / 2.0 - overhang;
-        let end = centre.x + width / 2.0 + overhang;
+        let start = centre.x - width / 2.0 - self.size * LEAD_IN;
+        let end = centre.x + width / 2.0 + self.size * OVERHANG;
         let pen_at = start + (end - start) * greeting.written;
         let softness = if greeting.written < 1.0 {
             self.size * tuning::HELLO_PEN_SOFTNESS
@@ -289,7 +302,12 @@ impl Widget<Message, Theme, Renderer> for Lettering {
 
         let hint_alpha = hint_opacity(elapsed, self.reduce_motion);
         if hint_alpha > 0.0 {
-            let hint = self.text(self.hint.to_string(), self.hint_size, theme::FONT_SEMIBOLD, bounds.width);
+            let hint = self.text(
+                self.hint.to_string(),
+                self.hint_size,
+                theme::FONT_SEMIBOLD,
+                bounds.width,
+            );
             let at = Point::new(bounds.center_x(), bounds.y + bounds.height - 120.0);
             renderer.fill_text(
                 text::Text {
@@ -298,7 +316,7 @@ impl Widget<Message, Theme, Renderer> for Lettering {
                 },
                 at,
                 Color {
-                    a: 0.9 * hint_alpha,
+                    a: hint_alpha,
                     ..theme::SYSTEM_WHITE
                 },
                 bounds,
@@ -330,7 +348,10 @@ mod tests {
         }
         assert_eq!(greeting_at(WRITE, false).written, 1.0);
         let halfway = greeting_at(WRITE / 2.0, false).written;
-        assert!((halfway - 0.5).abs() < 0.01, "halfway in time is halfway along: {halfway}");
+        assert!(
+            (halfway - 0.5).abs() < 0.01,
+            "halfway in time is halfway along: {halfway}"
+        );
     }
 
     #[test]
@@ -354,7 +375,10 @@ mod tests {
     #[test]
     fn after_the_last_greeting_it_starts_again_with_hello() {
         let all = GREETINGS.len() as f64;
-        assert_eq!(greeting_at(round_secs() * (all - 1.0) + 0.1, false).index, 8);
+        assert_eq!(
+            greeting_at(round_secs() * (all - 1.0) + 0.1, false).index,
+            8
+        );
         assert_eq!(greeting_at(round_secs() * all + 0.1, false).index, 0);
     }
 
@@ -380,7 +404,11 @@ mod tests {
         }
         assert!(dimmest >= tuning::HELLO_HINT_DIMMEST - 1e-3);
         assert!(brightest > 0.99);
-        assert_eq!(hint_opacity(WRITE + 5.0, true), 1.0, "still with Reduce Motion");
+        assert_eq!(
+            hint_opacity(WRITE + 5.0, true),
+            1.0,
+            "still with Reduce Motion"
+        );
     }
 
     #[test]

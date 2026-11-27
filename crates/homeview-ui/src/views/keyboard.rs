@@ -6,7 +6,7 @@
 use iced::widget::{button, column, container, mouse_area, row, text, Space};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Theme};
 
-use homeview_i18n::tr;
+use homeview_i18n::{tr, tr_as};
 
 use crate::app::Message;
 use crate::theme::{self, radius, space, type_scale, UiAccessSettings};
@@ -254,7 +254,7 @@ pub fn view<'a>(
         })
         .width(Length::Fill),
         button(
-            text(tr("Clear"))
+            text(tr_as("keyboard", "Clear"))
                 .size(access.px(type_scale::BODY))
                 .font(theme::FONT_SEMIBOLD)
                 .color(theme::SYSTEM_BLUE),

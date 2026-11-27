@@ -4,8 +4,9 @@
 //! plain blue text button under it.
 
 use iced::widget::{button, column, container, row, text, Space};
-use iced::{alignment, Alignment, Background, Border, Color, Element, Length, Padding, Theme};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Theme};
 
+use super::centred::centred;
 use crate::app::{Message, SetupMessage};
 use crate::motion::scroll::momentum_scroll;
 use crate::theme::{self, space, type_scale, UiAccessSettings};
@@ -24,6 +25,8 @@ const BUTTON_RADIUS: f32 = 14.0;
 pub const SYMBOL_SIZE: f32 = 72.0;
 const TITLE_SIZE: f32 = 40.0;
 const SENTENCE_SIZE: f32 = 19.0;
+/// Space between the strip that holds Back and the symbol.
+const TOP_SPACE: f32 = 40.0;
 /// Height of the strip that holds Back.
 const TOP_BAR: f32 = 76.0;
 /// Space under the buttons, above the bottom edge of the screen.
@@ -47,6 +50,8 @@ pub struct Step<'a> {
     /// Back in the top left. Every step after Hello has it.
     pub back: bool,
     pub width: f32,
+    /// Short pages (Welcome) sit in the middle of the screen instead of under the top.
+    pub centred: bool,
 }
 
 impl<'a> Step<'a> {
@@ -60,6 +65,7 @@ impl<'a> Step<'a> {
             secondary: None,
             back: true,
             width: COLUMN_WIDTH,
+            centred: false,
         }
     }
 
@@ -133,45 +139,40 @@ pub fn screen<'a>(step: Step<'a>, access: UiAccessSettings) -> Element<'a, Messa
         .align_x(Alignment::Center)
         .width(Length::Fill);
     if let Some(title) = step.title {
-        heading = heading.push(
-            text(title)
-                .size(access.px(TITLE_SIZE))
-                .font(theme::FONT_BOLD)
-                .color(theme::TEXT_PRIMARY)
-                .width(Length::Fill)
-                .align_x(alignment::Horizontal::Center),
-        );
+        heading = heading.push(centred(
+            title,
+            access.px(TITLE_SIZE),
+            theme::FONT_BOLD,
+            theme::TEXT_PRIMARY,
+        ));
     }
     if let Some(sentence) = step.sentence {
-        heading = heading.push(
-            text(sentence)
-                .size(access.px(SENTENCE_SIZE))
-                .color(theme::IOS_GRAY)
-                .width(Length::Fill)
-                .align_x(alignment::Horizontal::Center),
-        );
+        heading = heading.push(centred(
+            sentence,
+            access.px(SENTENCE_SIZE),
+            theme::FONT_REGULAR,
+            theme::IOS_GRAY,
+        ));
     }
     middle = middle.push(heading);
     if let Some(body) = step.body {
         middle = middle.push(Space::with_height(Length::Fixed(space::M)));
         middle = middle.push(body);
     }
-    let middle = momentum_scroll(
-        container(
-            container(middle)
-                .max_width(step.width)
-                .width(Length::Fill),
-        )
+    let column_box = container(container(middle).max_width(step.width).width(Length::Fill))
         .padding(Padding {
-            top: space::L,
+            top: TOP_SPACE,
             bottom: space::XXL,
             left: space::XL,
             right: space::XL,
         })
         .width(Length::Fill)
-        .center_x(Length::Fill),
-    )
-    .height(Length::Fill);
+        .center_x(Length::Fill);
+    let middle: Element<'a, Message> = if step.centred {
+        column_box.center_y(Length::Fill).into()
+    } else {
+        momentum_scroll(column_box).height(Length::Fill).into()
+    };
 
     let mut bottom = column![]
         .spacing(space::S)
@@ -184,7 +185,11 @@ pub fn screen<'a>(step: Step<'a>, access: UiAccessSettings) -> Element<'a, Messa
         Some((label, on_press)) => bottom = bottom.push(text_button(label, on_press, access)),
         // The space a text button would take, so the filled button sits at the same height on
         // every step.
-        None => bottom = bottom.push(Space::with_height(Length::Fixed(text_button_height(access)))),
+        None => {
+            bottom = bottom.push(Space::with_height(Length::Fixed(text_button_height(
+                access,
+            ))))
+        }
     }
     let bottom = container(bottom)
         .padding(Padding {

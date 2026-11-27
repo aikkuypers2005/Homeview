@@ -120,8 +120,12 @@ fn steps() -> Vec<Step> {
             "banner_in",
             None,
             Message::Home(HomeEvent::Notice {
-                title: "Light did not respond".into(),
-                message: "Kitchen Island could not be changed. The bulb did not answer.".into(),
+                title: homeview_i18n::tr("Light did not respond").into(),
+                message: homeview_i18n::trf!(
+                    "{name} could not be changed. {reason}",
+                    name = "Kitchen Island",
+                    reason = homeview_i18n::tr("The bulb did not answer.")
+                ),
             }),
         ),
         step("banner_out", None, Message::DismissToast),
@@ -168,7 +172,8 @@ fn steps() -> Vec<Step> {
             "setup_push_to_welcome",
             Act::SetupTo(Page::Step(SetupStep::Welcome)),
         ),
-        step("setup_get_started", None, setup(SetupMessage::GetStarted)),    ]
+        step("setup_get_started", None, setup(SetupMessage::GetStarted)),
+    ]
 }
 
 enum Phase {

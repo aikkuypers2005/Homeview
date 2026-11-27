@@ -32,8 +32,8 @@ mod setup;
 mod system;
 
 pub use script::ScriptKind;
-pub use setup::{Page, Room, SetupAssistant, SetupMessage, SetupStep, TimeZone};
 use setup::opens_something_else;
+pub use setup::{Page, Room, SetupAssistant, SetupMessage, SetupStep, TimeZone};
 pub use system::{SystemMessage, SystemUi};
 
 use crate::backlight::BacklightController;
@@ -1394,6 +1394,7 @@ impl HomeviewApp {
                 self.backlight.record_activity();
                 if homeview_i18n::set_language(code) {
                     self.language = Some(code.to_string());
+                    self.language_changed();
                 }
             }
             Message::EraseAllContent => {
@@ -1668,8 +1669,12 @@ impl HomeviewApp {
             "home_toast" => {
                 self.snapshot.climate.thermostat_available = false;
                 self.toast = Some(Toast {
-                    title: "Light did not respond".into(),
-                    message: "Kitchen Island could not be changed. The bulb did not answer.".into(),
+                    title: tr("Light did not respond").into(),
+                    message: homeview_i18n::trf!(
+                        "{name} could not be changed. {reason}",
+                        name = "Kitchen Island",
+                        reason = tr("The bulb did not answer.")
+                    ),
                     shown_at: Instant::now(),
                     dismissed: false,
                 });
@@ -1816,7 +1821,7 @@ impl HomeviewApp {
                 self,
                 IntegrationApp::PhilipsHue,
                 SetupState::Failed(
-                    "The button on the Hue Bridge was not pressed in time. Try again.".into(),
+                    tr("The button on the Hue Bridge was not pressed in time. Try again.").into(),
                 ),
             ),
             "settings_hue_connected" => connected(self, IntegrationApp::PhilipsHue),
@@ -1836,7 +1841,7 @@ impl HomeviewApp {
                 connected(self, IntegrationApp::Sonos);
                 self.snapshot.links.insert(
                     IntegrationApp::Sonos,
-                    LinkStatus::Offline("The speaker did not answer.".into()),
+                    LinkStatus::Offline(tr("The speaker did not answer.").into()),
                 );
                 self.snapshot.sonos.online = false;
             }
@@ -1860,7 +1865,10 @@ impl HomeviewApp {
             "settings_eufy_connecting" => setting_up(
                 self,
                 IntegrationApp::Eufy,
-                SetupState::Connecting("Looking for the helper at ws://127.0.0.1:3000".into()),
+                SetupState::Connecting(homeview_i18n::trf!(
+                    "Looking for the helper at {url}",
+                    url = "ws://127.0.0.1:3000"
+                )),
             ),
             "settings_eufy_connected" => connected(self, IntegrationApp::Eufy),
             "sheet_sonos" => self.open_modal(ActiveModal::SonosDetail),
@@ -1874,7 +1882,7 @@ impl HomeviewApp {
                 self.snapshot.sonos.online = false;
                 self.snapshot.links.insert(
                     IntegrationApp::Sonos,
-                    LinkStatus::Offline("The speaker did not answer.".into()),
+                    LinkStatus::Offline(tr("The speaker did not answer.").into()),
                 );
                 self.open_modal(ActiveModal::SonosDetail);
             }
@@ -1944,7 +1952,7 @@ impl HomeviewApp {
             "sheet_camera_unavailable" => set_feed(
                 self,
                 FeedState::Unavailable(
-                    "The camera ended the live view. Tap to start it again.".into(),
+                    tr("The camera ended the live view. Tap to start it again.").into(),
                 ),
             ),
             "sheet_cameras_not_set_up" => {
@@ -2301,9 +2309,7 @@ impl HomeviewApp {
                         (self.weather_search_query.clone(), tr("Search for a city"))
                     }
                     KeyboardTarget::DeviceName => (self.prefs.device_name.clone(), tr("Name")),
-                    KeyboardTarget::WifiName => {
-                        (self.sys.entry.name.clone(), tr("Network Name"))
-                    }
+                    KeyboardTarget::WifiName => (self.sys.entry.name.clone(), tr("Network Name")),
                     KeyboardTarget::SetupRoom => (
                         self.assistant
                             .as_ref()

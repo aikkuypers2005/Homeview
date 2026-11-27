@@ -264,7 +264,9 @@ impl SetupAssistant {
             // device family's own page only goes back.
             Page::Step(SetupStep::Hello | SetupStep::Language | SetupStep::Welcome)
             | Page::Device(_) => Next::Stay,
-            Page::Step(step) => step.next().map_or(Next::Stay, |next| Next::Go(Page::Step(next))),
+            Page::Step(step) => step
+                .next()
+                .map_or(Next::Stay, |next| Next::Go(Page::Step(next))),
         }
     }
 
@@ -285,6 +287,22 @@ impl SetupAssistant {
         }
         self.forward(Page::Step(SetupStep::Appearance))
     }
+}
+
+/// Something on the Home Screen that has to be fetched again in the new language.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refetch {
+    /// The forecast: its "Now", "Today" and summary line are written when it arrives.
+    Weather,
+    /// The picture of the home the hub keeps: names it gives things itself (the room of a
+    /// light that has none) are written when it is made.
+    Home,
+}
+
+/// What is fetched again whenever the display's language changes, so the screen that follows
+/// shows nothing left over in the language before.
+pub fn refetch_on_language_change() -> &'static [Refetch] {
+    &[Refetch::Weather, Refetch::Home]
 }
 
 /// Whether a display starts with the assistant.
@@ -465,6 +483,7 @@ impl HomeviewApp {
                 });
                 if moved {
                     self.language = Some(code.to_string());
+                    self.language_changed();
                 }
             }
             SetupMessage::ChooseTextSize(size) => self.access.text_size = size,
@@ -519,6 +538,17 @@ impl HomeviewApp {
         Task::none()
     }
 
+    /// The display speaks another language from now on: whatever was written in the old one
+    /// when it arrived is fetched again.
+    pub(super) fn language_changed(&mut self) {
+        for refetch in refetch_on_language_change() {
+            match refetch {
+                Refetch::Weather => self.weather_service.refresh(),
+                Refetch::Home => self.bus.send_command(HomeCommand::RequestSnapshot),
+            }
+        }
+    }
+
     fn setup_forward(&mut self, to: Page) -> bool {
         self.assistant
             .as_mut()
@@ -556,9 +586,10 @@ impl HomeviewApp {
             return;
         }
         for app in SEARCHED {
-            let under_way = self.setup.get(&app).is_some_and(|state| {
-                state.is_busy() || matches!(state, SetupState::Found(_))
-            });
+            let under_way = self
+                .setup
+                .get(&app)
+                .is_some_and(|state| state.is_busy() || matches!(state, SetupState::Found(_)));
             if !self.accounts.is_connected(app) && !under_way {
                 self.bus.send_command(HomeCommand::StartDiscovery { app });
             }
@@ -568,19 +599,24 @@ impl HomeviewApp {
         }
     }
 
-    /// A city was chosen: it becomes the weather city, brings its country's units and clock,
+    /// A city was chosen: it becomes the display's only weather city (the built-in list is
+    /// what a display has when Location is skipped), brings its country's units and clock,
     /// and (on the Raspberry Pi) its time zone.
     fn choose_setup_city(&mut self, city: SavedLocation) {
-        self.weather_service.select_city(city.clone());
+        // The weather task keeps its own list of cities, so a fresh one is started with just
+        // this city; the old one stops when its handle is dropped here.
+        self.weather_service = WeatherServiceHandle::spawn(
+            self.bus.clone(),
+            !self.is_scripted(),
+            vec![city.clone()],
+            Some(city.name.clone()),
+        );
         if let Some(code) = city.country_code.as_deref() {
             let (unit, clock_24h) = units_for(code);
             self.prefs.temp_unit = unit;
             self.prefs.use_24h_time = clock_24h;
         }
-        let zone = city
-            .time_zone
-            .clone()
-            .filter(|_| self.time_zone_here());
+        let zone = city.time_zone.clone().filter(|_| self.time_zone_here());
         if let Some(zone) = &zone {
             self.sys
                 .service
@@ -656,6 +692,7 @@ impl HomeviewApp {
             self.sys.room_sensor = fresh.room_sensor.clone();
             self.language = None;
             homeview_i18n::set_language("en");
+            self.language_changed();
             self.graphics_in_force = crate::graphics::resolve(self.prefs.graphics);
             crate::graphics::apply(self.graphics_in_force);
             self.chime_player.set_enabled(self.prefs.chime_enabled);
@@ -714,7 +751,14 @@ impl HomeviewApp {
                 found("RINCON_3", "Bedroom", "192.168.1.62", "Sonos Era 100"),
             ]
         };
-        let bridge = || vec![found("001788fffe2a4b1c", "Hue Bridge", "192.168.1.50", "192.168.1.50")];
+        let bridge = || {
+            vec![found(
+                "001788fffe2a4b1c",
+                "Hue Bridge",
+                "192.168.1.50",
+                "192.168.1.50",
+            )]
+        };
         match name {
             "setup_language" => assistant.page = step(SetupStep::Language),
             "setup_appearance" => assistant.page = step(SetupStep::Appearance),
@@ -831,7 +875,10 @@ mod tests {
 
     #[test]
     fn a_new_display_gets_the_assistant_and_one_set_up_before_it_existed_does_not() {
-        assert!(needs_setup(false, None, false), "no settings file: a new display");
+        assert!(
+            needs_setup(false, None, false),
+            "no settings file: a new display"
+        );
         assert!(
             !needs_setup(true, None, false),
             "a settings file without the mark: set up before the assistant existed"
@@ -841,7 +888,10 @@ mod tests {
             "interrupted half-way, or erased"
         );
         assert!(!needs_setup(true, Some(true), false), "finished");
-        assert!(needs_setup(true, Some(true), true), "--setup shows it anyway");
+        assert!(
+            needs_setup(true, Some(true), true),
+            "--setup shows it anyway"
+        );
     }
 
     #[test]
@@ -960,7 +1010,18 @@ mod tests {
 
         let mut unknown = at(step(SetupStep::Language));
         assert!(!unknown.choose_language("xx", |_| false));
-        assert_eq!(unknown.page, step(SetupStep::Language), "an unknown code stays");
+        assert_eq!(
+            unknown.page,
+            step(SetupStep::Language),
+            "an unknown code stays"
+        );
+    }
+
+    #[test]
+    fn choosing_a_language_fetches_the_weather_and_the_home_again() {
+        let refetched = refetch_on_language_change();
+        assert!(refetched.contains(&Refetch::Weather));
+        assert!(refetched.contains(&Refetch::Home));
     }
 
     #[test]

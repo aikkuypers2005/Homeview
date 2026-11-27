@@ -12,6 +12,7 @@ use iced::{
     Renderer, Theme,
 };
 
+use super::centred::centred;
 use super::scaffold::{self, Step};
 use super::Context;
 use crate::app::{Message, Room, SetupMessage, SetupStep, SystemMessage, TimeZone};
@@ -196,7 +197,9 @@ fn size_tile<'a>(
             text(label)
                 .size(access.px(type_scale::BODY))
                 .color(theme::TEXT_PRIMARY),
-            container(mark).height(Length::Fixed(26.0)).center_y(Length::Fixed(26.0)),
+            container(mark)
+                .height(Length::Fixed(26.0))
+                .center_y(Length::Fixed(26.0)),
         ]
         .spacing(space::M)
         .align_x(Alignment::Center),
@@ -241,8 +244,9 @@ fn wifi(ctx: Context<'_>) -> Step<'_> {
                 access,
             ));
         }
-        let joining =
-            |network: &homeview_system::wifi::Network| sys.joining.as_deref() == Some(&network.name);
+        let joining = |network: &homeview_system::wifi::Network| {
+            sys.joining.as_deref() == Some(&network.name)
+        };
         if let Some(network) = wifi.connected() {
             sections.push(group(
                 vec![wifi_pane::network_row(network, false, ctx.settings)],
@@ -290,8 +294,7 @@ fn wifi(ctx: Context<'_>) -> Step<'_> {
         ));
     }
 
-    let (label, on_press) =
-        continue_button(ctx.online.then(|| setup(SetupMessage::Continue)));
+    let (label, on_press) = continue_button(ctx.online.then(|| setup(SetupMessage::Continue)));
     let mut page = Step::new(title(SetupStep::Wifi))
         .symbol(scaffold::symbol(IconKind::Wifi))
         .sentence(tr(
@@ -311,19 +314,18 @@ fn wifi(ctx: Context<'_>) -> Step<'_> {
 /// "Continue Without Wi-Fi?", asked before going on without a network.
 pub fn skip_wifi_card<'a>(access: UiAccessSettings) -> Element<'a, Message> {
     let body = column![
-        text(tr("Continue Without Wi-Fi?"))
-            .size(access.px(type_scale::HEADLINE + 2.0))
-            .font(theme::FONT_BOLD)
-            .color(theme::TEXT_PRIMARY)
-            .width(Length::Fill)
-            .align_x(alignment::Horizontal::Center),
-        text(tr(
-            "Without a network, Homeview cannot show the weather, reach your lights and speakers or look for updates. You can choose a network later in Settings."
-        ))
-        .size(access.px(type_scale::BODY))
-        .color(theme::TEXT_SECONDARY)
-        .width(Length::Fill)
-        .align_x(alignment::Horizontal::Center),
+        centred(
+            tr("Continue Without Wi-Fi?"),
+            access.px(type_scale::HEADLINE + 2.0),
+            theme::FONT_BOLD,
+            theme::TEXT_PRIMARY,
+        ),
+        centred(
+            tr("Without a network, Homeview cannot show the weather, reach your lights and speakers or look for updates. You can choose a network later in Settings."),
+            access.px(type_scale::BODY),
+            theme::FONT_REGULAR,
+            theme::TEXT_SECONDARY,
+        ),
         row![
             capsule_button(
                 tr("Choose a Network"),
@@ -615,9 +617,11 @@ fn device_status(app: IntegrationApp, ctx: Context<'_>) -> (String, bool, bool) 
             (words, false, false)
         }
         Some(SetupState::NothingFound) => (tr("Nothing found").to_string(), false, false),
-        Some(SetupState::WaitingForLinkButton { .. }) => {
-            (tr("Press the button on the bridge").to_string(), false, false)
-        }
+        Some(SetupState::WaitingForLinkButton { .. }) => (
+            tr("Press the button on the bridge").to_string(),
+            false,
+            false,
+        ),
         Some(SetupState::Connecting(_)) => (tr("Connecting…").to_string(), true, false),
         Some(SetupState::Failed(_)) => (tr("Did not work").to_string(), false, false),
         Some(SetupState::Idle) | None => (tr("Not Set Up").to_string(), false, false),
@@ -690,7 +694,7 @@ fn welcome(ctx: Context<'_>) -> Step<'_> {
             name = ctx.settings.prefs.device_name
         ))
         .primary(tr("Get Started"), Some(setup(SetupMessage::GetStarted)));
-    page.back = true;
+    page.centred = true;
     page
 }
 
