@@ -17,7 +17,7 @@ use crate::widgets::icon::app_squircle_badge;
 const DEMO_NOTE: &str = "Sample home. Start Homeview without --demo to connect your own devices.";
 
 /// Draws the pane for `app`.
-pub(super) fn view<'a>(app: IntegrationApp, ctx: Context<'a>) -> Element<'a, Message> {
+pub(crate) fn view<'a>(app: IntegrationApp, ctx: Context<'a>) -> Element<'a, Message> {
     let access = ctx.access;
     let account = ctx.accounts.get(app);
     let link = ctx.snapshot.link(app);

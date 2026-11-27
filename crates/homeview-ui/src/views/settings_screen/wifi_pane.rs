@@ -17,7 +17,7 @@ use crate::widgets::glyphs::{glyph, Glyph};
 
 /// One network: a tick if it is the connected one, its name, a spinner while it is being
 /// joined, a padlock if it needs a password, its signal, and (connected) the "more" mark.
-fn network_row<'a>(network: &Network, joining: bool, ctx: Context<'a>) -> GroupRow<'a> {
+pub(crate) fn network_row<'a>(network: &Network, joining: bool, ctx: Context<'a>) -> GroupRow<'a> {
     let access = ctx.access;
     let leading: Element<'a, Message> = if network.in_use {
         glyph(Glyph::Tick, 18.0, theme::SYSTEM_BLUE)

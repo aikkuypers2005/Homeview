@@ -14,7 +14,7 @@ use crate::widgets::spinner::spinner;
 use crate::widgets::switch::switch;
 
 /// Space between the edge of a card and the content of its rows.
-pub(super) const ROW_INSET: f32 = space::L;
+pub(crate) const ROW_INSET: f32 = space::L;
 /// Rows are at least this tall, so a finger can hit them.
 const ROW_MIN_HEIGHT: f32 = 56.0;
 const ROW_PADDING_Y: f32 = space::M;
@@ -26,7 +26,7 @@ const CARD_BORDER: f32 = 1.0;
 const SLIDER_HEIGHT: f32 = 36.0;
 
 /// One row of a grouped card.
-pub(super) enum GroupRow<'a> {
+pub(crate) enum GroupRow<'a> {
     /// Shows something; touching it does nothing (or it holds its own control).
     Plain(Element<'a, Message>),
     /// The whole row is a button that highlights while pressed.
@@ -35,7 +35,7 @@ pub(super) enum GroupRow<'a> {
 
 /// A section of a pane: an optional small grey heading, the body, and an optional grey
 /// explanation underneath.
-pub(super) fn section<'a>(
+pub(crate) fn section<'a>(
     header: Option<&str>,
     body: Element<'a, Message>,
     footer: Option<&str>,
@@ -67,7 +67,7 @@ pub(super) fn section<'a>(
 }
 
 /// A grouped card: the rows stacked with hairlines between them.
-pub(super) fn group<'a>(rows: Vec<GroupRow<'a>>, access: UiAccessSettings) -> Element<'a, Message> {
+pub(crate) fn group<'a>(rows: Vec<GroupRow<'a>>, access: UiAccessSettings) -> Element<'a, Message> {
     let last = rows.len().saturating_sub(1);
     let mut stacked = column![].width(Length::Fill);
     for (idx, group_row) in rows.into_iter().enumerate() {
@@ -88,7 +88,7 @@ pub(super) fn group<'a>(rows: Vec<GroupRow<'a>>, access: UiAccessSettings) -> El
 }
 
 /// The surface of a grouped card around any content.
-pub(super) fn card<'a>(
+pub(crate) fn card<'a>(
     content: impl Into<Element<'a, Message>>,
     padding: impl Into<Padding>,
     access: UiAccessSettings,
@@ -111,7 +111,7 @@ pub(super) fn hairline<'a>(left: f32) -> Element<'a, Message> {
 }
 
 /// Gives row content the standard padding and minimum height, centred vertically.
-pub(super) fn framed<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+pub(crate) fn framed<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     // The zero-width spacer holds the row open to its minimum height.
     let strut = Space::new(
         Length::Fixed(0.0),
@@ -124,7 +124,7 @@ pub(super) fn framed<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a
 }
 
 /// The main text of a row.
-pub(super) fn row_label<'a>(
+pub(crate) fn row_label<'a>(
     label: impl Into<String>,
     access: UiAccessSettings,
 ) -> iced::widget::Text<'a> {
@@ -135,7 +135,7 @@ pub(super) fn row_label<'a>(
 
 /// The grey value at the right-hand end of a row. It takes the space the label leaves and
 /// wraps rather than running off the card.
-pub(super) fn row_value<'a>(
+pub(crate) fn row_value<'a>(
     value: impl Into<String>,
     color: Color,
     access: UiAccessSettings,
@@ -148,7 +148,7 @@ pub(super) fn row_value<'a>(
 }
 
 /// A row with a label on the left and its value on the right.
-pub(super) fn value_row<'a>(
+pub(crate) fn value_row<'a>(
     label: impl Into<String>,
     value: impl Into<String>,
     access: UiAccessSettings,
@@ -163,7 +163,7 @@ pub(super) fn value_row<'a>(
 }
 
 /// A row that leads somewhere else: label, an optional grey hint, and a chevron.
-pub(super) fn nav_row<'a>(
+pub(crate) fn nav_row<'a>(
     label: impl Into<String>,
     hint: impl Into<String>,
     on_press: Message,
@@ -185,7 +185,7 @@ pub(super) fn nav_row<'a>(
 
 /// A row that does something when tapped, with its label in `tint` (blue for actions, red
 /// for removing). With no `on_press` it is shown greyed out and does nothing.
-pub(super) fn action_row<'a>(
+pub(crate) fn action_row<'a>(
     label: impl Into<String>,
     tint: Color,
     on_press: Option<Message>,
@@ -206,7 +206,7 @@ pub(super) fn action_row<'a>(
 }
 
 /// A row with a title, an optional explanation under it, and a switch.
-pub(super) fn toggle_row<'a>(
+pub(crate) fn toggle_row<'a>(
     title: &str,
     explanation: Option<&str>,
     enabled: bool,
@@ -231,7 +231,7 @@ pub(super) fn toggle_row<'a>(
 }
 
 /// A row of plain words: an optional title in white and a paragraph in grey.
-pub(super) fn note_row<'a>(
+pub(crate) fn note_row<'a>(
     title: Option<&str>,
     body: impl Into<String>,
     access: UiAccessSettings,
@@ -292,7 +292,7 @@ pub(super) fn slider_row<'a>(
 }
 
 /// A row holding a segmented control under its title.
-pub(super) fn choice_row<'a>(
+pub(crate) fn choice_row<'a>(
     title: Option<&str>,
     choices: Vec<(&'static str, bool, Message)>,
     access: UiAccessSettings,
@@ -346,7 +346,7 @@ fn segmented<'a>(
 
 /// What a capsule button is for, which decides its colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ButtonRole {
+pub(crate) enum ButtonRole {
     /// The one thing to do next: filled blue.
     Primary,
     /// Something else that can be done: quiet grey.
@@ -356,7 +356,7 @@ pub(super) enum ButtonRole {
 }
 
 /// A capsule button that shrinks slightly while pressed.
-pub(super) fn capsule_button<'a>(
+pub(crate) fn capsule_button<'a>(
     label: impl Into<String>,
     role: ButtonRole,
     on_press: Message,
@@ -378,12 +378,12 @@ pub(super) fn capsule_button<'a>(
 }
 
 /// The chevron at the end of a row that leads somewhere.
-pub(super) fn chevron<'a>() -> Element<'a, Message> {
+pub(crate) fn chevron<'a>() -> Element<'a, Message> {
     icon(IconKind::ChevronRight, 15.0, theme::IOS_GRAY)
 }
 
 /// A turning activity indicator. With Reduce Motion it stands still.
-pub(super) fn activity<'a>(
+pub(crate) fn activity<'a>(
     size: f32,
     color: Color,
     access: UiAccessSettings,

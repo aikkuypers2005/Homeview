@@ -1,16 +1,16 @@
 //! The full-screen Settings view: a sidebar of panes and the selected pane's detail.
 
-mod app_pane;
+pub(crate) mod app_pane;
 mod connected;
 mod countdown_ring;
 mod phone_card;
-mod rows;
+pub(crate) mod rows;
 mod setup_flow;
 mod sidebar;
 mod status;
 mod system_panes;
 mod update_pane;
-mod wifi_pane;
+pub(crate) mod wifi_pane;
 
 use std::collections::HashMap;
 
