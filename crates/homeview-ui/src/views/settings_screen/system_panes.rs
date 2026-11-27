@@ -368,7 +368,7 @@ pub(super) fn climate<'a>(ctx: Context<'a>) -> Element<'a, Message> {
     let sensor_rows =
         if sensor.online {
             let mut rows = vec![value_row(
-                sensor.label.as_str(),
+                homeview_core::config::room_sensor_label(sensor.label.as_str()),
                 sensor_reading(sensor, unit),
                 access,
             )];
