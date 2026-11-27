@@ -1,5 +1,6 @@
 use chrono::Local;
 use homeview_core::accounts::{SystemPreferences, TempUnit};
+use homeview_core::config::room_sensor_label;
 use homeview_core::models::{
     AudioSourceKind, ClimateState, HomeStateSnapshot, HvacMode, LightDevice, SonosState,
     TransportState,
@@ -658,7 +659,7 @@ fn room_card<'a>(
 
     if sensor.online {
         let header = row![
-            text(&sensor.label)
+            text(room_sensor_label(&sensor.label))
                 .size(access.px(type_scale::HEADLINE))
                 .font(theme::FONT_SEMIBOLD)
                 .color(theme::TEXT_PRIMARY),
@@ -891,7 +892,7 @@ fn climate_card<'a>(
     let mut readings: Vec<(String, String)> = Vec::new();
     if climate.pi_sensor.online {
         readings.push((
-            climate.pi_sensor.label.clone(),
+            room_sensor_label(&climate.pi_sensor.label).to_string(),
             unit.format_with_unit(climate.pi_sensor.temperature_c),
         ));
     }
