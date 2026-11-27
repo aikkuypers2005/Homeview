@@ -14,6 +14,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use homeview_i18n::{tr, trf};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
@@ -105,23 +106,26 @@ impl WifiStatus {
 /// Why something to do with Wi-Fi did not work, in words for the screen.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum WifiError {
-    #[error("That password is not right for this network.")]
+    #[error("{}", tr("That password is not right for this network."))]
     WrongPassword,
-    #[error("A password for this kind of network has at least 8 characters.")]
+    #[error(
+        "{}",
+        tr("A password for this kind of network has at least 8 characters.")
+    )]
     PasswordTooShort,
-    #[error("That network could not be found. It may be out of range.")]
+    #[error("{}", tr("That network could not be found. It may be out of range."))]
     NotFound,
-    #[error("This display has no Wi-Fi radio.")]
+    #[error("{}", tr("This display has no Wi-Fi radio."))]
     NoRadio,
-    #[error("Homeview is not allowed to change the network. Install deploy/50-homeview-network.rules on the Raspberry Pi.")]
+    #[error("{}", tr("Homeview is not allowed to change the network. Install deploy/50-homeview-network.rules on the Raspberry Pi."))]
     NotAllowed,
-    #[error("The network did not answer in time. Try again.")]
+    #[error("{}", tr("The network did not answer in time. Try again."))]
     TimedOut,
-    #[error("Wi-Fi is set up in this computer's own settings. Homeview changes it only on the Raspberry Pi.")]
+    #[error("{}", tr("Wi-Fi is set up in this computer's own settings. Homeview changes it only on the Raspberry Pi."))]
     NotOnThisComputer,
-    #[error("The network service is not running on this display.")]
+    #[error("{}", tr("The network service is not running on this display."))]
     NoService,
-    #[error("The network could not be changed: {0}")]
+    #[error("{}", trf!("The network could not be changed: {reason}", reason = .0))]
     Other(String),
 }
 

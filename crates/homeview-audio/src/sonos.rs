@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context};
 use homeview_core::models::{AudioSourceKind, RgbaFrame, TransportState};
+use homeview_i18n::{tr, trf};
 use tokio::net::UdpSocket;
 use tokio::time::Instant;
 
@@ -86,14 +87,22 @@ impl fmt::Display for UpnpFault {
         if self.is_probably_grouped() {
             write!(
                 f,
-                "Sonos refused {} (UPnP error {}): the speaker is probably grouped under another speaker, which controls playback for the group",
-                self.action, self.code
+                "{}",
+                trf!(
+                    "Sonos refused {action} (UPnP error {code}): the speaker is probably grouped under another speaker, which controls playback for the group",
+                    action = self.action,
+                    code = self.code
+                )
             )
         } else {
             write!(
                 f,
-                "Sonos {} failed with UPnP error {}",
-                self.action, self.code
+                "{}",
+                trf!(
+                    "Sonos {action} failed with UPnP error {code}",
+                    action = self.action,
+                    code = self.code
+                )
             )
         }
     }
@@ -329,12 +338,19 @@ impl SonosLocalClient {
             .body(soap_envelope(service.urn, action, args))
             .send()
             .await
-            .with_context(|| format!("could not reach the Sonos speaker at {}", self.base_url))?;
+            .with_context(|| {
+                trf!(
+                    "could not reach the Sonos speaker at {url}",
+                    url = self.base_url
+                )
+            })?;
         let status = response.status();
-        let text = response
-            .text()
-            .await
-            .with_context(|| format!("Sonos {action}: the reply could not be read"))?;
+        let text = response.text().await.with_context(|| {
+            trf!(
+                "Sonos {action}: the reply could not be read",
+                action = action
+            )
+        })?;
         if status.is_success() {
             return Ok(text);
         }
@@ -346,7 +362,14 @@ impl SonosLocalClient {
                 transport_command: false,
             }
             .into()),
-            None => bail!("Sonos {action} failed: HTTP {}", status.as_u16()),
+            None => bail!(
+                "{}",
+                trf!(
+                    "Sonos {action} failed: HTTP {status}",
+                    action = action,
+                    status = status.as_u16()
+                )
+            ),
         }
     }
 
@@ -373,7 +396,8 @@ impl SonosLocalClient {
                 &[("InstanceID", "0"), ("Channel", "Master")],
             )
             .await?;
-        parse_current_volume_xml(&xml).context("Sonos GetVolume: the reply had no volume in it")
+        parse_current_volume_xml(&xml)
+            .with_context(|| tr("Sonos GetVolume: the reply had no volume in it"))
     }
 
     /// Sets the master volume. Values above 100 are treated as 100.
@@ -404,7 +428,10 @@ impl SonosLocalClient {
         match tag_text(&xml, "CurrentMute").map(str::trim) {
             Some("1") | Some("true") => Ok(true),
             Some("0") | Some("false") => Ok(false),
-            _ => Err(anyhow!("Sonos GetMute: the reply had no mute state in it")),
+            _ => Err(anyhow!(
+                "{}",
+                tr("Sonos GetMute: the reply had no mute state in it")
+            )),
         }
     }
 
@@ -485,7 +512,13 @@ fn parse_device_description(xml: &str, ip: &str) -> anyhow::Result<SonosSpeaker>
     let uuid = udn.strip_prefix("uuid:").unwrap_or(&udn).to_string();
     let room_name = text("roomName");
     if uuid.is_empty() || room_name.is_empty() {
-        bail!("the device at {ip} did not describe itself as a Sonos speaker");
+        bail!(
+            "{}",
+            trf!(
+                "the device at {ip} did not describe itself as a Sonos speaker",
+                ip = ip
+            )
+        );
     }
     Ok(SonosSpeaker {
         uuid,
@@ -501,18 +534,22 @@ async fn describe_at(base_url: &str, ip: &str) -> anyhow::Result<SonosSpeaker> {
         .timeout(HTTP_TIMEOUT)
         .send()
         .await
-        .with_context(|| format!("could not reach a Sonos speaker at {ip}"))?;
+        .with_context(|| trf!("could not reach a Sonos speaker at {ip}", ip = ip))?;
     let status = response.status();
     if !status.is_success() {
         bail!(
-            "the device at {ip} answered HTTP {} to the Sonos description request",
-            status.as_u16()
+            "{}",
+            trf!(
+                "the device at {ip} answered HTTP {status} to the Sonos description request",
+                ip = ip,
+                status = status.as_u16()
+            )
         );
     }
     let xml = response
         .text()
         .await
-        .with_context(|| format!("the description from {ip} could not be read"))?;
+        .with_context(|| trf!("the description from {ip} could not be read", ip = ip))?;
     parse_device_description(&xml, ip)
 }
 
@@ -542,9 +579,9 @@ pub fn parse_ssdp_response(response: &str) -> Option<String> {
 
 /// Finds Sonos players with SSDP, then reads each one's description for its room and model.
 pub async fn discover_speakers(timeout: Duration) -> anyhow::Result<Vec<SonosSpeaker>> {
-    let socket = UdpSocket::bind(("0.0.0.0", 0))
-        .await
-        .context("could not open a network socket to search for Sonos speakers")?;
+    let socket = UdpSocket::bind(("0.0.0.0", 0)).await.context(tr(
+        "could not open a network socket to search for Sonos speakers",
+    ))?;
     let search = format!(
         "M-SEARCH * HTTP/1.1\r\nHOST: {SSDP_ADDR}\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: {SSDP_SEARCH_TARGET}\r\n\r\n"
     );
@@ -553,7 +590,7 @@ pub async fn discover_speakers(timeout: Duration) -> anyhow::Result<Vec<SonosSpe
         socket
             .send_to(search.as_bytes(), SSDP_ADDR)
             .await
-            .context("could not send the Sonos search request")?;
+            .context(tr("could not send the Sonos search request"))?;
         if attempt == 0 {
             tokio::time::sleep(Duration::from_millis(150).min(timeout / 4)).await;
         }

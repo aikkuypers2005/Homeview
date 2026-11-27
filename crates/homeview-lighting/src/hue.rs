@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context};
 use homeview_core::models::{ColorMode, LightBackend, LightChange, LightDevice};
+use homeview_i18n::{tr, trf};
 use serde_json::{json, Map, Value};
 
 /// Philips' cloud endpoint that lists the bridges seen from this internet connection.
@@ -149,26 +150,35 @@ pub async fn discover_bridges_at(
     let http = reqwest::Client::builder()
         .timeout(timeout)
         .build()
-        .context("failed building Hue discovery client")?;
+        .context(tr("failed building Hue discovery client"))?;
     let response = http
         .get(url)
         .send()
         .await
-        .context("Hue bridge discovery request failed")?;
+        .context(tr("Hue bridge discovery request failed"))?;
     let status = response.status();
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        bail!("Hue bridge discovery is rate limited (HTTP 429); try again in a few minutes");
+        bail!(
+            "{}",
+            tr("Hue bridge discovery is rate limited (HTTP 429); try again in a few minutes")
+        );
     }
     if !status.is_success() {
-        bail!("Hue bridge discovery returned HTTP {status}");
+        bail!(
+            "{}",
+            trf!(
+                "Hue bridge discovery returned HTTP {status}",
+                status = status
+            )
+        );
     }
     let body: Value = response
         .json()
         .await
-        .context("Hue bridge discovery reply was not JSON")?;
+        .context(tr("Hue bridge discovery reply was not JSON"))?;
     let entries = body
         .as_array()
-        .ok_or_else(|| anyhow!("Hue bridge discovery reply was not a list"))?;
+        .ok_or_else(|| anyhow!("{}", tr("Hue bridge discovery reply was not a list")))?;
 
     let mut bridges: Vec<HueBridgeInfo> = Vec::new();
     for entry in entries {
@@ -201,13 +211,14 @@ pub async fn bridge_name_at(
         .get(format!("{base_url}/api/config"))
         .send()
         .await
-        .context("Hue bridge config request failed")?
+        .context(tr("Hue bridge config request failed"))?
         .error_for_status()
-        .context("Hue bridge config request was refused")?
+        .context(tr("Hue bridge config request was refused"))?
         .json()
         .await
-        .context("Hue bridge config reply was not JSON")?;
-    non_empty(config["name"].as_str()).ok_or_else(|| anyhow!("Hue bridge config reply has no name"))
+        .context(tr("Hue bridge config reply was not JSON"))?;
+    non_empty(config["name"].as_str())
+        .ok_or_else(|| anyhow!("{}", tr("Hue bridge config reply has no name")))
 }
 
 /// Why asking the bridge for an application key failed.
@@ -222,9 +233,20 @@ impl fmt::Display for HueLinkError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::LinkButtonNotPressed => {
-                write!(f, "the link button on the Hue Bridge has not been pressed")
+                write!(
+                    f,
+                    "{}",
+                    tr("the link button on the Hue Bridge has not been pressed")
+                )
             }
-            Self::Other(err) => write!(f, "could not link with the Hue Bridge: {err:#}"),
+            Self::Other(err) => write!(
+                f,
+                "{}",
+                trf!(
+                    "could not link with the Hue Bridge: {reason}",
+                    reason = format!("{err:#}")
+                )
+            ),
         }
     }
 }
@@ -262,10 +284,10 @@ pub async fn request_app_key_at(base_url: &str, device_name: &str) -> Result<Str
         .json(&body)
         .send()
         .await
-        .context("Hue link request failed")?
+        .context(tr("Hue link request failed"))?
         .json()
         .await
-        .context("Hue link reply was not JSON")?;
+        .context(tr("Hue link reply was not JSON"))?;
 
     let entries = reply.as_array().map(Vec::as_slice).unwrap_or_default();
     if let Some(key) = entries
@@ -282,13 +304,18 @@ pub async fn request_app_key_at(base_url: &str, device_name: &str) -> Result<Str
         if error["type"].as_i64() == Some(101) {
             return Err(HueLinkError::LinkButtonNotPressed);
         }
-        let description = error["description"].as_str().unwrap_or("unknown error");
+        let description = error["description"].as_str().unwrap_or(tr("unknown error"));
         return Err(HueLinkError::Other(anyhow!(
-            "bridge refused the link request: {description}"
+            "{}",
+            trf!(
+                "bridge refused the link request: {description}",
+                description = description
+            )
         )));
     }
     Err(HueLinkError::Other(anyhow!(
-        "unexpected reply to the link request"
+        "{}",
+        tr("unexpected reply to the link request")
     )))
 }
 
@@ -420,7 +447,7 @@ impl HueBridgeClient {
             let owner = light["owner"]["rid"].as_str();
             let name = non_empty(light["metadata"]["name"].as_str())
                 .or_else(|| non_empty(owner.and_then(|o| device_names.get(o).copied())))
-                .unwrap_or_else(|| "Hue light".to_string());
+                .unwrap_or_else(|| tr("Hue light").to_string());
             let room = owner
                 .and_then(|o| room_of.get(o))
                 .or_else(|| room_of.get(rid))
@@ -490,7 +517,10 @@ impl HueBridgeClient {
     pub async fn set_light(&self, id: &str, change: LightChange) -> anyhow::Result<()> {
         let rid = id.strip_prefix("hue:").unwrap_or(id);
         if !is_valid_rid(rid) {
-            bail!("not a Hue light id: {id:?}");
+            bail!(
+                "{}",
+                trf!("not a Hue light id: {id}", id = format!("{id:?}"))
+            );
         }
         let range = self
             .mirek_ranges
@@ -509,8 +539,8 @@ impl HueBridgeClient {
             .json(&body)
             .send()
             .await
-            .context("Hue light update request failed")?;
-        read_clip_reply(response, "light update").await?;
+            .context(tr("Hue light update request failed"))?;
+        read_clip_reply(response, tr("light update")).await?;
         Ok(())
     }
 
@@ -521,11 +551,11 @@ impl HueBridgeClient {
             .header(APP_KEY_HEADER, &self.app_key)
             .send()
             .await
-            .with_context(|| format!("Hue {kind} request failed"))?;
+            .with_context(|| trf!("Hue {kind} request failed", kind = kind))?;
         let mut reply = read_clip_reply(response, kind).await?;
         match reply.get_mut("data").map(Value::take) {
             Some(Value::Array(items)) => Ok(items),
-            _ => bail!("Hue {kind} reply has no data list"),
+            _ => bail!("{}", trf!("Hue {kind} reply has no data list", kind = kind)),
         }
     }
 }
@@ -569,25 +599,46 @@ async fn read_clip_reply(response: reqwest::Response, what: &str) -> anyhow::Res
     let text = response
         .text()
         .await
-        .with_context(|| format!("failed reading Hue {what} reply"))?;
+        .with_context(|| trf!("failed reading Hue {what} reply", what = what))?;
     let parsed: Option<Value> = serde_json::from_str(&text).ok();
 
     if let Some(errors) = parsed.as_ref().and_then(|v| v["errors"].as_array()) {
         if !errors.is_empty() {
             let descriptions: Vec<&str> = errors
                 .iter()
-                .map(|e| e["description"].as_str().unwrap_or("unknown error"))
+                .map(|e| e["description"].as_str().unwrap_or(tr("unknown error")))
                 .collect();
-            bail!("Hue bridge rejected {what}: {}", descriptions.join("; "));
+            bail!(
+                "{}",
+                trf!(
+                    "Hue bridge rejected {what}: {details}",
+                    what = what,
+                    details = descriptions.join("; ")
+                )
+            );
         }
     }
     if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::UNAUTHORIZED {
-        bail!("Hue bridge refused the application key (HTTP {status}) for {what}");
+        bail!(
+            "{}",
+            trf!(
+                "Hue bridge refused the application key (HTTP {status}) for {what}",
+                status = status,
+                what = what
+            )
+        );
     }
     if !status.is_success() {
-        bail!("Hue bridge returned HTTP {status} for {what}");
+        bail!(
+            "{}",
+            trf!(
+                "Hue bridge returned HTTP {status} for {what}",
+                status = status,
+                what = what
+            )
+        );
     }
-    parsed.ok_or_else(|| anyhow!("Hue {what} reply was not JSON"))
+    parsed.ok_or_else(|| anyhow!("{}", trf!("Hue {what} reply was not JSON", what = what)))
 }
 
 /// HTTP client for talking to a bridge, which presents a self-signed certificate.
@@ -596,7 +647,7 @@ fn bridge_http_client(timeout: Duration) -> anyhow::Result<reqwest::Client> {
         .danger_accept_invalid_certs(true)
         .timeout(timeout)
         .build()
-        .context("failed building Hue HTTPS client")
+        .context(tr("failed building Hue HTTPS client"))
 }
 
 fn normalize_base_url(base_url: String) -> String {

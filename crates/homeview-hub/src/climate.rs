@@ -10,6 +10,7 @@ use homeview_climate::pi_sensor::read_pi_temperature_celsius;
 use homeview_core::config::HomeviewConfig;
 use homeview_core::events::HomeEvent;
 use homeview_core::models::{HvacMode, SensorReading};
+use homeview_i18n::tr;
 
 use crate::{plain, Hub, HubMsg};
 
@@ -62,7 +63,7 @@ async fn within<T>(
 ) -> Result<T, String> {
     match tokio::time::timeout(limit, request).await {
         Ok(result) => result.map_err(|e| plain(&e)),
-        Err(_) => Err("no answer".to_string()),
+        Err(_) => Err(tr("no answer").to_string()),
     }
 }
 
@@ -208,7 +209,7 @@ impl Hub {
                 self.publish_climate();
                 if !self.climate.thermostat_failure_shown {
                     self.climate.thermostat_failure_shown = true;
-                    self.notice("Thermostat did not answer", reason);
+                    self.notice(tr("Thermostat did not answer"), reason);
                 }
             }
             ClimateMsg::SetpointSent(Ok(())) => {
@@ -224,7 +225,7 @@ impl Hub {
                     self.state.climate.api_pending_sync = false;
                     self.publish_climate();
                 }
-                self.notice("Thermostat did not take the change", reason);
+                self.notice(tr("Thermostat did not take the change"), reason);
             }
         }
     }

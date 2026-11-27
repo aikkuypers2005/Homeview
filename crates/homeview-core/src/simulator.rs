@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::Local;
+use homeview_i18n::{tr, trf};
 use tokio::sync::mpsc;
 
 use crate::accounts::{AccountStore, IntegrationApp};
@@ -384,8 +385,8 @@ pub fn spawn_simulator(
                     let app = request.app;
                     connect_sample(app, &bus, &mut state, &accounts, accounts_path.as_deref());
                     let _ = request.reply.send(PortalReply::Done {
-                        heading: "Demo".into(),
-                        detail: format!("{} is shown as connected with sample data.", app.title()),
+                        heading: tr("Demo").into(),
+                        detail: trf!("{app} is shown as connected with sample data.", app = app.title()),
                     });
                 }
                 _ = video_tick.tick(), if camera_preview || active_doorbell.is_some() => {
@@ -752,7 +753,7 @@ fn sync_snapshot_with_accounts(state: &mut HomeStateSnapshot, store: &AccountSto
         state.spotify.account_label = sp.display_name.clone();
     } else {
         state.spotify.authenticated = false;
-        state.spotify.account_label = "Not Signed In".into();
+        state.spotify.account_label = tr("Not Signed In").into();
     }
 
     if let Some(sn) = store.get(IntegrationApp::Sonos) {

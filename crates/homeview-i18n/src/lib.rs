@@ -7,6 +7,7 @@
 pub mod format;
 pub mod scanner;
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt::{self, Write as _};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -104,6 +105,10 @@ const ENGLISH_DATES: CompiledDates = CompiledDates {
 static CURRENT_INDEX: AtomicUsize = AtomicUsize::new(0);
 static REGISTRY: OnceLock<Registry> = OnceLock::new();
 
+thread_local! {
+    static THREAD_OVERRIDE: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
 #[cfg(test)]
 static TEST_OVERRIDE: std::sync::RwLock<Option<&'static CompiledLanguage>> =
     std::sync::RwLock::new(None);
@@ -187,13 +192,19 @@ fn registry() -> &'static Registry {
     })
 }
 
+fn active_index() -> usize {
+    THREAD_OVERRIDE
+        .with(|cell| cell.get())
+        .unwrap_or_else(|| CURRENT_INDEX.load(Ordering::Acquire))
+}
+
 fn with_active_language<R>(f: impl FnOnce(Option<&'static CompiledLanguage>) -> R) -> R {
     #[cfg(test)]
     if let Some(override_lang) = *TEST_OVERRIDE.read().unwrap_or_else(|e| e.into_inner()) {
         return f(Some(override_lang));
     }
 
-    let idx = CURRENT_INDEX.load(Ordering::Acquire);
+    let idx = active_index();
     if idx == 0 {
         f(None)
     } else {
@@ -216,6 +227,28 @@ pub fn set_language(code: &str) -> bool {
     true
 }
 
+/// Runs `f` with `code` active on the calling thread only, without changing the global language.
+/// Restores the previous thread-local override when `f` returns or panics.
+pub fn with_language<R>(code: &str, f: impl FnOnce() -> R) -> R {
+    let reg = registry();
+    let idx = reg
+        .infos
+        .iter()
+        .position(|info| info.code == code)
+        .unwrap_or_else(|| panic!("unknown language code \"{code}\""));
+
+    struct ResetThreadOverride(Option<usize>);
+    impl Drop for ResetThreadOverride {
+        fn drop(&mut self) {
+            THREAD_OVERRIDE.with(|cell| cell.set(self.0));
+        }
+    }
+
+    let previous = THREAD_OVERRIDE.with(|cell| cell.replace(Some(idx)));
+    let _reset = ResetThreadOverride(previous);
+    f()
+}
+
 /// Returns metadata for the active language.
 pub fn current() -> &'static LanguageInfo {
     #[cfg(test)]
@@ -223,8 +256,7 @@ pub fn current() -> &'static LanguageInfo {
         return &override_lang.info;
     }
 
-    let idx = CURRENT_INDEX.load(Ordering::Acquire);
-    &registry().infos[idx]
+    &registry().infos[active_index()]
 }
 
 /// Looks up `english` in the active language, falling back to `english` when missing.
@@ -424,6 +456,17 @@ pub fn decimal(value: f64, places: usize) -> String {
     } else {
         formatted.replace('.', mark)
     }
+}
+
+/// Returns the active language's short name for `weekday`, falling back to English.
+pub fn short_weekday(weekday: chrono::Weekday) -> &'static str {
+    with_active_language(|lang| {
+        let dates = match lang {
+            None => &ENGLISH_DATES,
+            Some(lang) => &lang.dates,
+        };
+        dates.weekdays_short[weekday.num_days_from_monday() as usize]
+    })
 }
 
 /// Formats `when` using the active language's day names, month names, and layout pattern.
@@ -808,6 +851,30 @@ decimal_mark = ","
     }
 
     #[test]
+    fn short_weekday_returns_translated_day_name_or_english_fallback() {
+        {
+            let _guard = LanguageGuard::set("en");
+            assert_eq!(short_weekday(chrono::Weekday::Mon), "Mon");
+            assert_eq!(short_weekday(chrono::Weekday::Thu), "Thu");
+            assert_eq!(short_weekday(chrono::Weekday::Sun), "Sun");
+        }
+        {
+            let _guard = LanguageGuard::set("nl");
+            assert_eq!(short_weekday(chrono::Weekday::Mon), "ma");
+            assert_eq!(short_weekday(chrono::Weekday::Thu), "do");
+            assert_eq!(short_weekday(chrono::Weekday::Sun), "zo");
+        }
+        {
+            let partial = r#"
+name = "Deutsch"
+code = "de"
+"#;
+            let _guard = LanguageGuard::from_toml("lang/de.toml", "de", partial);
+            assert_eq!(short_weekday(chrono::Weekday::Thu), "Thu");
+        }
+    }
+
+    #[test]
     fn broken_translation_files_are_refused_with_a_helpful_sentence() {
         let bad_toml = "name = \"Broken\ncode = \"de\"";
         let err = parse_single_toml("lang/de.toml", bad_toml, "de").unwrap_err();
@@ -972,6 +1039,44 @@ short_date_and_time = "{day} {month_short} {year} · {time}"
         assert_eq!(current().code, "nl");
         assert!(set_language("en"));
         assert_eq!(current().code, "en");
+    }
+
+    #[test]
+    fn with_language_applies_only_to_calling_thread_and_restores_on_panic() {
+        let _guard = LanguageGuard::set("en");
+
+        let (seen_other_thread, seen_decimal) = with_language("nl", || {
+            assert_eq!(current().code, "nl");
+            assert_eq!(decimal(20.4, 1), "20,4");
+            assert_eq!(short_weekday(chrono::Weekday::Thu), "do");
+
+            // Nested override restores back to "nl" when it exits.
+            with_language("en", || {
+                assert_eq!(current().code, "en");
+                assert_eq!(decimal(20.4, 1), "20.4");
+            });
+            assert_eq!(current().code, "nl");
+
+            // Another thread must still see the global English setting.
+            let handle = std::thread::spawn(|| (current().code, decimal(20.4, 1)));
+            handle.join().unwrap()
+        });
+
+        assert_eq!(seen_other_thread, "en");
+        assert_eq!(seen_decimal, "20.4");
+        assert_eq!(current().code, "en");
+        assert_eq!(decimal(20.4, 1), "20.4");
+
+        // A panic inside `with_language` still restores the calling thread.
+        let result = std::panic::catch_unwind(|| {
+            with_language("nl", || {
+                assert_eq!(current().code, "nl");
+                panic!("simulated failure");
+            });
+        });
+        assert!(result.is_err());
+        assert_eq!(current().code, "en");
+        assert_eq!(decimal(20.4, 1), "20.4");
     }
 
     #[test]
