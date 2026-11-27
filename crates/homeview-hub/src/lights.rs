@@ -9,6 +9,7 @@ use homeview_core::accounts::{IntegrationApp, SavedWizBulb};
 use homeview_core::events::HomeEvent;
 use homeview_core::models::{LightBackend, LightChange, LightDevice};
 use homeview_core::setup::LinkStatus;
+use homeview_i18n::{tr, trf, trn};
 use homeview_lighting::hue::HueBridgeClient;
 use homeview_lighting::wiz::{self, WizBulb, WizPilot, WIZ_UDP_PORT};
 
@@ -94,7 +95,7 @@ impl Hub {
             self.set_link(
                 IntegrationApp::PhilipsHue,
                 LinkStatus::Offline(
-                    "The key for the Hue Bridge is missing. Remove Philips Hue and set it up again."
+                    tr("The key for the Hue Bridge is missing. Remove Philips Hue and set it up again.")
                         .into(),
                 ),
             );
@@ -356,14 +357,17 @@ impl Hub {
                         self.set_link(IntegrationApp::PhilipsHue, LinkStatus::Online);
                         self.set_account_detail(
                             IntegrationApp::PhilipsHue,
-                            count_label(count, "light"),
+                            light_count_label(count),
                         );
                         self.publish_lights();
                     }
                     Err(reason) => {
                         self.set_link(
                             IntegrationApp::PhilipsHue,
-                            LinkStatus::Offline(format!("The Hue Bridge did not answer. {reason}")),
+                            LinkStatus::Offline(trf!(
+                                "The Hue Bridge did not answer. {reason}",
+                                reason = reason
+                            )),
                         );
                         for light in &mut self.lights.hue_lights {
                             light.reachable = false;
@@ -423,7 +427,7 @@ impl Hub {
                 } else if all_silent {
                     self.set_link(
                         IntegrationApp::Wiz,
-                        LinkStatus::Offline("None of the WiZ lights answered.".into()),
+                        LinkStatus::Offline(tr("None of the WiZ lights answered.").into()),
                     );
                 }
                 self.publish_lights();
@@ -437,10 +441,14 @@ impl Hub {
                         .iter()
                         .find(|l| l.id == id)
                         .map(|l| l.name.clone())
-                        .unwrap_or_else(|| "The light".into());
+                        .unwrap_or_else(|| tr("The light").into());
                     self.notice(
-                        "Light did not respond",
-                        format!("{name} could not be changed. {reason}"),
+                        tr("Light did not respond"),
+                        trf!(
+                            "{name} could not be changed. {reason}",
+                            name = name,
+                            reason = reason
+                        ),
                     );
                     // Show what the light is really doing again as soon as it is asked.
                     self.lights.settle_until.remove(&id);
@@ -524,12 +532,12 @@ fn wiz_light(bulb: &SavedWizBulb, pilot: &WizPilot) -> LightDevice {
     light
 }
 
-pub(crate) fn count_label(count: usize, noun: &str) -> String {
-    if count == 1 {
-        format!("1 {noun}")
-    } else {
-        format!("{count} {noun}s")
-    }
+pub(crate) fn light_count_label(count: usize) -> String {
+    trn!(count, "{n} light", "{n} lights")
+}
+
+pub(crate) fn device_count_label(count: usize) -> String {
+    trn!(count, "{n} device", "{n} devices")
 }
 
 #[cfg(test)]

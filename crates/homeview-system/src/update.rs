@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::{NaiveDateTime, Timelike};
+use homeview_i18n::{tr, trf};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -36,33 +37,52 @@ pub const AUTOMATIC_BY_DEFAULT: bool = false;
 /// Why an update could not be checked for, fetched or installed, in words for the screen.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum UpdateError {
-    #[error("This copy of Homeview does not know where its updates come from.")]
+    #[error(
+        "{}",
+        tr("This copy of Homeview does not know where its updates come from.")
+    )]
     NotSetUp,
-    #[error("GitHub could not be reached. Check the network and try again.")]
+    #[error(
+        "{}",
+        tr("GitHub could not be reached. Check the network and try again.")
+    )]
     Unreachable,
-    #[error("GitHub has no public project by the name Homeview was given for its updates.")]
+    #[error(
+        "{}",
+        tr("GitHub has no public project by the name Homeview was given for its updates.")
+    )]
     NoSuchProject,
-    #[error("GitHub is not answering this network for the moment. Try again in an hour.")]
+    #[error(
+        "{}",
+        tr("GitHub is not answering this network for the moment. Try again in an hour.")
+    )]
     AskedTooOften,
-    #[error("GitHub answered in a way Homeview did not understand.")]
+    #[error("{}", tr("GitHub answered in a way Homeview did not understand."))]
     BadAnswer,
-    #[error("This release has no version for this kind of device.")]
+    #[error("{}", tr("This release has no version for this kind of device."))]
     NoBuildForThisDevice,
-    #[error("The download stopped before it was complete. Try again.")]
+    #[error("{}", tr("The download stopped before it was complete. Try again."))]
     DownloadIncomplete,
-    #[error("The download does not match its checksum, so it was not installed.")]
+    #[error(
+        "{}",
+        tr("The download does not match its checksum, so it was not installed.")
+    )]
     ChecksumMismatch,
-    #[error("This copy of Homeview was built without a signing key, so it cannot check an update and will not install one.")]
+    #[error("{}", tr("This copy of Homeview was built without a signing key, so it cannot check an update and will not install one."))]
     KeyNotSetUp,
-    #[error("This release is not signed, so it was not installed.")]
+    #[error("{}", tr("This release is not signed, so it was not installed."))]
     SignatureMissing,
-    #[error("This release is not signed with your key, so it was not installed.")]
+    #[error(
+        "{}",
+        tr("This release is not signed with your key, so it was not installed.")
+    )]
     SignatureWrong,
     #[error(
-        "Updates are installed on the Raspberry Pi. This computer runs the version you build."
+        "{}",
+        tr("Updates are installed on the Raspberry Pi. This computer runs the version you build.")
     )]
     NotOnThisComputer,
-    #[error("The update could not be written to disk: {0}")]
+    #[error("{}", trf!("The update could not be written to disk: {reason}", reason = .0))]
     Disk(String),
 }
 

@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use homeview_i18n::{tr, tr_as};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -127,8 +128,10 @@ button{width:100%;padding:15px;font-size:17px;font-weight:600;border:0;border-ra
 .problem{background:#3a1512;color:#ff9f95;padding:14px 16px;border-radius:14px;margin:0 0 22px}";
 
 fn page(title: &str, body: &str) -> String {
+    let lang = escape(homeview_i18n::current().code);
+    let title = escape(title);
     format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+        "<!doctype html><html lang=\"{lang}\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
          <title>{title}</title>{icon}<style>{STYLE}</style></head>\
          <body><div class=\"wrap\">{header}{body}</div></body></html>",
@@ -142,11 +145,11 @@ fn form(page_state: &Page) -> String {
     for (index, network) in page_state.networks.iter().enumerate() {
         let name = escape(&network.name);
         let checked = if index == 0 { " checked" } else { "" };
-        let lock = if network.secured {
-            "Password needed"
+        let lock = escape(if network.secured {
+            tr("Password needed")
         } else {
-            "Open"
-        };
+            tr_as("wifi", "Open")
+        });
         networks.push_str(&format!(
             "<label class=\"net\"><input type=\"radio\" name=\"network\" value=\"{name}\"{checked}>\
              <span>{name}</span><small>{lock}</small></label>"
@@ -157,15 +160,23 @@ fn form(page_state: &Page) -> String {
         .as_ref()
         .map(|problem| format!("<div class=\"problem\">{}</div>", escape(problem)))
         .unwrap_or_default();
+    let title = tr("Wi-Fi for Homeview");
+    let heading = escape(title);
+    let intro = escape(tr(
+        "Choose the network the display should use and type its password.",
+    ));
+    let other_placeholder = escape(tr("Or type a network name"));
+    let password_placeholder = escape(tr("Password"));
+    let join_label = escape(tr("Join"));
     page(
-        "Wi-Fi for Homeview",
+        title,
         &format!(
-            "<h1>Wi-Fi for Homeview</h1><p>Choose the network the display should use and type its password.</p>\
+            "<h1>{heading}</h1><p>{intro}</p>\
              {problem}<form method=\"post\" action=\"/join\"><input type=\"hidden\" name=\"code\" value=\"{code}\">\
              <div class=\"group\">{networks}</div>\
-             <input type=\"text\" name=\"other\" placeholder=\"Or type a network name\" autocapitalize=\"off\" autocorrect=\"off\">\
-             <input type=\"password\" name=\"password\" placeholder=\"Password\" autocapitalize=\"off\" autocorrect=\"off\">\
-             <button type=\"submit\">Join</button></form>",
+             <input type=\"text\" name=\"other\" placeholder=\"{other_placeholder}\" autocapitalize=\"off\" autocorrect=\"off\">\
+             <input type=\"password\" name=\"password\" placeholder=\"{password_placeholder}\" autocapitalize=\"off\" autocorrect=\"off\">\
+             <button type=\"submit\">{join_label}</button></form>",
             code = escape(&page_state.code),
         ),
     )
@@ -185,8 +196,8 @@ pub fn respond(page_state: &mut Page, request: &Request) -> (u16, String, Option
         return (
             403,
             message(
-                "Page Closed",
-                "Too many wrong codes. Open the card on the display again for a new code.",
+                tr("Page Closed"),
+                tr("Too many wrong codes. Open the card on the display again for a new code."),
             ),
             None,
         );
@@ -196,8 +207,8 @@ pub fn respond(page_state: &mut Page, request: &Request) -> (u16, String, Option
         return (
             403,
             message(
-                "Scan the Code Again",
-                "This page needs the code from the display. Scan the QR code on the display.",
+                tr("Scan the Code Again"),
+                tr("This page needs the code from the display. Scan the QR code on the display."),
             ),
             None,
         );
@@ -219,7 +230,7 @@ pub fn respond(page_state: &mut Page, request: &Request) -> (u16, String, Option
                 typed
             };
             if name.is_empty() {
-                page_state.problem = Some("Choose a network or type its name.".to_string());
+                page_state.problem = Some(tr("Choose a network or type its name.").to_string());
                 return (200, form(page_state), None);
             }
             // A password is sent exactly as typed, spaces included.
@@ -232,8 +243,8 @@ pub fn respond(page_state: &mut Page, request: &Request) -> (u16, String, Option
             (
                 200,
                 message(
-                    "Joining…",
-                    "Look at the display. If it could not join, the display says why and you can scan again.",
+                    tr("Joining…"),
+                    tr("Look at the display. If it could not join, the display says why and you can scan again."),
                 ),
                 Some(JoinRequest {
                     name: name.to_string(),
@@ -244,7 +255,7 @@ pub fn respond(page_state: &mut Page, request: &Request) -> (u16, String, Option
         }
         _ => (
             404,
-            message("Not Found", "There is nothing at this address."),
+            message(tr("Not Found"), tr("There is nothing at this address.")),
             None,
         ),
     }
@@ -364,24 +375,40 @@ mod tests {
     #[test]
     #[ignore = "writes files for looking at"]
     fn the_page_written_out_for_looking_at() {
+        struct ResetLang;
+        impl Drop for ResetLang {
+            fn drop(&mut self) {
+                homeview_i18n::set_language("en");
+            }
+        }
+        let _reset = ResetLang;
+
         let folder =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/phone_pages");
         std::fs::create_dir_all(&folder).unwrap();
-        let mut page_state = Page::new("123456".into(), networks());
-        let (_, form, _) = respond(&mut page_state, &request("GET", "/?code=123456", ""));
-        std::fs::write(folder.join("wifi.html"), form).unwrap();
-        page_state.problem = Some("That password is not right for this network.".into());
-        let (_, again, _) = respond(&mut page_state, &request("GET", "/?code=123456", ""));
-        std::fs::write(folder.join("wifi_problem.html"), again).unwrap();
-        let (_, joining, _) = respond(
-            &mut page_state,
-            &request(
-                "POST",
-                "/join",
-                "code=123456&network=Kuypers+Home&other=&password=sample-password",
-            ),
-        );
-        std::fs::write(folder.join("wifi_joining.html"), joining).unwrap();
+
+        let write_pages = |suffix: &str| {
+            let mut page_state = Page::new("123456".into(), networks());
+            let (_, form, _) = respond(&mut page_state, &request("GET", "/?code=123456", ""));
+            std::fs::write(folder.join(format!("wifi{suffix}.html")), form).unwrap();
+            page_state.problem = Some(crate::wifi::WifiError::WrongPassword.to_string());
+            let (_, again, _) = respond(&mut page_state, &request("GET", "/?code=123456", ""));
+            std::fs::write(folder.join(format!("wifi_problem{suffix}.html")), again).unwrap();
+            let (_, joining, _) = respond(
+                &mut page_state,
+                &request(
+                    "POST",
+                    "/join",
+                    "code=123456&network=Kuypers+Home&other=&password=sample-password",
+                ),
+            );
+            std::fs::write(folder.join(format!("wifi_joining{suffix}.html")), joining).unwrap();
+        };
+
+        homeview_i18n::set_language("en");
+        write_pages("");
+        assert!(homeview_i18n::set_language("nl"));
+        write_pages("_nl");
     }
 
     #[test]

@@ -6,6 +6,7 @@ use std::fmt;
 use std::time::Duration;
 
 use futures::{Sink, SinkExt, Stream, StreamExt};
+use homeview_i18n::{tr, trf};
 use serde::de::{Deserializer, SeqAccess, Visitor};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -358,22 +359,25 @@ fn video_codec(metadata: Option<&Value>) -> Option<VideoCodec> {
 /// Turns one of the helper's error codes into a sentence fit to show a person.
 fn describe_error(code: &str) -> String {
     match code {
-        "device_not_found" => "The Eufy helper does not know this camera.".to_string(),
+        "device_not_found" => tr("The Eufy helper does not know this camera.").to_string(),
         "station_not_found" => {
-            "The Eufy helper does not know this camera's base station.".to_string()
+            tr("The Eufy helper does not know this camera's base station.").to_string()
         }
         "station_not_connected" | "station_connection_timeout" => {
-            "The camera's base station did not answer.".to_string()
+            tr("The camera's base station did not answer.").to_string()
         }
-        "device_not_supported" => "This device does not support live video.".to_string(),
-        "device_livestream_already_running" => "The live view is already running.".to_string(),
-        "device_livestream_not_running" => "The live view is not running.".to_string(),
+        "device_not_supported" => tr("This device does not support live video.").to_string(),
+        "device_livestream_already_running" => tr("The live view is already running.").to_string(),
+        "device_livestream_not_running" => tr("The live view is not running.").to_string(),
         "schema_incompatible" => {
-            "The Eufy helper does not support this protocol version.".to_string()
+            tr("The Eufy helper does not support this protocol version.").to_string()
         }
-        "unknown_command" => "The Eufy helper does not know this command.".to_string(),
-        "unknown_error" | "" => "The Eufy helper reported an unknown error.".to_string(),
-        other => format!("The Eufy helper refused the command ({other})."),
+        "unknown_command" => tr("The Eufy helper does not know this command.").to_string(),
+        "unknown_error" | "" => tr("The Eufy helper reported an unknown error.").to_string(),
+        other => trf!(
+            "The Eufy helper refused the command ({other}).",
+            other = other
+        ),
     }
 }
 
@@ -519,9 +523,9 @@ impl Session {
                 self.listening = true;
                 self.on_state(message.result.as_ref().unwrap_or(&Value::Null), out);
             }
-            Pending::SetSchema | Pending::StartListening => out.push(Output::Fatal(format!(
-                "The Eufy helper refused to start: {}",
-                describe_error(&code)
+            Pending::SetSchema | Pending::StartListening => out.push(Output::Fatal(trf!(
+                "The Eufy helper refused to start: {reason}",
+                reason = describe_error(&code)
             ))),
             Pending::Properties { serial } => {
                 let properties = message
@@ -555,9 +559,9 @@ impl Session {
         self.announced = false;
 
         if !driver_connected(result) {
-            out.push(attention(
+            out.push(attention(tr(
                 "The Eufy helper is running but is not logged in to Eufy.",
-            ));
+            )));
             return;
         }
 
@@ -616,12 +620,12 @@ impl Session {
     fn on_event(&mut self, event: IncomingEvent, out: &mut Vec<Output>) {
         let state = event.state.as_ref().and_then(Value::as_bool);
         match (event.source.as_str(), event.event.as_str()) {
-            ("driver", "captcha request") => out.push(attention(
+            ("driver", "captcha request") => out.push(attention(tr(
                 "Eufy is asking for a captcha before the helper can log in.",
-            )),
-            ("driver", "verify code") => out.push(attention(
+            ))),
+            ("driver", "verify code") => out.push(attention(tr(
                 "Eufy is asking for a verification code before the helper can log in.",
-            )),
+            ))),
             ("driver", "connection error") => {
                 // A JavaScript Error usually serialises to `{}`, so the detail is often missing.
                 let detail = event
@@ -630,13 +634,18 @@ impl Session {
                     .and_then(|error| error.get("message"))
                     .and_then(Value::as_str);
                 out.push(attention(&match detail {
-                    Some(detail) => format!("The Eufy helper could not log in to Eufy: {detail}"),
-                    None => "The Eufy helper could not log in to Eufy.".to_string(),
+                    Some(detail) => {
+                        trf!(
+                            "The Eufy helper could not log in to Eufy: {detail}",
+                            detail = detail
+                        )
+                    }
+                    None => tr("The Eufy helper could not log in to Eufy.").to_string(),
                 }));
             }
-            ("driver", "disconnected") => {
-                out.push(attention("The Eufy helper lost its connection to Eufy."))
-            }
+            ("driver", "disconnected") => out.push(attention(tr(
+                "The Eufy helper lost its connection to Eufy.",
+            ))),
             ("driver", "connected") => {
                 if self.listening {
                     out.push(self.start_listening());
@@ -744,7 +753,7 @@ fn not_connected(serial: &str) -> EufyEvent {
     EufyEvent::CommandFailed {
         command: START_LIVESTREAM.to_string(),
         serial: serial.to_string(),
-        message: "The Eufy helper is not connected.".to_string(),
+        message: tr("The Eufy helper is not connected.").to_string(),
     }
 }
 
@@ -833,10 +842,14 @@ async fn run_connection(
             result = &mut connecting => match result {
                 Ok(Ok((socket, _))) => break socket,
                 Ok(Err(err)) => {
-                    return End::Lost(format!("Could not reach the Eufy helper at {url}: {err}"))
+                    return End::Lost(trf!(
+                        "Could not reach the Eufy helper at {url}: {err}",
+                        url = url,
+                        err = err
+                    ))
                 }
                 Err(_) => {
-                    return End::Lost(format!("The Eufy helper at {url} did not answer."))
+                    return End::Lost(trf!("The Eufy helper at {url} did not answer.", url = url))
                 }
             },
             command = inbox.next() => {
@@ -882,11 +895,14 @@ where
             message = stream.next() => match message {
                 Some(Ok(Message::Text(text))) => session.handle_text(&text),
                 Some(Ok(Message::Close(_))) | None => {
-                    return End::Lost("The Eufy helper closed the connection.".to_string())
+                    return End::Lost(tr("The Eufy helper closed the connection.").to_string())
                 }
                 Some(Ok(_)) => Vec::new(),
                 Some(Err(err)) => {
-                    return End::Lost(format!("The connection to the Eufy helper failed: {err}"))
+                    return End::Lost(trf!(
+                        "The connection to the Eufy helper failed: {err}",
+                        err = err
+                    ))
                 }
             },
             command = inbox.next() => match command {
@@ -895,7 +911,7 @@ where
                 Command::Stop(serial) => session.livestream_command(STOP_LIVESTREAM, &serial),
             },
             _ = &mut deadline, if !session.listening => {
-                return End::Lost("The Eufy helper did not answer in time.".to_string())
+                return End::Lost(tr("The Eufy helper did not answer in time.").to_string())
             }
             _ = events.closed() => return End::Stop,
         };
@@ -903,8 +919,9 @@ where
             match output {
                 Output::Send(text) => {
                     if let Err(err) = sink.send(Message::Text(text)).await {
-                        return End::Lost(format!(
-                            "The connection to the Eufy helper failed: {err}"
+                        return End::Lost(trf!(
+                            "The connection to the Eufy helper failed: {err}",
+                            err = err
                         ));
                     }
                 }
