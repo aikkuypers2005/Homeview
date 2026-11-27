@@ -10,7 +10,7 @@ use crate::accounts::{SystemPreferences, TextSize};
 use crate::weather::SavedLocation;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(from = "RawPersistedPrefs")]
+#[serde(default)]
 pub struct PersistedPrefs {
     pub system: SystemPreferences,
     pub reduce_motion: bool,
@@ -27,57 +27,12 @@ pub struct PersistedPrefs {
     pub update_asked: Option<String>,
     /// The temperature sensor chosen in Settings, by its serial.
     pub room_sensor: Option<String>,
-    /// Whether the first-start Setup Assistant has finished. Left absent (`None`) in files
-    /// written before the assistant existed so existing displays are not treated as brand new.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Whether the first-start Setup Assistant has been finished. Files written before the
+    /// assistant existed do not have it, and that absence is what tells a display that was
+    /// already in use from a new one, so it must never be filled in by default.
     pub setup_done: Option<bool>,
-    /// Language code chosen for the display (for example `"nl"`), or `None` when not set yet.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// The language the display speaks, as a code such as "nl"; `None` until one is chosen.
     pub language: Option<String>,
-}
-
-/// On-disk shape used when reading preferences so older files with the boolean `large_text`
-/// flag upgrade cleanly to the three-step `text_size`.
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct RawPersistedPrefs {
-    system: SystemPreferences,
-    reduce_motion: bool,
-    high_contrast: bool,
-    text_size: Option<TextSize>,
-    large_text: bool,
-    weather_cities: Vec<SavedLocation>,
-    active_city: Option<String>,
-    automatic_updates: homeview_system::update::AutomaticUpdates,
-    update_first_seen: Option<(String, String)>,
-    update_asked: Option<String>,
-    room_sensor: Option<String>,
-    setup_done: Option<bool>,
-    language: Option<String>,
-}
-
-impl From<RawPersistedPrefs> for PersistedPrefs {
-    fn from(raw: RawPersistedPrefs) -> Self {
-        let text_size = raw.text_size.unwrap_or(if raw.large_text {
-            TextSize::Large
-        } else {
-            TextSize::Default
-        });
-        Self {
-            system: raw.system,
-            reduce_motion: raw.reduce_motion,
-            high_contrast: raw.high_contrast,
-            text_size,
-            weather_cities: raw.weather_cities,
-            active_city: raw.active_city,
-            automatic_updates: raw.automatic_updates,
-            update_first_seen: raw.update_first_seen,
-            update_asked: raw.update_asked,
-            room_sensor: raw.room_sensor,
-            setup_done: raw.setup_done,
-            language: raw.language,
-        }
-    }
 }
 
 impl PersistedPrefs {
@@ -90,7 +45,7 @@ impl PersistedPrefs {
         }
         let parsed = std::fs::read_to_string(path)
             .with_context(|| format!("reading {}", path.display()))
-            .and_then(|raw| serde_json::from_str::<Self>(&raw).context("parsing preferences JSON"));
+            .and_then(|raw| Self::parse(&raw));
         match parsed {
             Ok(prefs) => prefs,
             Err(err) => {
@@ -102,6 +57,25 @@ impl PersistedPrefs {
                 Self::default()
             }
         }
+    }
+
+    /// Reads the text of a settings file, including one written by an older version.
+    ///
+    /// Older versions had a single Larger Text switch, saved as `large_text`. When a file has
+    /// that and no `text_size` yet, the switch being on becomes the largest of the three sizes.
+    pub fn parse(raw: &str) -> anyhow::Result<Self> {
+        let mut value: serde_json::Value =
+            serde_json::from_str(raw).context("parsing preferences JSON")?;
+        if let Some(fields) = value.as_object_mut() {
+            let was_large = fields.remove("large_text").and_then(|old| old.as_bool());
+            if !fields.contains_key("text_size") && was_large == Some(true) {
+                fields.insert(
+                    "text_size".to_string(),
+                    serde_json::to_value(TextSize::Large)?,
+                );
+            }
+        }
+        serde_json::from_value(value).context("parsing preferences JSON")
     }
 
     /// Writes to a temporary file first so a power cut cannot leave a half-written file behind.
@@ -122,35 +96,82 @@ impl PersistedPrefs {
 mod tests {
     use super::*;
 
+    /// A settings file as the version before Text Size wrote it.
+    const OLDER_FILE: &str = r#"{
+      "system": {
+        "device_name": "Living Room Homeview",
+        "temp_unit": "Celsius",
+        "use_24h_time": true,
+        "chime_enabled": true,
+        "chime_volume_percent": 85,
+        "brightness_percent": 70,
+        "idle_dim_seconds": 300,
+        "graphics": "Automatic"
+      },
+      "reduce_motion": true,
+      "high_contrast": false,
+      "large_text": true,
+      "weather_cities": [
+        {
+          "name": "Amsterdam",
+          "region_or_country": "Netherlands",
+          "latitude": 52.3676,
+          "longitude": 4.9041,
+          "is_current_location": true
+        }
+      ],
+      "active_city": "Amsterdam",
+      "update_first_seen": null,
+      "update_asked": null,
+      "room_sensor": null
+    }"#;
+
     #[test]
-    fn older_settings_file_with_large_text_true_loads_as_large_and_leaves_new_fields_unset() {
-        let older_json = r#"{
-            "reduce_motion": true,
-            "high_contrast": false,
-            "large_text": true,
-            "active_city": "Amsterdam"
-        }"#;
-        let prefs: PersistedPrefs = serde_json::from_str(older_json).expect("parse older prefs");
+    fn an_older_file_with_larger_text_on_reads_as_large_and_leaves_the_new_settings_unset() {
+        let prefs = PersistedPrefs::parse(OLDER_FILE).expect("parse older prefs");
         assert!(prefs.reduce_motion);
+        assert_eq!(prefs.system.brightness_percent, 70);
         assert_eq!(prefs.text_size, TextSize::Large);
         assert_eq!(prefs.setup_done, None);
         assert_eq!(prefs.language, None);
+        // Cities saved before the time zone and country were kept still load.
+        assert_eq!(prefs.weather_cities[0].name, "Amsterdam");
+        assert_eq!(prefs.weather_cities[0].time_zone, None);
     }
 
     #[test]
-    fn older_settings_file_with_large_text_false_loads_as_default() {
-        let older_json = r#"{ "large_text": false }"#;
-        let prefs: PersistedPrefs = serde_json::from_str(older_json).expect("parse older prefs");
+    fn an_older_file_with_larger_text_off_reads_as_the_default_size() {
+        let off = OLDER_FILE.replace(r#""large_text": true"#, r#""large_text": false"#);
+        let prefs = PersistedPrefs::parse(&off).expect("parse older prefs");
         assert_eq!(prefs.text_size, TextSize::Default);
         assert_eq!(prefs.setup_done, None);
         assert_eq!(prefs.language, None);
     }
 
     #[test]
-    fn explicit_text_size_wins_over_legacy_large_text_flag() {
-        let mixed_json = r#"{ "large_text": true, "text_size": "Medium" }"#;
-        let prefs: PersistedPrefs = serde_json::from_str(mixed_json).expect("parse mixed prefs");
+    fn a_saved_text_size_wins_over_the_old_switch() {
+        let mixed = r#"{ "large_text": true, "text_size": "Medium" }"#;
+        let prefs = PersistedPrefs::parse(mixed).expect("parse mixed prefs");
         assert_eq!(prefs.text_size, TextSize::Medium);
+    }
+
+    #[test]
+    fn an_older_file_on_disk_is_upgraded_and_saved_without_the_old_switch() {
+        let dir =
+            std::env::temp_dir().join(format!("homeview-prefs-older-test-{}", std::process::id()));
+        let path = dir.join("preferences.json");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("make test folder");
+        std::fs::write(&path, OLDER_FILE).expect("write older file");
+
+        let loaded = PersistedPrefs::load(&path);
+        assert_eq!(loaded.text_size, TextSize::Large);
+        loaded.save(&path).expect("save upgraded prefs");
+        let written = std::fs::read_to_string(&path).expect("read saved file");
+        assert!(!written.contains("large_text"), "{written}");
+        assert_eq!(PersistedPrefs::load(&path), loaded);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -173,9 +194,7 @@ mod tests {
             };
             prefs.save(&path).expect("save prefs");
             let loaded = PersistedPrefs::load(&path);
-            assert_eq!(loaded.text_size, size);
-            assert_eq!(loaded.setup_done, setup_done);
-            assert_eq!(loaded.language, language);
+            assert_eq!(loaded, prefs);
         }
 
         let _ = std::fs::remove_dir_all(&dir);

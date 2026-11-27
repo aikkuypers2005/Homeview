@@ -63,6 +63,8 @@ pub enum TimeZoneError {
     NotOnThisComputer,
     #[error("That is not a valid time zone name.")]
     InvalidName,
+    #[error("This display does not know that time zone.")]
+    Unknown,
     #[error("Homeview is not allowed to change the time zone. Install deploy/50-homeview-time.rules on the Raspberry Pi.")]
     NotAllowed,
     #[error("The time zone could not be changed: {0}")]
@@ -98,8 +100,11 @@ fn explain_time_zone_error(printed: &str) -> TimeZoneError {
         || text.contains("permission")
     {
         TimeZoneError::NotAllowed
-    } else if text.contains("invalid time zone") {
-        TimeZoneError::InvalidName
+    } else if text.contains("time zone")
+        && (text.contains("invalid") || text.contains("not installed"))
+    {
+        // A well-formed name the Pi has no entry for: "Invalid or not installed time zone".
+        TimeZoneError::Unknown
     } else {
         TimeZoneError::Other(
             printed
@@ -216,8 +221,10 @@ mod tests {
             TimeZoneError::NotAllowed
         );
         assert_eq!(
-            explain_time_zone_error("Failed to set time zone: Invalid time zone 'Mars/Olympus'"),
-            TimeZoneError::InvalidName
+            explain_time_zone_error(
+                "Failed to set time zone: Invalid or not installed time zone 'Mars/Olympus'"
+            ),
+            TimeZoneError::Unknown
         );
         assert_eq!(
             explain_time_zone_error("Failed to connect to bus: No such file\nmore"),

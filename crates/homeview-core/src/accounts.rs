@@ -359,7 +359,7 @@ pub enum GraphicsLevel {
     Reduced,
 }
 
-/// How large text is drawn across the display.
+/// How large text is drawn everywhere on the display (Settings > General > Text Size).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TextSize {
     #[default]
@@ -369,7 +369,7 @@ pub enum TextSize {
 }
 
 impl TextSize {
-    /// Multiplier applied to base font sizes.
+    /// What every text size is multiplied by. Large matches the old Larger Text switch.
     pub fn scale(self) -> f32 {
         match self {
             Self::Default => 1.0,

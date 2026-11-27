@@ -93,8 +93,12 @@ pub struct SavedLocation {
     pub latitude: f64,
     pub longitude: f64,
     pub is_current_location: bool,
+    /// The place's time zone as Open-Meteo names it ("Europe/Amsterdam"). Cities saved
+    /// before this was kept have none.
     #[serde(default)]
     pub time_zone: Option<String>,
+    /// The two-letter country code ("NL"), for choosing units and clock format. Cities saved
+    /// before this was kept have none.
     #[serde(default)]
     pub country_code: Option<String>,
 }

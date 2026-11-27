@@ -314,6 +314,12 @@ pub struct HomeviewApp {
     sys: SystemUi,
     /// Last preferences written to disk, to detect changes worth saving.
     persisted: PersistedPrefs,
+    /// Whether the Setup Assistant has been finished, exactly as loaded (`None` for a file
+    /// from before the assistant). Kept here rather than read from `persisted`, which only
+    /// records what was last written, so a change made here is noticed and saved.
+    setup_done: Option<bool>,
+    /// The chosen language code, exactly as loaded, kept here for the same reason.
+    language: Option<String>,
     /// False until the weather service has reported its city list for the first time.
     weather_synced: bool,
     flags: RunFlags,
@@ -518,6 +524,8 @@ impl HomeviewApp {
                 text_size: persisted.text_size,
                 ..UiAccessSettings::default()
             },
+            setup_done: persisted.setup_done,
+            language: persisted.language.clone(),
             persisted,
             weather_synced: false,
             osk_enabled: flags.osk.unwrap_or(cfg!(target_os = "linux")) || flags.script.is_some(),
@@ -773,8 +781,8 @@ impl HomeviewApp {
             update_first_seen: self.sys.first_seen.clone(),
             update_asked: self.sys.asked.clone(),
             room_sensor: self.sys.room_sensor.clone(),
-            setup_done: self.persisted.setup_done,
-            language: self.persisted.language.clone(),
+            setup_done: self.setup_done,
+            language: self.language.clone(),
         }
     }
 

@@ -168,6 +168,7 @@ impl WeatherServiceHandle {
         let _ = self.tx.send(WeatherCmd::RemoveCity(name));
     }
 
+    /// Searches for places matching `query`, with names in `language` (a code such as "en").
     pub fn search_city(&self, query: String, language: &str) {
         let _ = self.tx.send(WeatherCmd::SearchCity {
             query,
@@ -247,6 +248,8 @@ pub async fn fetch_open_meteo_report(
     parse_open_meteo_json(&raw, location, saved_locations)
 }
 
+/// Makes typed text safe to put in a web address: letters and digits stay, spaces become
+/// `+`, everything else (accents included) is written as `%` and its byte value.
 fn percent_encode_query(value: &str) -> String {
     value
         .bytes()
@@ -258,6 +261,8 @@ fn percent_encode_query(value: &str) -> String {
         .collect()
 }
 
+/// The place-search address. `language` (a code such as "nl") decides the language the
+/// city and country names come back in; an empty one falls back to English.
 fn city_search_url(query: &str, language: &str) -> String {
     let encoded_query = percent_encode_query(query);
     let lang = if language.trim().is_empty() {
@@ -271,6 +276,7 @@ fn city_search_url(query: &str, language: &str) -> String {
     )
 }
 
+/// Asks Open-Meteo for up to five places matching `query`, named in `language`.
 pub async fn search_open_meteo_cities(
     http: &reqwest::Client,
     query: &str,
@@ -289,6 +295,8 @@ pub async fn search_open_meteo_cities(
     parse_open_meteo_city_search(&raw)
 }
 
+/// Reads Open-Meteo's place-search answer, keeping each place's time zone and country code
+/// so a city chosen during setup can also set the clock and the units.
 pub fn parse_open_meteo_city_search(raw: &str) -> anyhow::Result<Vec<SavedLocation>> {
     let resp: GeoSearchResponse =
         serde_json::from_str(raw).context("invalid Open-Meteo city search JSON")?;

@@ -254,6 +254,7 @@ impl HomeviewApp {
                 self.sys.note_offer();
             }
             SystemEvent::PowerFailed(error) => self.tell("That Did Not Work", error.to_string()),
+            // Nothing asks for a time zone yet; the Setup Assistant will show the outcome.
             SystemEvent::TimeZoneSet(_) => {}
             SystemEvent::TimeZoneFailed(error) => {
                 tracing::warn!("Could not set time zone: {error}");

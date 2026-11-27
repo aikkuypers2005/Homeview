@@ -162,6 +162,7 @@ pub enum SystemCommand {
     /// The outcome of the last update has been shown.
     OutcomeSeen,
     Power(PowerAction),
+    /// Set the Raspberry Pi's time zone, by its name ("Europe/Amsterdam").
     SetTimeZone(String),
 }
 
@@ -179,6 +180,7 @@ pub enum SystemEvent {
     PhonePage(Option<String>),
     Updates(UpdateStatus),
     PowerFailed(PowerError),
+    /// The time zone is now the one named.
     TimeZoneSet(String),
     TimeZoneFailed(TimeZoneError),
 }
@@ -450,6 +452,7 @@ impl Worker {
                 }
             }
             SystemCommand::SetTimeZone(name) => {
+                // Checked here too, so the sample home refuses the same names the Pi would.
                 if !device::valid_time_zone(&name) {
                     (self.emit)(SystemEvent::TimeZoneFailed(TimeZoneError::InvalidName));
                     return;
