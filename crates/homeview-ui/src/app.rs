@@ -285,6 +285,11 @@ pub struct SmokeTestPlan {
     pub started: bool,
     /// The stage put a doorbell alert on screen itself; the sample home must not clear it.
     pub holds_doorbell: bool,
+    /// The window size the stage asked for: the picture waits until the app has been told the
+    /// window has it (a resize arrives some frames later, and not always after the same number).
+    pub wanted_size: Option<iced::Size>,
+    /// The frame by which the size must have arrived; after it the picture is taken anyway.
+    pub size_deadline: u64,
 }
 
 pub struct HomeviewApp {
@@ -2010,9 +2015,11 @@ impl HomeviewApp {
                 set_weather(self, 0, 14);
             }
             "home_1080p" => {
-                self.smoke_test.wait_until_frame = self.frame_count + 30;
+                let size = iced::Size::new(1920.0, 1080.0);
+                self.smoke_test.wanted_size = Some(size);
+                self.smoke_test.size_deadline = self.frame_count + SIZE_DEADLINE_FRAMES;
                 return iced::window::get_latest()
-                    .and_then(|id| iced::window::resize(id, iced::Size::new(1920.0, 1080.0)));
+                    .and_then(move |id| iced::window::resize(id, size));
             }
             "weather_1080p" => set_weather(self, 0, 14),
             "keyboard_weather" => {
@@ -2049,6 +2056,26 @@ impl HomeviewApp {
         }
         if self.frame_count < self.smoke_test.wait_until_frame {
             return Task::none();
+        }
+        if let Some(size) = self.smoke_test.wanted_size {
+            if self.viewport == size {
+                // The size has arrived: a few frames for the screen to be laid out and drawn
+                // at it, then the picture.
+                self.smoke_test.wanted_size = None;
+                self.smoke_test.wait_until_frame = self.frame_count + SIZE_SETTLE_FRAMES;
+                return Task::none();
+            }
+            if self.frame_count < self.smoke_test.size_deadline {
+                return Task::none();
+            }
+            tracing::warn!(
+                "The window did not reach {}x{} in time (it is {}x{}); taking the picture anyway",
+                size.width,
+                size.height,
+                self.viewport.width,
+                self.viewport.height
+            );
+            self.smoke_test.wanted_size = None;
         }
         // One capture per stage: do not ask again while this one is being written.
         self.smoke_test.wait_until_frame = u64::MAX;
@@ -2597,6 +2624,11 @@ const CAPTURE_AFTER: Duration = Duration::from_secs(5);
 const TOAST_VISIBLE: Duration = Duration::from_secs(6);
 /// `--bench` starts a transition this often: long enough for each to finish.
 const BENCH_BEAT: Duration = Duration::from_millis(1400);
+
+/// Screenshot runs: how many clock ticks a stage that resizes the window waits at most for the
+/// new size to arrive, and how many it then gives the screen to be drawn at that size.
+const SIZE_DEADLINE_FRAMES: u64 = 240;
+const SIZE_SETTLE_FRAMES: u64 = 12;
 
 /// A fixed moment used for simulated weather in screenshot runs.
 fn smoke_clock(hour: u32, minute: u32) -> chrono::NaiveDateTime {
