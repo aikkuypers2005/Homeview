@@ -80,10 +80,26 @@ pub const PRESS_STEPS: f32 = 6.0;
 pub const SETUP_PUSH_PARALLAX: f32 = 0.33;
 /// The setup greeting: how long the word takes to write itself, how long it stays, and how
 /// long it takes to fade.
-// Nothing uses these until the Setup Assistant arrives.
-#[allow(dead_code)]
 pub const HELLO_WRITE_SECS: f64 = 1.3;
-#[allow(dead_code)]
 pub const HELLO_HOLD_SECS: f64 = 1.2;
-#[allow(dead_code)]
 pub const HELLO_FADE_SECS: f64 = 0.5;
+/// The empty moment between one greeting fading and the next one starting.
+pub const HELLO_GAP_SECS: f64 = 0.25;
+/// How soft the pen's leading edge is while a greeting writes itself, as a share of the
+/// lettering's size: the last stretch written fades from full ink to nothing over this width.
+pub const HELLO_PEN_SOFTNESS: f32 = 0.30;
+/// How many steps of fading make up that soft edge. More is smoother and costs more drawing.
+pub const HELLO_PEN_STEPS: u32 = 8;
+/// "Tap to begin": it fades in once the first greeting is written, then breathes slowly
+/// between full and this much of its brightness, one breath every so many seconds.
+pub const HELLO_HINT_DIMMEST: f32 = 0.35;
+pub const HELLO_HINT_BREATH_SECS: f64 = 2.6;
+pub const HELLO_HINT_FADE_IN_SECS: f64 = 0.8;
+/// How long Hello waits before the first stroke, so the greeting is written once the screen
+/// has finished arriving (after Erase it opens like an app) and not while it is still moving.
+pub const HELLO_START_DELAY_SECS: f64 = 0.6;
+/// How a full-screen layer with nothing to shrink into fades away (Get Started): its opacity
+/// is bent by this power so its dark surface thins at the pace the eye sees.
+pub const APP_FADE_CURVE: f32 = 2.2;
+/// How lively the glow behind the greetings is (0 still, 1 the doorbell's urgency).
+pub const HELLO_GLOW_ENERGY: f32 = 0.30;

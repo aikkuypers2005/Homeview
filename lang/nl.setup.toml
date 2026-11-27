@@ -1,0 +1,110 @@
+# Dutch for the Setup Assistant, the on-screen keyboard and the app's own messages.
+# See lang/README.md and lang/GLOSSARY.md.
+
+[text]
+"Tap to begin" = "Tik om te beginnen"
+"Back" = "Terug"
+"Done" = "Gereed"
+"Get Started" = "Aan de slag"
+"Set Up Later in Settings" = "Stel later in via Instellingen"
+
+"Select Your Language" = "Kies je taal"
+
+"Appearance" = "Weergave"
+"Choose how large text should be. You can change this later in Settings." = "Kies hoe groot tekst moet zijn. Je kunt dit later wijzigen in Instellingen."
+"Default" = "Standaard"
+"Medium" = "Gemiddeld"
+"Large" = "Groot"
+"Living Room" = "Woonkamer"
+"3 lights on" = "3 lampen aan"
+
+"Choose a Wi-Fi Network" = "Kies een wifi-netwerk"
+"Homeview uses it for the weather, your devices and updates." = "Homeview gebruikt het voor het weer, je apparaten en updates."
+"Wi-Fi is set up in this computer's own settings. On the Raspberry Pi, this is where you choose the network." = "Wifi wordt ingesteld in de eigen instellingen van deze computer. Op de Raspberry Pi kies je hier het netwerk."
+"Connected to" = "Verbonden met"
+"A network" = "Een netwerk"
+"Not Connected" = "Niet verbonden"
+"That Did Not Work" = "Dat is niet gelukt"
+"Looking for networks…" = "Zoeken naar netwerken…"
+"Other…" = "Anders…"
+"Networks" = "Netwerken"
+"Set Up from Your Phone" = "Stel in vanaf je telefoon"
+"Continue Without Wi-Fi" = "Ga door zonder wifi"
+"Continue Without Wi-Fi?" = "Doorgaan zonder wifi?"
+"Without a network, Homeview cannot show the weather, reach your lights and speakers or look for updates. You can choose a network later in Settings." = "Zonder netwerk kan Homeview het weer niet tonen, je lampen en speakers niet bereiken en niet naar updates zoeken. Je kunt later een netwerk kiezen in Instellingen."
+"Choose a Network" = "Kies een netwerk"
+
+"Data & Privacy" = "Gegevens en privacy"
+"What Homeview knows about your home stays on this display. It talks to your own devices, to Open-Meteo for the weather and to GitHub to look for updates. There is no account, and nothing is collected." = "Wat Homeview over je huis weet, blijft op dit scherm. Het praat met je eigen apparaten, met Open-Meteo voor het weer en met GitHub om naar updates te zoeken. Er is geen account en er wordt niets verzameld."
+"What Homeview Talks To" = "Waar Homeview mee praat"
+"Your devices" = "Je apparaten"
+"On your own network" = "Op je eigen netwerk"
+"The weather for your city" = "Het weer voor je stad"
+"New versions of Homeview" = "Nieuwe versies van Homeview"
+
+"Where Is This Display?" = "Waar staat dit scherm?"
+"Homeview uses your city for the weather, the time zone and how temperatures are shown." = "Homeview gebruikt je stad voor het weer, de tijdzone en de manier waarop temperaturen worden getoond."
+"Homeview uses your city for the weather and how temperatures are shown." = "Homeview gebruikt je stad voor het weer en de manier waarop temperaturen worden getoond."
+"Search for a city" = "Zoek een stad"
+"Searching…" = "Zoeken…"
+"No results" = "Geen resultaten"
+"Time Zone" = "Tijdzone"
+"Temperature" = "Temperatuur"
+"Clock" = "Klok"
+"24-Hour" = "24 uur"
+"12-Hour" = "12 uur"
+
+"Name This Display" = "Geef dit scherm een naam"
+"Choose the room it is in." = "Kies de kamer waarin het staat."
+"Hallway" = "Gang"
+"Bedroom" = "Slaapkamer"
+"Office" = "Kantoor"
+"Room Name" = "Naam van de kamer"
+"{room} Homeview" = "{room} Homeview"
+"This display will be called {name}." = "Dit scherm gaat {name} heten."
+
+"Keep Your Display Up to Date" = "Houd je scherm up-to-date"
+"Homeview tells you when a new version is ready. It can also install new versions by itself at night. That is off unless you switch it on." = "Homeview laat je weten wanneer er een nieuwe versie klaarstaat. Het kan nieuwe versies ook 's nachts zelf installeren. Dat staat uit, tenzij je het aanzet."
+"Automatic Updates" = "Automatische updates"
+
+"Add Your Devices" = "Voeg je apparaten toe"
+"Homeview is looking for lights and speakers on your network. Set up the ones you use now; the rest can wait." = "Homeview zoekt naar lampen en speakers op je netwerk. Stel nu in wat je gebruikt; de rest kan wachten."
+"Connected" = "Verbonden"
+"Nothing found" = "Niets gevonden"
+"Press the button on the bridge" = "Druk op de knop van de bridge"
+"Connecting…" = "Verbinden…"
+"Did not work" = "Niet gelukt"
+"Not Set Up" = "Niet ingesteld"
+
+"Welcome to Homeview" = "Welkom bij Homeview"
+"{name} is ready." = "{name} is klaar."
+
+"Shift" = "Shift"
+"CAPS" = "CAPS"
+"Delete" = "Wis"
+"space" = "spatie"
+"Search Spotify" = "Zoek in Spotify"
+"Search Settings" = "Zoek in Instellingen"
+"Network Name" = "Netwerknaam"
+
+"Sample Home" = "Voorbeeldwoning"
+"The sample home has nothing to restart or switch off." = "De voorbeeldwoning heeft niets om te herstarten of uit te zetten."
+
+"The bulb did not answer." = "De lamp reageerde niet."
+"The speaker did not answer." = "De speaker reageerde niet."
+
+"Erase This Display?" = "Dit scherm wissen?"
+"Every device is signed out and every setting goes back to how it was when the display was new. The Wi-Fi network is kept. Setup then starts again." = "Alle apparaten worden uitgelogd en alle instellingen gaan terug naar hoe ze waren toen het scherm nieuw was. Het wifi-netwerk blijft bewaard. Daarna begint het instellen opnieuw."
+"Erase" = "Wis"
+"Language" = "Taal"
+"Erase All Content and Settings" = "Wis alle inhoud en instellingen"
+"Signs out every device and starts setup again. The Wi-Fi network is kept." = "Logt alle apparaten uit en begint het instellen opnieuw. Het wifi-netwerk blijft bewaard."
+
+[plural]
+"{n} bridge found" = { one = "{n} bridge gevonden", other = "{n} bridges gevonden" }
+"{n} speaker found" = { one = "{n} speaker gevonden", other = "{n} speakers gevonden" }
+"{n} light found" = { one = "{n} lamp gevonden", other = "{n} lampen gevonden" }
+"{n} device found" = { one = "{n} apparaat gevonden", other = "{n} apparaten gevonden" }
+
+[context]
+"keyboard|Clear" = "Wis alles"

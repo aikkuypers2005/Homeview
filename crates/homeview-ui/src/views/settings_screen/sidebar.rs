@@ -110,7 +110,11 @@ pub(super) fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
         .map(|(pane, glyph, tint, _)| {
             // Software Update lives inside General.
             let selected = ctx.pane == pane
-                || (pane == SettingsPane::General && ctx.pane == SettingsPane::SoftwareUpdate);
+                || (pane == SettingsPane::General
+                    && matches!(
+                        ctx.pane,
+                        SettingsPane::SoftwareUpdate | SettingsPane::Language
+                    ));
             let trailing: Option<Element<'a, Message>> = match pane {
                 // A waiting update shows as a red badge, as on an iPad.
                 SettingsPane::General if ctx.system.badge() => Some(update_badge(access)),

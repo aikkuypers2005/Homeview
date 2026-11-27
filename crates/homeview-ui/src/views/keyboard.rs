@@ -6,6 +6,8 @@
 use iced::widget::{button, column, container, mouse_area, row, text, Space};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Theme};
 
+use homeview_i18n::{tr, tr_as};
+
 use crate::app::Message;
 use crate::theme::{self, radius, space, type_scale, UiAccessSettings};
 
@@ -20,6 +22,10 @@ pub enum KeyboardTarget {
     /// The name of a Wi-Fi network that does not announce itself.
     WifiName,
     WifiPassword,
+    /// The city search in the Setup Assistant.
+    SetupCity,
+    /// A room typed after "Other…" in the Setup Assistant.
+    SetupRoom,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -248,7 +254,7 @@ pub fn view<'a>(
         })
         .width(Length::Fill),
         button(
-            text("Clear")
+            text(tr_as("keyboard", "Clear"))
                 .size(access.px(type_scale::BODY))
                 .font(theme::FONT_SEMIBOLD)
                 .color(theme::SYSTEM_BLUE),
@@ -289,7 +295,7 @@ pub fn view<'a>(
         )
     } else {
         key(
-            if state.caps { "CAPS" } else { "Shift" }.to_string(),
+            if state.caps { tr("CAPS") } else { tr("Shift") }.to_string(),
             3,
             if capitals {
                 KeyEmphasis::Active
@@ -304,7 +310,7 @@ pub fn view<'a>(
         third = third.push(char_key(c));
     }
     third = third.push(key(
-        "Delete".to_string(),
+        tr("Delete").to_string(),
         3,
         KeyEmphasis::Function,
         KeyPress::Backspace,
@@ -320,14 +326,14 @@ pub fn view<'a>(
             access,
         ),
         key(
-            "space".to_string(),
+            tr("space").to_string(),
             12,
             KeyEmphasis::Letter,
             KeyPress::Space,
             access,
         ),
         key(
-            "Done".to_string(),
+            tr("Done").to_string(),
             3,
             KeyEmphasis::Confirm,
             KeyPress::Done,

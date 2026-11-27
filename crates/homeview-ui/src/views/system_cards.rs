@@ -418,6 +418,36 @@ pub fn confirm_power<'a>(action: PowerAction, access: UiAccessSettings) -> Eleme
     modal_sheet_frame(body.into(), CARD_WIDTH - 60.0, access)
 }
 
+/// "Erase This Display?", asked before Erase All Content and Settings.
+pub fn confirm_erase<'a>(access: UiAccessSettings) -> Element<'a, Message> {
+    let body = column![
+        title(tr("Erase This Display?"), access),
+        crate::views::setup::centred::centred(
+            tr("Every device is signed out and every setting goes back to how it was when the display was new. The Wi-Fi network is kept. Setup then starts again."),
+            access.px(type_scale::BODY),
+            theme::FONT_REGULAR,
+            theme::TEXT_SECONDARY,
+        ),
+        row![
+            button(
+                tr("Cancel"),
+                CapsuleLook::Quiet,
+                Some(Message::CloseModal),
+                access
+            ),
+            button(
+                tr("Erase"),
+                CapsuleLook::Primary(theme::SYSTEM_RED),
+                Some(Message::EraseAllContent),
+                access,
+            ),
+        ]
+        .spacing(space::M),
+    ]
+    .spacing(space::L);
+    modal_sheet_frame(body.into(), CARD_WIDTH - 60.0, access)
+}
+
 /// "A new version is ready": asked once for each new Stable version.
 pub fn update_prompt<'a>(
     sys: &'a SystemUi,

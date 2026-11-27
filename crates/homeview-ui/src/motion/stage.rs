@@ -286,12 +286,29 @@ fn pose(
                 (shown / tuning::FRONT_OPAQUE_AT).min(1.0),
             )
         }
-        (_, None) => (
-            scaled_about_center(rest, lerp(tuning::UNSOURCED_START_SCALE, 1.0, progress)),
-            rest_radius,
-            (shown * 1.6).min(1.0),
-        ),
+        (presentation, None) => {
+            let opacity = (shown * 1.6).min(1.0);
+            (
+                scaled_about_center(rest, lerp(tuning::UNSOURCED_START_SCALE, 1.0, progress)),
+                rest_radius,
+                // A full-screen layer with nothing to shrink into is mostly one dark surface.
+                // Mixed evenly, the dark drops out at once while light words linger; bent
+                // this way, the dark thins at the pace the eye sees.
+                if presentation == Presentation::App {
+                    perceived_fade(opacity)
+                } else {
+                    opacity
+                },
+            )
+        }
     }
+}
+
+/// Opacity for a dark full-screen picture fading over a lighter screen: `opacity` bent so the
+/// dark seems to thin evenly. 0 stays 0, 1 stays 1, and it always rises.
+fn perceived_fade(opacity: f32) -> f32 {
+    let opacity = opacity.clamp(0.0, 1.0);
+    1.0 - (1.0 - opacity).powf(tuning::APP_FADE_CURVE)
 }
 
 impl<Message> Stage<'_, Message> {
@@ -1159,6 +1176,31 @@ mod tests {
             assert_eq!(dest, rest);
             assert_eq!(opacity, progress);
         }
+    }
+
+    #[test]
+    fn a_full_screen_layer_with_nothing_to_grow_from_fades_at_the_pace_the_eye_sees() {
+        assert_eq!(perceived_fade(0.0), 0.0);
+        assert_eq!(perceived_fade(1.0), 1.0);
+        assert!((perceived_fade(0.5) - 0.78).abs() < 0.01);
+        let mut last = 0.0;
+        for step in 1..=100 {
+            let now = perceived_fade(step as f32 / 100.0);
+            assert!(now > last, "always rising");
+            last = now;
+        }
+        // Only an App with no origin is bent; a card with no origin is as before.
+        let rest = rect(0.0, 0.0, 1920.0, 1200.0);
+        let (_, _, app) = pose(Presentation::App, None, rest, 0.3, false);
+        let (_, _, card) = pose(Presentation::Card, None, rest, 0.3, false);
+        assert!((card - 0.48).abs() < 1e-6);
+        assert!((app - perceived_fade(0.48)).abs() < 1e-6);
+        let button = rect(100.0, 100.0, 80.0, 80.0);
+        let (_, _, sourced) = pose(Presentation::App, Some(button), rest, 0.05, false);
+        assert!(
+            (sourced - 0.5).abs() < 1e-6,
+            "an app with an origin is as before"
+        );
     }
 
     #[test]

@@ -38,6 +38,8 @@ pub enum SettingsPane {
     ClimateSensors,
     /// Reached from General, as on an iPad.
     SoftwareUpdate,
+    /// The languages, reached from General.
+    Language,
     App(IntegrationApp),
 }
 
@@ -48,6 +50,7 @@ impl SettingsPane {
             Self::General => tr("General"),
             Self::WifiNetwork => tr("Wi-Fi"),
             Self::SoftwareUpdate => tr("Software Update"),
+            Self::Language => tr("Language"),
             Self::DisplayBrightness => tr("Display & Brightness"),
             Self::SoundsChime => tr("Sounds & Chime"),
             Self::ClimateSensors => tr("Climate & Sensors"),
@@ -65,6 +68,7 @@ impl SettingsPane {
             Self::SoundsChime => 3,
             Self::ClimateSensors => 4,
             Self::SoftwareUpdate => 20,
+            Self::Language => 21,
             Self::App(IntegrationApp::Spotify) => 5,
             Self::App(IntegrationApp::Sonos) => 6,
             Self::App(IntegrationApp::Eufy) => 7,
@@ -121,6 +125,8 @@ pub struct Context<'a> {
     pub demo: bool,
     /// Wi-Fi, software updates and what the display runs on.
     pub system: &'a crate::app::SystemUi,
+    /// Shown inside the Setup Assistant, where nothing else can be opened.
+    pub in_setup: bool,
 
     pub access: UiAccessSettings,
 }
@@ -144,7 +150,10 @@ fn detail<'a>(ctx: Context<'a>) -> Element<'a, Message> {
     let access = ctx.access;
 
     // Software Update is reached from General and goes back to it.
-    let back: Element<'a, Message> = if ctx.pane == SettingsPane::SoftwareUpdate {
+    let back: Element<'a, Message> = if matches!(
+        ctx.pane,
+        SettingsPane::SoftwareUpdate | SettingsPane::Language
+    ) {
         pressable(
             button(
                 row![
@@ -191,6 +200,7 @@ fn detail<'a>(ctx: Context<'a>) -> Element<'a, Message> {
         SettingsPane::General => system_panes::general(ctx),
         SettingsPane::WifiNetwork => wifi_pane::view(ctx),
         SettingsPane::SoftwareUpdate => update_pane::view(ctx),
+        SettingsPane::Language => system_panes::language(ctx),
         SettingsPane::DisplayBrightness => system_panes::display(ctx),
         SettingsPane::SoundsChime => system_panes::sounds(ctx),
         SettingsPane::ClimateSensors => system_panes::climate(ctx),
@@ -259,6 +269,7 @@ mod tests {
             SettingsPane::SoundsChime,
             SettingsPane::ClimateSensors,
             SettingsPane::SoftwareUpdate,
+            SettingsPane::Language,
         ];
         panes.extend(IntegrationApp::ALL.map(SettingsPane::App));
         for (idx, pane) in panes.iter().enumerate() {

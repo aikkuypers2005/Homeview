@@ -105,6 +105,9 @@ pub enum HomeCommand {
     SignOutApp {
         app: IntegrationApp,
     },
+    /// Erase All Content and Settings: every family signed out, and every key and ID kept for
+    /// them forgotten too (the Spotify Client ID that signing out keeps).
+    ForgetEverything,
 }
 
 #[derive(Debug, Clone)]

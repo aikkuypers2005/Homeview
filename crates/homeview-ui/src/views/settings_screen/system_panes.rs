@@ -91,6 +91,20 @@ pub(super) fn general<'a>(ctx: Context<'a>) -> Element<'a, Message> {
             access,
         ),
         section(
+            None,
+            group(
+                vec![nav_row(
+                    tr("Language"),
+                    homeview_i18n::current().name,
+                    Message::SelectSettingsPane(super::SettingsPane::Language),
+                    access,
+                )],
+                access,
+            ),
+            None,
+            access,
+        ),
+        section(
             Some(tr("Clock")),
             group(
                 vec![toggle_row(
@@ -185,7 +199,62 @@ pub(super) fn general<'a>(ctx: Context<'a>) -> Element<'a, Message> {
             None,
             access,
         ),
+        section(
+            None,
+            group(
+                vec![action_row(
+                    tr("Erase All Content and Settings"),
+                    theme::SYSTEM_RED,
+                    Some(Message::AskErase),
+                    access,
+                )],
+                access,
+            ),
+            Some(tr(
+                "Signs out every device and starts setup again. The Wi-Fi network is kept.",
+            )),
+            access,
+        ),
     ])
+}
+
+/// The Language pane, reached from General: every language, each under its own name, with a
+/// tick by the one in use.
+pub(super) fn language<'a>(ctx: Context<'a>) -> Element<'a, Message> {
+    let access = ctx.access;
+    pane(vec![section(
+        None,
+        group(language_rows(access), access),
+        None,
+        access,
+    )])
+}
+
+/// One row for each language, under its own name, with a tick by the one in use.
+fn language_rows<'a>(access: UiAccessSettings) -> Vec<GroupRow<'a>> {
+    let current = homeview_i18n::current().code;
+    homeview_i18n::languages()
+        .iter()
+        .map(|language| {
+            let tick: Element<'a, Message> = if language.code == current {
+                crate::widgets::glyphs::glyph(
+                    crate::widgets::glyphs::Glyph::Tick,
+                    18.0,
+                    theme::SYSTEM_BLUE,
+                )
+            } else {
+                iced::widget::Space::with_width(Length::Fixed(18.0)).into()
+            };
+            GroupRow::Tappable(
+                framed(
+                    row![row_label(language.name, access).width(Length::Fill), tick]
+                        .spacing(space::M)
+                        .align_y(iced::Alignment::Center),
+                ),
+                Message::SetLanguage(language.code),
+            )
+        })
+        .collect()
 }
 
 /// What this display is called: a field that can be typed into.

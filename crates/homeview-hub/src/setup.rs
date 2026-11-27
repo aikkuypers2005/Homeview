@@ -370,6 +370,15 @@ impl Hub {
         self.handle_command(homeview_core::events::HomeCommand::RefreshPairingQr { app });
     }
 
+    /// Erase All Content and Settings: every family signed out, then every key and ID the
+    /// hub keeps forgotten as well, including the Spotify Client ID signing out keeps.
+    pub(crate) fn forget_everything(&mut self) {
+        for app in IntegrationApp::ALL {
+            self.sign_out(app);
+        }
+        self.secrets = Default::default();
+        self.save_secrets();
+    }
     // ---- Forms from the phone ------------------------------------------------------------
 
     pub(crate) fn handle_portal_request(&mut self, request: PortalRequest) {

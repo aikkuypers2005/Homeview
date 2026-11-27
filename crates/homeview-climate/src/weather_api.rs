@@ -26,8 +26,17 @@ pub struct WeatherServiceHandle {
 
 enum WeatherCmd {
     SelectCity(SavedLocation),
+    /// A new list of cities in place of the old one, and the one to show (the first when
+    /// None or not in the list). An empty list means the built-in cities.
+    ReplaceCities {
+        cities: Vec<SavedLocation>,
+        active: Option<String>,
+    },
     RemoveCity(String),
-    SearchCity { query: String, language: String },
+    SearchCity {
+        query: String,
+        language: String,
+    },
     Refresh,
 }
 
@@ -99,6 +108,27 @@ impl WeatherServiceHandle {
                                     last_report.clone(),
                                 )));
                             }
+                            WeatherCmd::ReplaceCities { cities, active: wanted } => {
+                                saved = if cities.is_empty() {
+                                    SavedLocation::default_presets()
+                                } else {
+                                    cities
+                                };
+                                active = wanted
+                                    .and_then(|name| {
+                                        saved
+                                            .iter()
+                                            .find(|c| c.name.eq_ignore_ascii_case(&name))
+                                            .cloned()
+                                    })
+                                    .unwrap_or_else(|| saved[0].clone());
+                                last_report =
+                                    fetch_or_simulate(&http, &active, &saved, enable_network).await;
+                                last_fetch = tokio::time::Instant::now();
+                                bus.publish_event(HomeEvent::WeatherUpdated(Box::new(
+                                    last_report.clone(),
+                                )));
+                            }
                             WeatherCmd::RemoveCity(name) => {
                                 let is_active = active.name.eq_ignore_ascii_case(&name);
                                 if !is_active && saved.len() > 1 {
@@ -163,6 +193,16 @@ impl WeatherServiceHandle {
 
     pub fn select_city(&self, loc: SavedLocation) {
         let _ = self.tx.send(WeatherCmd::SelectCity(loc));
+    }
+
+    /// Puts `cities` in place of the whole list (an empty list means the built-in cities),
+    /// shows `active_city` (or the first), fetches its weather and reports. Commands are taken
+    /// in order, so every report after this one lists only these cities.
+    pub fn replace_cities(&self, cities: Vec<SavedLocation>, active_city: Option<String>) {
+        let _ = self.tx.send(WeatherCmd::ReplaceCities {
+            cities,
+            active: active_city,
+        });
     }
 
     pub fn remove_city(&self, name: String) {
@@ -689,6 +729,52 @@ fn extract_hour(iso: &str) -> u32 {
 mod tests {
     use super::*;
 
+    /// Waits for the next weather report on `events`.
+    async fn next_report(
+        events: &mut tokio::sync::broadcast::Receiver<HomeEvent>,
+    ) -> homeview_core::weather::WeatherReport {
+        loop {
+            let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
+                .await
+                .expect("a report within five seconds")
+                .expect("the bus is open");
+            if let HomeEvent::WeatherUpdated(report) = event {
+                return *report;
+            }
+        }
+    }
+
+    fn names(report: &homeview_core::weather::WeatherReport) -> Vec<String> {
+        report
+            .saved_locations
+            .iter()
+            .map(|city| city.name.clone())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn after_replacing_the_cities_the_next_report_lists_only_the_new_ones() {
+        let (bus, _commands) = EventBus::new();
+        let mut events = bus.subscribe();
+        let service = WeatherServiceHandle::spawn(bus, false, Vec::new(), None);
+        let first = next_report(&mut events).await;
+        assert!(names(&first).len() > 1, "starts with the built-in cities");
+
+        let cupertino = SavedLocation::default_presets()
+            .into_iter()
+            .find(|city| city.name == "Cupertino")
+            .expect("a built-in city");
+        service.replace_cities(vec![cupertino], None);
+        let replaced = next_report(&mut events).await;
+        assert_eq!(names(&replaced), vec!["Cupertino".to_string()]);
+        assert_eq!(replaced.location.name, "Cupertino");
+
+        // An empty list brings the built-in cities back, showing the one asked for.
+        service.replace_cities(Vec::new(), Some("London".into()));
+        let back = next_report(&mut events).await;
+        assert_eq!(names(&back), names(&first));
+        assert_eq!(back.location.name, "London");
+    }
     #[test]
     fn city_search_parses_time_zone_and_country_code_from_realistic_answer() {
         let raw = r#"{
