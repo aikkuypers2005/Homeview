@@ -394,8 +394,8 @@ def check_rootfs(rootfs: Path, repo_root: Path, artifact_dir: Path) -> None:
 
     modules_dir = rootfs / "usr/lib/modules"
     for kern in ("rpi-v8", "rpi-2712"):
-        kdirs = sorted(modules_dir.glob(f"*+{kern}"))
-        assert kdirs, f"Missing kernel modules directory for {kern}"
+        kdirs = sorted(modules_dir.glob(f"*-{kern}"))
+        assert kdirs, f"Missing kernel modules directory for {kern} under {modules_dir}"
         vc4_mods = sorted(str(p.relative_to(rootfs)) for p in kdirs[0].rglob("vc4.ko*"))
         v3d_mods = sorted(str(p.relative_to(rootfs)) for p in kdirs[0].rglob("v3d.ko*"))
         assert vc4_mods, f"Missing vc4 kernel module for {kern}"
