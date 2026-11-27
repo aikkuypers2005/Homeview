@@ -256,12 +256,14 @@ at a realistic speed while developing. The first build takes a few minutes.
 
 The logo is drawn by the display from the numbers in
 [`crates/homeview-ui/src/widgets/logo.rs`](crates/homeview-ui/src/widgets/logo.rs);
-`scripts/make-logo.ps1` draws the same numbers into `assets/logo/homeview.svg` and
+`scripts/make-logo.ps1` draws the same numbers into `assets/logo/homeview.svg`,
 `homeview-1024.png`, `-256.png`, `-180.png`, and `-32.png` (used by the phone pages, the
-window, and this page). `assets/logo/source.png` is the picture the shape was traced from, and
-`.\scripts\make-logo.ps1 -Compare` checks the drawing against it. To look at the Wi-Fi phone
-page in a browser, run `cargo test -p homeview-system -- --ignored written_out` and open the
-files it writes to `target/phone_pages`.
+window, and this page), and into the boot splash `os/boot/homeos-splash.tga` (and `.png`).
+`assets/logo/source.png` is the picture the shape was traced from, `.\scripts\make-logo.ps1
+-Compare` checks the drawing against it, and `.\scripts\make-logo.ps1 -Check` verifies the
+boot splash against Raspberry Pi's kernel rules. To look at the Wi-Fi phone page in a browser,
+run `cargo test -p homeview-system -- --ignored written_out` and open the files it writes to
+`target/phone_pages`.
 
 Workspace layout:
 
