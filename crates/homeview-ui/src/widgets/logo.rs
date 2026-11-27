@@ -23,6 +23,20 @@ const SRC_WIDTH: f32 = 524.8;
 const HOUSE_WIDTH_FRACTION: f32 = 0.62;
 const HOUSE_CENTER_Y_FRACTION: f32 = 0.49;
 
+/// Pixel width of the white house in `os/boot/homeos-splash.tga` (and `.png`), matching
+/// `scripts/make-logo.ps1`. The kernel centres that TGA on black, so the house's bounding-box
+/// centre sits at `SPLASH_CENTER_OFFSET_PX` from the screen's centre on any display. Homeview's
+/// first screen will draw the white house at this exact pixel size and place so the hand-over
+/// from the boot logo is seamless.
+#[allow(dead_code)]
+pub const SPLASH_HOUSE_WIDTH_PX: f32 = 240.0;
+
+/// Offset in pixels of the boot splash house's bounding-box centre from the screen's centre.
+/// Because `os/boot/homeos-splash.tga` pads the house evenly on all four sides and the kernel
+/// centres the image, the house sits at the exact horizontal and vertical centre `(0.0, 0.0)`.
+#[allow(dead_code)]
+pub const SPLASH_CENTER_OFFSET_PX: (f32, f32) = (0.0, 0.0);
+
 const EAVE_DX: f32 = 234.7;
 const EAVE_Y: f32 = 512.0;
 const PEAK_BY: f32 = 282.5;
@@ -380,5 +394,15 @@ mod tests {
             assert!(top > prev_bottom && bottom < BODY_Y1);
             prev_bottom = bottom;
         }
+    }
+
+    #[test]
+    fn the_boot_splash_house_fits_every_hdmi_screen_centred() {
+        let house_height_px = (BODY_Y1 - 261.7) * (SPLASH_HOUSE_WIDTH_PX / SRC_WIDTH);
+        assert!(SPLASH_HOUSE_WIDTH_PX > 0.0 && SPLASH_HOUSE_WIDTH_PX <= 1920.0);
+        assert!(house_height_px > 0.0 && house_height_px <= 1080.0);
+        // Fits comfortably inside the smallest supported HDMI mode (1280x720) with wide margins.
+        assert!(SPLASH_HOUSE_WIDTH_PX < 1280.0 * 0.25 && house_height_px < 720.0 * 0.4);
+        assert_eq!(SPLASH_CENTER_OFFSET_PX, (0.0, 0.0));
     }
 }

@@ -1,25 +1,30 @@
 <#
 .SYNOPSIS
-    Writes the Homeview logo as picture files, into assets/logo.
+    Writes the Homeview logo and HomeOS boot splash picture files.
 
 .DESCRIPTION
     The logo is a white house with a chimney and three slider holes, sitting on an app-icon
     shape filled with the Home Screen's cyan-to-rose glow. The display draws it itself from the
     same numbers in crates/homeview-ui/src/widgets/logo.rs; this script draws those numbers into
-    files for everything else (the phone pages, the window's icon, GitHub).
-    Keep the numbers in both files in sync.
+    files for everything else (the phone pages, the window's icon, GitHub, and the kernel boot
+    splash). Keep the numbers in both files in sync.
 
-    Writes homeview.svg, and homeview-1024.png, -256.png, -180.png and -32.png.
+    Writes assets/logo/homeview.svg, homeview-1024.png, -256.png, -180.png and -32.png, plus
+    os/boot/homeos-splash.tga and os/boot/homeos-splash.png.
     Run it from anywhere:  .\scripts\make-logo.ps1
     Check the house shape against assets\logo\source.png:  .\scripts\make-logo.ps1 -Compare
+    Verify os\boot\homeos-splash.tga against kernel splash rules:  .\scripts\make-logo.ps1 -Check
 #>
 param(
-    [switch]$Compare
+    [switch]$Compare,
+    [switch]$Check
 )
 
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Drawing
-$out = Join-Path (Split-Path $PSScriptRoot -Parent) "assets\logo"
+$root = Split-Path $PSScriptRoot -Parent
+$out = Join-Path $root "assets\logo"
+$bootOut = Join-Path $root "os\boot"
 New-Item -ItemType Directory -Force $out | Out-Null
 
 # ---- Tile colours (same numbers as logo.rs) --------------------------------------------------
@@ -33,8 +38,14 @@ $glowFrom = @(0.12, 0.0); $glowTo = @(0.88, 1.0)
 $srcCx = 512.0                            # horizontal centre of symmetry
 $srcCy = 504.35                           # midpoint between peak (261.7) and base (747.0)
 $srcWidth = 524.8                         # full width across eaves (249.6 .. 774.4)
+$srcHeight = 485.3                        # full height from peak (261.7) to base (747.0)
 $houseWidthFraction = 0.62                # house spans 62% of the tile's width
 $houseCenterYFraction = 0.49              # vertical centre sits 1% above the tile's centre
+
+# ---- Boot splash (same numbers as SPLASH_HOUSE_WIDTH_PX in logo.rs) --------------------------
+$splashHouseWidth = 240.0                 # crisp on 1280x720..3840x2160 and ~12.5% of 1920x1200
+$splashPad = 16                           # pure-black border on all four sides (top-left = black)
+$splashLevels = 64                        # quantized gray shades (<= 65 colours, well under 224)
 
 $eaveDx = 234.7                           # distance from centre to each eave cap centre
 $eaveY = 512.0                            # y of each eave cap centre
@@ -205,6 +216,134 @@ function New-Glow([double]$size, $from, $to) {
     $brush
 }
 
+function Ensure-SplashHelper {
+    $code = @"
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Runtime.InteropServices;
+
+public static class SplashTga {
+    // Quantize to (levels + 1) neutral grays so edges stay smooth within the 224-colour limit.
+    public static int QuantizeAndWrite(Bitmap bmp, int levels, string tgaPath, string pngPath) {
+        int w = bmp.Width, h = bmp.Height;
+        Rectangle rect = new Rectangle(0, 0, w, h);
+        BitmapData data = bmp.LockBits(rect, ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
+        byte[] px = new byte[w * h * 4];
+        Marshal.Copy(data.Scan0, px, 0, px.Length);
+
+        HashSet<int> colours = new HashSet<int>();
+        for (int i = 0; i < w * h; i++) {
+            int off = i * 4;
+            int v = (px[off] + px[off + 1] + px[off + 2]) / 3;
+            int q = (int)Math.Round(Math.Round(v * levels / 255.0) * 255.0 / levels);
+            byte b = (byte)Math.Max(0, Math.Min(255, q));
+            px[off] = b; px[off + 1] = b; px[off + 2] = b; px[off + 3] = 255;
+            colours.Add(b);
+        }
+        Marshal.Copy(px, 0, data.Scan0, px.Length);
+        bmp.UnlockBits(data);
+        bmp.Save(pngPath, ImageFormat.Png);
+
+        byte[] tga = new byte[18 + w * h * 3];
+        tga[2] = 2; // uncompressed true-colour
+        tga[12] = (byte)(w & 0xFF);
+        tga[13] = (byte)((w >> 8) & 0xFF);
+        tga[14] = (byte)(h & 0xFF);
+        tga[15] = (byte)((h >> 8) & 0xFF);
+        tga[16] = 24; // 24-bit BGR
+        tga[17] = 0;  // bottom-left origin (matches fb_logo.c default)
+
+        int dst = 18;
+        for (int y = h - 1; y >= 0; y--) {
+            int row = y * w * 4;
+            for (int x = 0; x < w; x++) {
+                int src = row + x * 4;
+                tga[dst++] = px[src];
+                tga[dst++] = px[src + 1];
+                tga[dst++] = px[src + 2];
+            }
+        }
+        File.WriteAllBytes(tgaPath, tga);
+        return colours.Count;
+    }
+
+    public static string Verify(string tgaPath, string pngPath) {
+        if (!File.Exists(tgaPath)) return "Missing " + tgaPath;
+        byte[] tga = File.ReadAllBytes(tgaPath);
+        if (tga.Length < 18) return "TGA too short (" + tga.Length + " bytes)";
+        if (tga[0] != 0) return "Expected TGA ID length 0, got " + tga[0];
+        if (tga[1] != 0) return "Expected no TGA colour map (0), got " + tga[1];
+        if (tga[2] != 2) return "Expected uncompressed true-colour TGA (type 2), got type " + tga[2];
+        if (tga[16] != 24) return "Expected 24-bit TGA, got " + tga[16] + "-bit";
+
+        int w = tga[12] | (tga[13] << 8);
+        int h = tga[14] | (tga[15] << 8);
+        if (w <= 0 || h <= 0) return "Invalid TGA dimensions " + w + "x" + h;
+        if (w > 1920 || h > 1080) return "TGA too large (" + w + "x" + h + ", max 1920x1080)";
+        int expectedLen = 18 + w * h * 3;
+        if (tga.Length != expectedLen) return "Expected " + expectedLen + " bytes for " + w + "x" + h + ", got " + tga.Length;
+
+        bool topToBottom = (tga[17] & 0x20) != 0;
+        int topRowIdx = topToBottom ? 18 : 18 + (h - 1) * w * 3;
+        if (tga[topRowIdx] != 0 || tga[topRowIdx + 1] != 0 || tga[topRowIdx + 2] != 0) {
+            return "Top-left pixel must be pure black (0,0,0) because the kernel fills the screen with it";
+        }
+
+        HashSet<int> colours = new HashSet<int>();
+        for (int p = 18; p < expectedLen; p += 3) {
+            int rgb = (tga[p + 2] << 16) | (tga[p + 1] << 8) | tga[p];
+            colours.Add(rgb);
+            if (colours.Count > 224) return "Too many colours (> 224; kernel allows at most 224)";
+        }
+
+        if (!File.Exists(pngPath)) return "Missing " + pngPath;
+        using (Bitmap png = new Bitmap(pngPath)) {
+            if (png.Width != w || png.Height != h) return "PNG size " + png.Width + "x" + png.Height + " does not match TGA " + w + "x" + h;
+            Rectangle rect = new Rectangle(0, 0, w, h);
+            BitmapData data = png.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            byte[] ppx = new byte[w * h * 4];
+            Marshal.Copy(data.Scan0, ppx, 0, ppx.Length);
+            png.UnlockBits(data);
+            for (int y = 0; y < h; y++) {
+                int tgaRow = topToBottom ? y : (h - 1 - y);
+                int tOff = 18 + tgaRow * w * 3;
+                int pOff = y * w * 4;
+                for (int x = 0; x < w; x++) {
+                    if (tga[tOff + x * 3] != ppx[pOff + x * 4] ||
+                        tga[tOff + x * 3 + 1] != ppx[pOff + x * 4 + 1] ||
+                        tga[tOff + x * 3 + 2] != ppx[pOff + x * 4 + 2]) {
+                        return "PNG pixel (" + x + "," + y + ") differs from TGA";
+                    }
+                }
+            }
+        }
+        return "OK:" + w + "x" + h + ":" + colours.Count + ":" + tga.Length;
+    }
+}
+"@
+    if (-not ("SplashTga" -as [type])) {
+        Add-Type -TypeDefinition $code -ReferencedAssemblies System.Drawing
+    }
+}
+
+# ---- Check os/boot/homeos-splash.tga against rpi-splash-screen-support rules ----------------
+if ($Check) {
+    Ensure-SplashHelper
+    $tgaPath = Join-Path $bootOut "homeos-splash.tga"
+    $pngPath = Join-Path $bootOut "homeos-splash.png"
+    $status = [SplashTga]::Verify($tgaPath, $pngPath)
+    if (-not $status.StartsWith("OK:")) {
+        Write-Error "Boot splash check failed: $status"
+        exit 1
+    }
+    $parts = $status.Split(":")
+    Write-Output ("Splash check passed: os\boot\homeos-splash.tga ({0}, 24-bit uncompressed TGA, {1} colours <= 224, {2} bytes)" -f $parts[1], $parts[2], $parts[3])
+    return
+}
+
 # ---- Optional comparison against assets/logo/source.png --------------------------------------
 if ($Compare) {
     $srcPath = Join-Path $out "source.png"
@@ -347,3 +486,36 @@ foreach ($size in 1024, 256, 180, 32) {
 }
 $master.Dispose()
 Get-ChildItem $out | ForEach-Object { "{0,8} bytes  assets\logo\{1}" -f $_.Length, $_.Name }
+
+# ---- The HomeOS boot splash (os/boot/homeos-splash.tga and .png) ----------------------------
+New-Item -ItemType Directory -Force $bootOut | Out-Null
+Ensure-SplashHelper
+$splashScale = $splashHouseWidth / $srcWidth
+$splashHouseHeight = [int][Math]::Ceiling($srcHeight * $splashScale)
+$splashW = [int]$splashHouseWidth + 2 * $splashPad
+$splashH = $splashHouseHeight + 2 * $splashPad
+$splashOx = 0.5 * $splashW - $srcCx * $splashScale
+$splashOy = 0.5 * $splashH - $srcCy * $splashScale
+$splashSubpaths = Get-HouseSubpaths $splashScale $splashOx $splashOy
+
+$splashBmp = New-Object Drawing.Bitmap $splashW, $splashH, ([Drawing.Imaging.PixelFormat]::Format32bppArgb)
+$spg = [Drawing.Graphics]::FromImage($splashBmp)
+$spg.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::AntiAlias
+$spg.PixelOffsetMode = [Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+$spg.Clear([Drawing.Color]::Black)
+
+$splashPath = New-Object Drawing.Drawing2D.GraphicsPath ([Drawing.Drawing2D.FillMode]::Alternate)
+Add-HouseToGraphicsPath $splashPath $splashSubpaths
+$spg.FillPath([Drawing.Brushes]::White, $splashPath)
+$splashPath.Dispose()
+$spg.Dispose()
+
+$tgaOut = Join-Path $bootOut "homeos-splash.tga"
+$pngOut = Join-Path $bootOut "homeos-splash.png"
+$colourCount = [SplashTga]::QuantizeAndWrite($splashBmp, $splashLevels, $tgaOut, $pngOut)
+$splashBmp.Dispose()
+
+foreach ($name in "homeos-splash.tga", "homeos-splash.png") {
+    $info = Get-Item (Join-Path $bootOut $name)
+    "{0,8} bytes  os\boot\{1}  ({2}x{3}, {4} colours)" -f $info.Length, $info.Name, $splashW, $splashH, $colourCount
+}
