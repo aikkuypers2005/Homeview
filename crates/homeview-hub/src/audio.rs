@@ -20,6 +20,7 @@ use homeview_core::models::{
 };
 use homeview_core::secrets::OAuthTokens;
 use homeview_core::setup::LinkStatus;
+use homeview_i18n::{tr, trf};
 use tokio::sync::Semaphore;
 
 use crate::{plain, Hub, HubMsg};
@@ -49,6 +50,28 @@ pub(crate) struct SpotifyLibrary {
     tracks: Vec<SpotifyTrack>,
 }
 
+pub(crate) enum AudioCommandKind {
+    Mute,
+    Seek,
+    Play,
+    Pause,
+    Next,
+    Previous,
+}
+
+impl AudioCommandKind {
+    fn failure_title(self) -> &'static str {
+        match self {
+            Self::Mute => tr("Mute did not work"),
+            Self::Seek => tr("Seek did not work"),
+            Self::Play => tr("Play did not work"),
+            Self::Pause => tr("Pause did not work"),
+            Self::Next => tr("Next did not work"),
+            Self::Previous => tr("Previous did not work"),
+        }
+    }
+}
+
 pub(crate) enum AudioMsg {
     SonosPolled(Result<SonosPoll, String>),
     /// The cover for what is playing arrived (or could not be loaded).
@@ -59,7 +82,7 @@ pub(crate) enum AudioMsg {
     VolumeSent(Result<(), String>),
     /// A play, pause, skip, seek or mute finished.
     CommandDone {
-        what: &'static str,
+        what: AudioCommandKind,
         result: Result<(), String>,
     },
     SpotifyLoaded {
@@ -325,7 +348,7 @@ impl Hub {
         self.spawn_job(async move {
             let result = sonos.set_mute(muted).await.map_err(|e| plain(&e));
             HubMsg::Audio(AudioMsg::CommandDone {
-                what: "Mute",
+                what: AudioCommandKind::Mute,
                 result,
             })
         });
@@ -339,7 +362,7 @@ impl Hub {
             self.spawn_job(async move {
                 let result = sonos.seek(position_secs).await.map_err(|e| plain(&e));
                 HubMsg::Audio(AudioMsg::CommandDone {
-                    what: "Seek",
+                    what: AudioCommandKind::Seek,
                     result,
                 })
             });
@@ -347,7 +370,7 @@ impl Hub {
             self.spawn_job(async move {
                 let result = spotify.seek(position_secs).await.map_err(|e| plain(&e));
                 HubMsg::Audio(AudioMsg::CommandDone {
-                    what: "Seek",
+                    what: AudioCommandKind::Seek,
                     result,
                 })
             });
@@ -363,10 +386,10 @@ impl Hub {
             other => other,
         };
         let what = match action {
-            TransportAction::Play => "Play",
-            TransportAction::Pause => "Pause",
-            TransportAction::Next => "Next",
-            TransportAction::Previous => "Previous",
+            TransportAction::Play => AudioCommandKind::Play,
+            TransportAction::Pause => AudioCommandKind::Pause,
+            TransportAction::Next => AudioCommandKind::Next,
+            TransportAction::Previous => AudioCommandKind::Previous,
             TransportAction::TogglePlayPause => unreachable!("resolved above"),
         };
 
@@ -423,7 +446,7 @@ impl Hub {
         ) else {
             self.set_link(
                 IntegrationApp::Spotify,
-                LinkStatus::Offline("The Spotify sign-in is missing. Sign in again.".into()),
+                LinkStatus::Offline(tr("The Spotify sign-in is missing. Sign in again.").into()),
             );
             return;
         };
@@ -537,14 +560,14 @@ impl Hub {
                     });
                 let Some(device) = device else {
                     anyhow::bail!(
-                        "Spotify cannot see a speaker to play on. Start any song on the speaker \
-                         from the Spotify app once, then try again."
+                        "{}",
+                        tr("Spotify cannot see a speaker to play on. Start any song on the speaker from the Spotify app once, then try again.")
                     );
                 };
                 spotify.play_uri(&device.id, &uri).await
             };
             HubMsg::Audio(AudioMsg::CommandDone {
-                what: "Play",
+                what: AudioCommandKind::Play,
                 result: play.await.map_err(|e| plain(&e)),
             })
         });
@@ -729,7 +752,10 @@ impl Hub {
                     Err(reason) => {
                         self.set_link(
                             IntegrationApp::Sonos,
-                            LinkStatus::Offline(format!("The speaker did not answer. {reason}")),
+                            LinkStatus::Offline(trf!(
+                                "The speaker did not answer. {reason}",
+                                reason = reason
+                            )),
                         );
                         if self.state.sonos.online {
                             self.state.sonos.online = false;
@@ -759,13 +785,13 @@ impl Hub {
                 self.audio.volume_in_flight = false;
                 if let Err(reason) = result {
                     self.audio.volume_settle_until = None;
-                    self.notice("Volume did not change", reason);
+                    self.notice(tr("Volume did not change"), reason);
                 }
             }
             AudioMsg::CommandDone { what, result } => {
                 match result {
                     Ok(()) => {}
-                    Err(reason) => self.notice(&format!("{what} did not work"), reason),
+                    Err(reason) => self.notice(what.failure_title(), reason),
                 }
                 // Either way, find out what the speaker is doing now.
                 self.audio.recheck_at = Some(Instant::now() + Duration::from_millis(600));
@@ -780,7 +806,7 @@ impl Hub {
                     Ok(library) => {
                         let plan = match library.profile.product.as_str() {
                             "premium" => "Premium".to_string(),
-                            "" => "Unknown".to_string(),
+                            "" => tr("Unknown").to_string(),
                             other => {
                                 let mut chars = other.chars();
                                 match chars.next() {
@@ -832,7 +858,7 @@ impl Hub {
                     }
                     Err(reason) => {
                         self.state.spotify.search_results.clear();
-                        self.notice("Search did not work", reason);
+                        self.notice(tr("Search did not work"), reason);
                     }
                 }
                 self.publish_spotify();

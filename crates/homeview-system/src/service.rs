@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::NaiveDateTime;
+use homeview_i18n::{tr, trf};
 use semver::Version;
 use tokio::sync::mpsc;
 
@@ -298,12 +299,12 @@ fn sample_releases(started_as: &Version) -> Vec<Release> {
         release(
             format!("{major}.{}.0-beta.1", minor + 2),
             format!("Homeview {major}.{} beta 1", minor + 2),
-            "Trying a new look for the Weather sky.\nA first version of scenes for the lights.",
+            tr("Trying a new look for the Weather sky.\nA first version of scenes for the lights."),
         ),
         release(
             format!("{major}.{}.0", minor + 1),
             format!("Homeview {major}.{}", minor + 1),
-            "Wi-Fi can be set up from Settings or from your phone.\nSoftware Update, with a Stable and an Experimental channel.\nA new logo.",
+            tr("Wi-Fi can be set up from Settings or from your phone.\nSoftware Update, with a Stable and an Experimental channel.\nA new logo."),
         ),
     ]
 }
@@ -368,8 +369,9 @@ impl Worker {
                 self.phone_page = Some((page, serving));
                 (self.emit)(SystemEvent::PhonePage(Some(address)));
             }
-            Err(error) => (self.emit)(SystemEvent::WifiFailed(WifiError::Other(format!(
-                "the phone page could not be opened ({error})"
+            Err(error) => (self.emit)(SystemEvent::WifiFailed(WifiError::Other(trf!(
+                "the phone page could not be opened ({error})",
+                error = error
             )))),
         }
     }

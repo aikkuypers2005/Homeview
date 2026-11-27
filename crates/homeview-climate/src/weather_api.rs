@@ -8,6 +8,7 @@ use homeview_core::weather::{
     solar_progress_fraction, whole_degrees, DailyForecastItem, HourlyForecastItem, PressureTrend,
     SavedLocation, SolarEventKind, WeatherCondition, WeatherReport,
 };
+use homeview_i18n::{tr, trf};
 use serde::Deserialize;
 use tokio::sync::mpsc;
 
@@ -533,7 +534,7 @@ pub fn parse_open_meteo_json(
 
         hourly.push(HourlyForecastItem {
             label: if offset == 0 {
-                "Now".to_string()
+                tr("Now").to_string()
             } else {
                 format!("{:02}", extract_hour(time_str))
             },
@@ -577,11 +578,11 @@ pub fn parse_open_meteo_json(
     let mut daily_10 = Vec::with_capacity(10);
     for i in 0..data.daily.time.len().min(10) {
         let day_label = if i == 0 {
-            "Today".to_string()
+            tr("Today").to_string()
         } else if let Ok(d) = NaiveDate::parse_from_str(&data.daily.time[i], "%Y-%m-%d") {
             short_weekday_name(d.weekday()).to_string()
         } else {
-            format!("Day {}", i + 1)
+            trf!("Day {day}", day = i + 1)
         };
 
         daily_10.push(DailyForecastItem {
@@ -626,12 +627,12 @@ pub fn parse_open_meteo_json(
     };
 
     let gusts = cur.wind_gusts_10m.max(cur.wind_speed_10m);
-    let summary_line = format!(
-        "{} now. High of {}° and low of {}° today, with gusts up to {:.0} km/h.",
-        condition.label(is_day),
-        whole_degrees(high_c),
-        whole_degrees(low_c),
-        gusts
+    let summary_line = trf!(
+        "{condition} now. High of {high}° and low of {low}° today, with gusts up to {gusts} km/h.",
+        condition = condition.label(is_day),
+        high = whole_degrees(high_c),
+        low = whole_degrees(low_c),
+        gusts = format!("{gusts:.0}"),
     );
 
     let saved = if saved_locations.is_empty() {

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use homeview_i18n::{tr, trf};
 use tokio::process::Command;
 
 /// The name of the hardware: "Raspberry Pi 4 Model B Rev 1.5" on a Pi, or the kind of
@@ -14,9 +15,9 @@ pub fn model() -> String {
         .map(|text| clean_model(&text))
         .filter(|text| !text.is_empty())
         .unwrap_or_else(|| match std::env::consts::OS {
-            "windows" => "Windows computer".to_string(),
-            "macos" => "Mac".to_string(),
-            _ => "Computer".to_string(),
+            "windows" => tr("Windows computer").to_string(),
+            "macos" => tr("Mac").to_string(),
+            _ => tr("Computer").to_string(),
         })
 }
 
@@ -60,17 +61,20 @@ pub fn temperature_sensors() -> Vec<FoundSensor> {
 /// Why the display's time zone could not be changed, in words for the screen.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TimeZoneError {
-    #[error("The time zone is set in this computer's own settings. Homeview changes it only on the Raspberry Pi.")]
+    #[error("{}", tr("The time zone is set in this computer's own settings. Homeview changes it only on the Raspberry Pi."))]
     NotOnThisComputer,
-    #[error("That is not a valid time zone name.")]
+    #[error("{}", tr("That is not a valid time zone name."))]
     InvalidName,
-    #[error("This display does not know that time zone.")]
+    #[error("{}", tr("This display does not know that time zone."))]
     Unknown,
-    #[error("Homeview is not allowed to change the time zone. Install deploy/50-homeview-time.rules on the Raspberry Pi.")]
+    #[error("{}", tr("Homeview is not allowed to change the time zone. Install deploy/50-homeview-time.rules on the Raspberry Pi."))]
     NotAllowed,
-    #[error("The system did not answer in time, so the time zone was not changed. Try again.")]
+    #[error(
+        "{}",
+        tr("The system did not answer in time, so the time zone was not changed. Try again.")
+    )]
     TimedOut,
-    #[error("The time zone could not be changed: {0}")]
+    #[error("{}", trf!("The time zone could not be changed: {reason}", reason = .0))]
     Other(String),
 }
 

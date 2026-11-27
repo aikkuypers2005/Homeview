@@ -14,14 +14,18 @@ use homeview_core::config::{CameraFeedConfig, HomeviewConfig};
 use homeview_core::events::HomeEvent;
 use homeview_core::models::{CameraFeedInfo, DoorbellAlert, FeedState};
 use homeview_core::setup::LinkStatus;
+use homeview_i18n::{tr, trf};
 use tokio::sync::mpsc;
 
-use crate::lights::count_label;
+use crate::lights::device_count_label;
 use crate::{Hub, HubMsg};
 
 /// A camera that has not produced a picture this long after being asked is given up on.
 const STREAM_START_TIMEOUT: Duration = Duration::from_secs(25);
-const NO_DECODER: &str = "Live video needs ffmpeg, which is not installed on this device.";
+
+fn no_decoder_message() -> &'static str {
+    tr("Live video needs ffmpeg, which is not installed on this device.")
+}
 
 pub(crate) enum CamerasMsg {
     /// An event from the helper connection numbered connection.
@@ -189,9 +193,10 @@ impl Hub {
 
     fn start_stream(&mut self, id: &str) {
         if self.cameras.decoder_ok == Some(false) {
-            self.cameras
-                .feeds
-                .insert(id.to_string(), FeedState::Unavailable(NO_DECODER.into()));
+            self.cameras.feeds.insert(
+                id.to_string(),
+                FeedState::Unavailable(no_decoder_message().into()),
+            );
             return;
         }
         let mut stream = Stream {
@@ -210,7 +215,10 @@ impl Hub {
                 Err(err) => {
                     self.cameras.feeds.insert(
                         id.to_string(),
-                        FeedState::Unavailable(format!("The video could not be opened. {err:#}")),
+                        FeedState::Unavailable(trf!(
+                            "The video could not be opened. {reason}",
+                            reason = format!("{err:#}")
+                        )),
                     );
                     return;
                 }
@@ -274,7 +282,7 @@ impl Hub {
             camera_id: camera.map(|c| c.id.clone()).unwrap_or_default(),
             camera_name: camera
                 .map(|c| c.name.clone())
-                .unwrap_or_else(|| "Doorbell".into()),
+                .unwrap_or_else(|| tr("Doorbell").into()),
             triggered_at: Local::now().format("%H:%M:%S").to_string(),
             chime_muted: false,
             remaining_secs: self.cameras.auto_dismiss_secs,
@@ -325,7 +333,7 @@ impl Hub {
         for id in stalled {
             self.stop_stream(
                 &id,
-                FeedState::Unavailable("The camera did not start its live view.".into()),
+                FeedState::Unavailable(tr("The camera did not start its live view.").into()),
             );
         }
         self.rebuild_camera_list();
@@ -357,7 +365,7 @@ impl Hub {
                     .decoder
                     .as_ref()
                     .and_then(|d| d.failure())
-                    .unwrap_or_else(|| "The video stopped.".into());
+                    .unwrap_or_else(|| tr("The video stopped.").into());
                 self.stop_stream(&id, FeedState::Unavailable(reason));
                 self.rebuild_camera_list();
             }
@@ -379,17 +387,21 @@ impl Hub {
                 self.cameras.eufy_devices = devices;
                 self.set_link(IntegrationApp::Eufy, LinkStatus::Online);
                 self.finish_eufy_setup(Ok(count));
-                self.set_account_detail(IntegrationApp::Eufy, count_label(count, "device"));
+                self.set_account_detail(IntegrationApp::Eufy, device_count_label(count));
                 self.rebuild_camera_list();
             }
             EufyEvent::Disconnected { reason } => {
-                self.finish_eufy_setup(Err(format!(
-                    "No helper answered at that address. Check that eufy-security-ws is running. ({reason})"
+                self.finish_eufy_setup(Err(trf!(
+                    "No helper answered at that address. Check that eufy-security-ws is running. ({reason})",
+                    reason = reason
                 )));
                 if self.cameras.eufy.is_some() {
                     self.set_link(
                         IntegrationApp::Eufy,
-                        LinkStatus::Offline(format!("The Eufy helper is not reachable. {reason}")),
+                        LinkStatus::Offline(trf!(
+                            "The Eufy helper is not reachable. {reason}",
+                            reason = reason
+                        )),
                     );
                     self.rebuild_camera_list();
                 }
@@ -399,8 +411,9 @@ impl Hub {
                 self.finish_eufy_setup(Ok(0));
                 self.set_link(
                     IntegrationApp::Eufy,
-                    LinkStatus::Offline(format!(
-                        "The Eufy helper is not signed in to Eufy. {reason}"
+                    LinkStatus::Offline(trf!(
+                        "The Eufy helper is not signed in to Eufy. {reason}",
+                        reason = reason
                     )),
                 );
                 self.rebuild_camera_list();
@@ -417,7 +430,7 @@ impl Hub {
                 }
                 self.set_account_detail(
                     IntegrationApp::Eufy,
-                    count_label(self.cameras.eufy_devices.len(), "device"),
+                    device_count_label(self.cameras.eufy_devices.len()),
                 );
                 self.rebuild_camera_list();
             }
@@ -439,7 +452,7 @@ impl Hub {
                     self.cameras.feeds.insert(
                         serial,
                         FeedState::Unavailable(
-                            "The camera ended the live view. Tap to start it again.".into(),
+                            tr("The camera ended the live view. Tap to start it again.").into(),
                         ),
                     );
                     self.rebuild_camera_list();
@@ -464,8 +477,9 @@ impl Hub {
                         Err(err) => {
                             self.stop_stream(
                                 &serial,
-                                FeedState::Unavailable(format!(
-                                    "The video could not be shown. {err:#}"
+                                FeedState::Unavailable(trf!(
+                                    "The video could not be shown. {reason}",
+                                    reason = format!("{err:#}")
                                 )),
                             );
                             self.rebuild_camera_list();
@@ -488,7 +502,9 @@ impl Hub {
                 message,
             } => {
                 // A stream that is already running is what was wanted.
-                if message.contains("already running") {
+                if message == tr("The live view is already running.")
+                    || message.contains("already running")
+                {
                     return;
                 }
                 tracing::warn!("Eufy {command} for {serial} failed: {message}");
