@@ -1,6 +1,7 @@
 //! Software Update: a Stable tab and an Experimental tab, and what the display is doing
 //! about either.
 
+use homeview_i18n::{date, decimal, tr, trf, DatePattern};
 use homeview_system::service::UpdateStatus;
 use homeview_system::update::{Channel, Progress, Release, UpdateOutcome};
 use iced::widget::{column, container, row, text, Space};
@@ -17,7 +18,7 @@ use crate::theme::{self, space, type_scale, UiAccessSettings};
 use crate::widgets::logo::logo;
 
 fn megabytes(bytes: u64) -> String {
-    format!("{:.1} MB", bytes as f64 / 1_000_000.0)
+    trf!("{size} MB", size = decimal(bytes as f64 / 1_000_000.0, 1))
 }
 
 /// How far a download has got, 0 to 1.
@@ -32,21 +33,25 @@ fn fraction(received: u64, total: u64) -> f32 {
 /// What the display says while it installs.
 fn progress_words(version: &str, progress: Progress) -> String {
     match progress {
-        Progress::Downloading { received, total } => format!(
-            "Downloading Homeview {version}: {} of {}",
-            megabytes(received),
-            megabytes(total)
+        Progress::Downloading { received, total } => trf!(
+            "Downloading Homeview {version}: {received} of {total}",
+            version = version,
+            received = megabytes(received),
+            total = megabytes(total)
         ),
-        Progress::Verifying => format!("Checking Homeview {version}\u{2026}"),
-        Progress::Installing => format!("Installing Homeview {version}\u{2026}"),
+        Progress::Verifying => trf!("Checking Homeview {version}\u{2026}", version = version),
+        Progress::Installing => trf!("Installing Homeview {version}\u{2026}", version = version),
     }
 }
 
 /// When GitHub last answered, in words.
 fn checked_words(status: &UpdateStatus) -> String {
     match status.last_checked {
-        Some(at) => format!("Last checked {}", at.format("%-d %B at %H:%M")),
-        None => "Not checked yet".to_string(),
+        Some(at) => trf!(
+            "Last checked {when}",
+            when = date(DatePattern::DayMonthAtTime, at)
+        ),
+        None => tr("Not checked yet").to_string(),
     }
 }
 
@@ -85,15 +90,19 @@ fn release_card<'a>(
         .asset
         .as_ref()
         .map(|asset| megabytes(asset.size))
-        .unwrap_or_else(|| "No version for this device".to_string());
+        .unwrap_or_else(|| tr("No version for this device").to_string());
     let words = column![
         text(release.name.clone())
             .size(access.px(type_scale::HEADLINE))
             .font(theme::FONT_BOLD)
             .color(theme::TEXT_PRIMARY),
-        text(format!("Version {} \u{b7} {size}", release.version))
-            .size(access.px(type_scale::FOOTNOTE))
-            .color(theme::IOS_GRAY),
+        text(trf!(
+            "Version {version} \u{b7} {size}",
+            version = release.version,
+            size = size
+        ))
+        .size(access.px(type_scale::FOOTNOTE))
+        .color(theme::IOS_GRAY),
     ]
     .spacing(space::XS)
     .width(Length::Fill);
@@ -133,8 +142,8 @@ pub(super) fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
     let mut sections = Vec::new();
 
     let tabs = [
-        (Channel::Stable, "Stable"),
-        (Channel::Experimental, "Experimental"),
+        (Channel::Stable, tr("Stable")),
+        (Channel::Experimental, tr("Experimental")),
     ]
     .into_iter()
     .map(|(tab, label)| {
@@ -158,13 +167,15 @@ pub(super) fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
     // How the last update ended, until it has been read.
     if let Some(outcome) = &status.outcome {
         let (heading, words) = match outcome {
-            UpdateOutcome::Updated(version) => {
-                ("Updated", format!("Homeview was updated to {version}."))
-            }
+            UpdateOutcome::Updated(version) => (
+                tr("Updated"),
+                trf!("Homeview was updated to {version}.", version = version),
+            ),
             UpdateOutcome::RolledBack(version) => (
-                "Update Removed",
-                format!(
-                    "Homeview {version} would not start, so the version before it was put back."
+                tr("Update Removed"),
+                trf!(
+                    "Homeview {version} would not start, so the version before it was put back.",
+                    version = version
                 ),
             ),
         };
@@ -174,7 +185,7 @@ pub(super) fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
                 vec![
                     note_row(Some(heading), words, access),
                     action_row(
-                        "OK",
+                        tr("OK"),
                         theme::SYSTEM_BLUE,
                         Some(Message::System(SystemMessage::OutcomeSeen)),
                         access,
@@ -192,9 +203,11 @@ pub(super) fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
             None,
             group(
                 vec![note_row(
-                    Some("Updates Are Not Set Up"),
-                    "This copy of Homeview was built by hand and does not know where its \
-                     updates come from. A version installed from a GitHub release does.",
+                    Some(tr("Updates Are Not Set Up")),
+                    tr(
+                        "This copy of Homeview was built by hand and does not know where its \
+                        updates come from. A version installed from a GitHub release does.",
+                    ),
                     access,
                 )],
                 access,
@@ -220,9 +233,9 @@ pub(super) fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
                         .size(access.px(type_scale::BODY))
                         .color(theme::TEXT_PRIMARY),
                     progress_bar(share),
-                    text(
+                    text(tr(
                         "Homeview restarts by itself when it is done. This takes a minute or two."
-                    )
+                    ))
                     .size(access.px(type_scale::FOOTNOTE))
                     .color(theme::IOS_GRAY),
                 ]
@@ -242,7 +255,7 @@ pub(super) fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
                 vec![GroupRow::Plain(framed(
                     row![
                         activity(20.0, theme::IOS_GRAY, access),
-                        text("Restarting into the new version\u{2026}")
+                        text(tr("Restarting into the new version\u{2026}"))
                             .size(access.px(type_scale::BODY))
                             .color(theme::TEXT_PRIMARY),
                     ]
@@ -262,9 +275,9 @@ pub(super) fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
             None,
             group(
                 vec![
-                    note_row(Some("That Did Not Work"), problem.clone(), access),
+                    note_row(Some(tr("That Did Not Work")), problem.clone(), access),
                     action_row(
-                        "Try Again",
+                        tr("Try Again"),
                         theme::SYSTEM_BLUE,
                         Some(Message::System(SystemMessage::CheckForUpdates)),
                         access,
@@ -278,20 +291,20 @@ pub(super) fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
     }
 
     let install = |label| status.can_install.then_some((label, ButtonRole::Primary));
-    let not_here = (!status.can_install).then_some(
+    let not_here = (!status.can_install).then_some(tr(
         "Updates are installed on the Raspberry Pi. This computer runs the version you build.",
-    );
+    ));
     match sys.tab {
         Channel::Stable => {
             sections.push(section(
                 None,
                 group(
                     vec![toggle_row(
-                        "Automatic Updates",
-                        Some(
+                        tr("Automatic Updates"),
+                        Some(tr(
                             "Installs a new Stable version at night, once it has been waiting \
                              for a day. The display always asks first.",
-                        ),
+                        )),
                         sys.automatic.enabled(),
                         Message::System(SystemMessage::SetAutomaticUpdates(
                             !sys.automatic.enabled(),
@@ -306,7 +319,7 @@ pub(super) fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
             match &status.offers.stable {
                 Some(release) => sections.push(section(
                     None,
-                    release_card(release, install("Update Now"), None, access),
+                    release_card(release, install(tr("Update Now")), None, access),
                     not_here,
                     access,
                 )),
@@ -319,11 +332,11 @@ pub(super) fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
                     None,
                     release_card(
                         release,
-                        install("Install"),
-                        Some(
+                        install(tr("Install")),
+                        Some(tr(
                             "An experimental version may be unfinished and may not work \
                              properly. It is never installed by itself.",
-                        ),
+                        )),
                         access,
                     ),
                     not_here,
@@ -333,31 +346,33 @@ pub(super) fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
                     None,
                     group(
                         vec![note_row(
-                            Some("No Experimental Version"),
-                            "There is no experimental version newer than the one that is running.",
+                            Some(tr("No Experimental Version")),
+                            tr("There is no experimental version newer than the one that is running."),
                             access,
                         )],
                         access,
                     ),
-                    Some(
+                    Some(tr(
                         "Experimental versions are published for trying things out before they \
                          are finished. They appear here and are only installed when you ask.",
-                    ),
+                    )),
                     access,
                 )),
             }
             if let Some(release) = &status.offers.back_to_stable {
                 sections.push(section(
-                    Some("Go Back to Stable"),
+                    Some(tr("Go Back to Stable")),
                     release_card(
                         release,
                         status
                             .can_install
-                            .then_some(("Go Back to Stable", ButtonRole::Secondary)),
+                            .then_some((tr("Go Back to Stable"), ButtonRole::Secondary)),
                         None,
                         access,
                     ),
-                    Some("Puts the newest Stable version back in place of the experimental one."),
+                    Some(tr(
+                        "Puts the newest Stable version back in place of the experimental one.",
+                    )),
                     access,
                 ));
             }
@@ -372,7 +387,7 @@ fn up_to_date<'a>(status: &UpdateStatus, access: UiAccessSettings) -> Element<'a
     let line: Element<'a, Message> = if status.checking {
         row![
             activity(18.0, theme::IOS_GRAY, access),
-            text("Checking for an update\u{2026}")
+            text(tr("Checking for an update\u{2026}"))
                 .size(access.px(type_scale::BODY))
                 .color(theme::IOS_GRAY),
         ]
@@ -380,7 +395,7 @@ fn up_to_date<'a>(status: &UpdateStatus, access: UiAccessSettings) -> Element<'a
         .align_y(Alignment::Center)
         .into()
     } else {
-        text("Homeview is up to date.")
+        text(tr("Homeview is up to date."))
             .size(access.px(type_scale::BODY))
             .color(theme::IOS_GRAY)
             .into()
@@ -410,14 +425,14 @@ fn up_to_date<'a>(status: &UpdateStatus, access: UiAccessSettings) -> Element<'a
 /// The running version, when GitHub was last asked, and the button to ask again.
 fn running_section<'a>(status: &UpdateStatus, access: UiAccessSettings) -> Element<'a, Message> {
     let mut rows = vec![value_row(
-        "This Display Runs",
+        tr("This Display Runs"),
         status.running.clone(),
         access,
     )];
     if status.set_up {
         rows.push(value_row("GitHub", checked_words(status), access));
         rows.push(action_row(
-            "Check Now",
+            tr("Check Now"),
             theme::SYSTEM_BLUE,
             (!status.checking).then_some(Message::System(SystemMessage::CheckForUpdates)),
             access,

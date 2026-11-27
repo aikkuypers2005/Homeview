@@ -1,6 +1,7 @@
 //! The Wi-Fi pane: the switch, the connected network, the networks in range, and setting up
 //! from a phone.
 
+use homeview_i18n::tr;
 use homeview_system::wifi::{bars, Network};
 use iced::widget::{row, text, Space};
 use iced::{Alignment, Element, Length};
@@ -62,14 +63,15 @@ pub(super) fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
 
     if !wifi.manageable {
         // A computer other than the Raspberry Pi: show, do not change.
-        let mut rows = vec![note_row(
+        let mut rows =
+            vec![note_row(
             None,
-            "Wi-Fi is set up in this computer's own settings. On the Raspberry Pi, this is \
-             where you choose the network.",
+            tr("Wi-Fi is set up in this computer's own settings. On the Raspberry Pi, this is \
+                where you choose the network."),
             access,
         )];
         if let Some(network) = wifi.connected() {
-            rows.push(value_row("Connected to", network.name.clone(), access));
+            rows.push(value_row(tr("Connected to"), network.name.clone(), access));
         }
         sections.push(section(None, group(rows, access), None, access));
     } else {
@@ -77,7 +79,7 @@ pub(super) fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
             None,
             group(
                 vec![toggle_row(
-                    "Wi-Fi",
+                    tr("Wi-Fi"),
                     None,
                     wifi.enabled,
                     Message::System(SystemMessage::WifiSetEnabled(!wifi.enabled)),
@@ -85,7 +87,7 @@ pub(super) fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
                 )],
                 access,
             ),
-            (!wifi.has_radio).then_some("This display has no Wi-Fi radio."),
+            (!wifi.has_radio).then_some(tr("This display has no Wi-Fi radio.")),
             access,
         ));
 
@@ -93,7 +95,11 @@ pub(super) fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
             sections.push(section(
                 None,
                 group(
-                    vec![note_row(Some("That Did Not Work"), problem.clone(), access)],
+                    vec![note_row(
+                        Some(tr("That Did Not Work")),
+                        problem.clone(),
+                        access,
+                    )],
                     access,
                 ),
                 None,
@@ -106,7 +112,7 @@ pub(super) fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
             connected.push(network_row(network, false, ctx));
         }
         if wifi.ethernet {
-            connected.push(value_row("Ethernet", "Connected", access));
+            connected.push(value_row(tr("Ethernet"), tr("Connected"), access));
         }
         if !connected.is_empty() {
             sections.push(section(None, group(connected, access), None, access));
@@ -124,7 +130,7 @@ pub(super) fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
                 others.push(GroupRow::Plain(framed(
                     row![
                         activity(18.0, theme::IOS_GRAY, access),
-                        text("Looking for networks\u{2026}")
+                        text(tr("Looking for networks\u{2026}"))
                             .size(access.px(type_scale::BODY))
                             .color(theme::IOS_GRAY),
                     ]
@@ -133,13 +139,13 @@ pub(super) fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
                 )));
             }
             others.push(action_row(
-                "Other\u{2026}",
+                tr("Other\u{2026}"),
                 theme::SYSTEM_BLUE,
                 Some(Message::System(SystemMessage::WifiOther)),
                 access,
             ));
             sections.push(section(
-                Some("Networks"),
+                Some(tr("Networks")),
                 group(others, access),
                 None,
                 access,
@@ -152,18 +158,18 @@ pub(super) fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
                 None,
                 group(
                     vec![nav_row(
-                        "Set Up from Your Phone",
+                        tr("Set Up from Your Phone"),
                         "",
                         Message::System(SystemMessage::WifiPhoneSetup),
                         access,
                     )],
                     access,
                 ),
-                Some(
+                Some(tr(
                     "Shows a QR code for your phone's camera. It opens a page where you choose \
                      the network and type its password. If the display has no network yet, it \
                      opens a small one of its own for your phone to join first.",
-                ),
+                )),
                 access,
             ));
         }
@@ -171,14 +177,14 @@ pub(super) fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
 
     let lan_ip = ctx.prefs.lan_ip.as_str();
     sections.push(section(
-        Some("This Display"),
+        Some(tr("This Display")),
         group(
             vec![value_row(
-                "Address",
+                tr("Address"),
                 if has_network(lan_ip) {
                     lan_ip
                 } else {
-                    "Not on a network"
+                    tr("Not on a network")
                 },
                 access,
             )],

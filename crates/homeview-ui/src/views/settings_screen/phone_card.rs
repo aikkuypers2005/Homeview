@@ -2,6 +2,7 @@
 //! the address to type if the camera cannot be used.
 
 use homeview_core::accounts::{IntegrationApp, PairingSession};
+use homeview_i18n::{tr, trf};
 use iced::widget::{column, container, image, row, text};
 use iced::{Alignment, Background, Border, Color, Element, Length, Theme};
 
@@ -16,8 +17,9 @@ const QR_MARGIN: f32 = 12.0;
 const STEP_MARK: f32 = 28.0;
 
 /// What is true of every code, shown under the card.
-const CODE_NOTE: &str = "The code works for 10 minutes. Homeview does not ask for a password \
-                         and does not store one.";
+fn code_note() -> &'static str {
+    tr("The code works for 10 minutes. Homeview does not ask for a password and does not store one.")
+}
 
 /// Draws the phone setup section for `app` under `heading`. While the code has not arrived
 /// yet a spinner stands in for the QR picture.
@@ -53,7 +55,7 @@ pub(super) fn phone_section<'a>(
     if let Some((session, _)) = session {
         words = words.push(
             column![
-                text("Or type this address into the phone's browser:")
+                text(tr("Or type this address into the phone's browser:"))
                     .size(access.px(type_scale::FOOTNOTE))
                     .color(theme::IOS_GRAY),
                 address_box(&session.pair_url, access),
@@ -62,7 +64,7 @@ pub(super) fn phone_section<'a>(
         );
     }
     words = words.push(capsule_button(
-        "New QR Code",
+        tr("New QR Code"),
         ButtonRole::Secondary,
         Message::RefreshPairingQr(app),
         access,
@@ -71,7 +73,7 @@ pub(super) fn phone_section<'a>(
     let code: Element<'a, Message> = match session {
         Some((session, handle)) => column![
             qr_picture(handle),
-            text(format!("Code {}", session.code))
+            text(trf!("Code {code}", code = session.code))
                 .size(access.px(type_scale::BODY))
                 .font(theme::FONT_SEMIBOLD)
                 .color(theme::TEXT_PRIMARY),
@@ -91,7 +93,7 @@ pub(super) fn phone_section<'a>(
             space::XL,
             access,
         ),
-        Some(CODE_NOTE),
+        Some(code_note()),
         access,
     )
 }
@@ -123,7 +125,7 @@ fn qr_placeholder<'a>(access: UiAccessSettings) -> Element<'a, Message> {
     container(
         column![
             activity(28.0, theme::TEXT_SECONDARY, access),
-            text("Preparing code…")
+            text(tr("Preparing code…"))
                 .size(access.px(type_scale::FOOTNOTE))
                 .color(theme::IOS_GRAY),
         ]
