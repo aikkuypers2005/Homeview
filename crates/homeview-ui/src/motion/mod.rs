@@ -3,6 +3,7 @@
 pub mod ambient;
 pub mod clock;
 pub mod overlay;
+pub mod pager;
 pub mod probe;
 pub mod scroll;
 pub mod source;

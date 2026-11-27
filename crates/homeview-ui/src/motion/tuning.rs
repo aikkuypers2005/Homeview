@@ -28,6 +28,8 @@ pub const WAKE: Spring = Spring::new(0.35, 0.0);
 /// A control under a finger, and its release.
 pub const PRESS: Spring = Spring::new(0.22, 0.0);
 pub const RELEASE: Spring = Spring::new(0.35, 0.15);
+/// One setup step pushing the last one out sideways.
+pub const SETUP_PUSH: Spring = Spring::new(0.50, 0.0);
 
 /// How dark the screen behind a card or the doorbell gets (0 to 1).
 pub const BACKDROP_DIM: f32 = 0.6;
@@ -73,3 +75,15 @@ pub const DRAG_CLOSE_DISTANCE: f32 = 160.0;
 /// drawn at a handful of sizes.
 pub const PRESSED_SCALE: f32 = 0.955;
 pub const PRESS_STEPS: f32 = 6.0;
+/// How far the setup step being left drifts sideways, as a share of the screen's width, while
+/// it fades away under the step coming in.
+pub const SETUP_PUSH_PARALLAX: f32 = 0.33;
+/// The setup greeting: how long the word takes to write itself, how long it stays, and how
+/// long it takes to fade.
+// Nothing uses these until the Setup Assistant arrives.
+#[allow(dead_code)]
+pub const HELLO_WRITE_SECS: f64 = 1.3;
+#[allow(dead_code)]
+pub const HELLO_HOLD_SECS: f64 = 1.2;
+#[allow(dead_code)]
+pub const HELLO_FADE_SECS: f64 = 0.5;
