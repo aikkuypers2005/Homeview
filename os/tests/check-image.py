@@ -14,8 +14,10 @@ import sys
 import tempfile
 from pathlib import Path
 
-# Uncompressed system.img ceiling in MiB (config 256 + boot-a 128 + boot-b 128 + system-a squashfs).
-IMAGE_MAX_MIB = 1536
+# Uncompressed sparse system.img ceiling in MiB. Rugix Bakery sizes partition 5
+# (system-a) from 1.2x the uncompressed rootfs size even when using SquashFS
+# (config 256 + boot-a 128 + boot-b 128 + ~1.3 GiB system-a = ~1840 MiB).
+IMAGE_MAX_MIB = 2048
 MIB = 1024 * 1024
 
 
