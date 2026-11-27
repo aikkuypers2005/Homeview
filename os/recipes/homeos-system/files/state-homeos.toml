@@ -1,7 +1,8 @@
 # Persistent directories that survive reboots and A/B updates on the data partition.
 # Note: /etc/machine-id is automatically persisted by Rugix Ctrl in /run/rugix/state/machine-id,
-# and the active time zone (/etc/localtime) is persisted via /run/rugix/state/app/timezone
-# so timedatectl's atomic rename on /etc/localtime never hits EBUSY on a bind mount.
+# SSH host keys (if SSH is ever enabled) live in /run/rugix/state/ssh, and the active
+# time zone (/etc/localtime) is persisted via /run/rugix/state/app/timezone so
+# timedatectl's atomic rename on /etc/localtime never hits EBUSY on a bind mount.
 
 [[persist]]
 directory = "/var/lib/homeview"
@@ -11,3 +12,6 @@ directory = "/etc/NetworkManager/system-connections"
 
 [[persist]]
 directory = "/var/lib/NetworkManager"
+
+[[persist]]
+directory = "/var/lib/systemd/timesync"

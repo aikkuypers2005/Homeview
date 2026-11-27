@@ -15,7 +15,11 @@ Environment=XDG_RUNTIME_DIR=/run/homeview-run
 Environment=WLR_LIBINPUT_NO_DEVICES=1
 Environment=RUST_LOG=info,homeview=debug
 Environment=WGPU_BACKEND=vulkan
-ExecStart=/usr/bin/cage -s -- /usr/local/bin/homeview --fullscreen
+# Always ensure the persisted Homeview config folder and graphics state directory exist
+# and belong to the unprivileged homeview user before starting.
+ExecStartPre=+/usr/bin/install -d -m 0755 -o homeview -g homeview /var/lib/homeview /var/lib/homeview/config /run/homeos-graphics
+ExecStartPre=+/bin/chown -R homeview:homeview /var/lib/homeview
+ExecStart=/usr/local/bin/homeos-launch.sh
 Restart=always
 RestartSec=3
 StandardOutput=journal

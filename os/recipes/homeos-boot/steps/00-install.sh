@@ -21,8 +21,8 @@ install -D -m 0755 \
     /etc/initramfs-tools/hooks/splash-screen-hook.sh
 sed -i 's|splash-image-path|homeos-splash.tga|g' /etc/initramfs-tools/hooks/splash-screen-hook.sh
 
-# Ensure squashfs is in initramfs and rebuild initramfs for every installed kernel.
-echo "squashfs" > /usr/share/initramfs-tools/modules.d/rugix
+# Ensure squashfs and overlay are in initramfs and rebuild initramfs for every installed kernel.
+printf 'squashfs\noverlay\n' > /usr/share/initramfs-tools/modules.d/rugix
 update-initramfs -k all -u
 
 install -D -m 0644 "${FILES_DIR}/config.txt" /boot/firmware/config.txt

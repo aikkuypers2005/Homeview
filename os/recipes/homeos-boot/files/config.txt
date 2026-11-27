@@ -7,7 +7,8 @@ arm_64bit=1
 # SquashFS root mounting and the early kernel boot splash logo.
 auto_initramfs=1
 
-# Suppress the Raspberry Pi rainbow test square on power-on.
+# Skip the default 1-second bootloader delay and suppress the rainbow splash square.
+boot_delay=0
 disable_splash=1
 
 # Enable DRM VC4/V3D KMS graphics (HDMI display and Vulkan).

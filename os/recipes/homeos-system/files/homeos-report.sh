@@ -1,6 +1,8 @@
 #!/bin/bash
 # Write a plain-language diagnostic report (homeos-report.txt) to the
 # Windows-readable config partition after boot, or to stdout / --output <file>.
+# Rotates the previous boot's report to homeos-report-previous.txt once per boot
+# and writes atomically via a temporary file + rename + sync.
 set -uo pipefail
 
 config_dir="/run/rugix/mounts/config"
@@ -50,14 +52,17 @@ read_dt_string() {
     fi
 }
 
+homeos_ver="$(cat /etc/homeos-version 2>/dev/null || echo 'unknown')"
+
 {
     echo "================================================================"
     echo "HomeOS Start-up Report"
+    echo "Build: $homeos_ver"
     echo "Generated: $(date -u '+%Y-%m-%d %H:%M:%S UTC' 2>/dev/null || date)"
     echo "================================================================"
     echo
 
-    echo "=== 1. Raspberry Pi & Bootloader ==="
+    echo "=== 1. Raspberry Pi, Bootloader, Power & Temperature ==="
     pi_model="$(read_dt_string /proc/device-tree/model || true)"
     pi_serial="$(read_dt_string /proc/device-tree/serial-number || true)"
     echo "Board model: ${pi_model:-Unknown (not running on Raspberry Pi hardware)}"
@@ -66,8 +71,19 @@ read_dt_string() {
     if command -v vcgencmd >/dev/null 2>&1 && vcgencmd bootloader_version >/dev/null 2>&1; then
         echo "Bootloader (vcgencmd):"
         vcgencmd bootloader_version 2>&1 | sed 's/^/  /'
+        echo "Power / throttling (vcgencmd get_throttled):"
+        vcgencmd get_throttled 2>&1 | sed 's/^/  /'
+        echo "Chip temperature (vcgencmd measure_temp):"
+        vcgencmd measure_temp 2>&1 | sed 's/^/  /'
     else
         echo "Bootloader (vcgencmd): unavailable (no VideoCore firmware interface)"
+    fi
+
+    if [ -r /sys/class/thermal/thermal_zone0/temp ]; then
+        mc="$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null || echo 0)"
+        if [ "$mc" -gt 0 ] 2>/dev/null; then
+            echo "Thermal zone 0: $((mc / 1000)).$(( (mc % 1000) / 100 )) C"
+        fi
     fi
 
     bl_ver="$(read_dt_string /proc/device-tree/chosen/bootloader/version || true)"
@@ -85,12 +101,10 @@ read_dt_string() {
     fi
     echo
 
-    echo "=== 2. HomeOS Version, Active Copy & Kernel ==="
-    homeos_ver="$(cat /etc/homeos-version 2>/dev/null || echo 'unknown')"
-    echo "HomeOS version: $homeos_ver"
+    echo "=== 2. HomeOS Version, Active Copy, Storage & Memory ==="
+    echo "HomeOS build: $homeos_ver"
     echo "Kernel: $(uname -a)"
 
-    active_copy="unknown"
     if command -v rugix-ctrl >/dev/null 2>&1 && rugix_info="$(rugix-ctrl system info 2>/dev/null)"; then
         echo "Rugix system info:"
         printf '%s\n' "$rugix_info" | sed 's/^/  /'
@@ -104,13 +118,37 @@ read_dt_string() {
         echo "Active copy: $active_copy"
     fi
 
+    echo "Memory:"
+    free -h 2>&1 | sed 's/^/  /'
+
+    echo "Partitions (data area and second system copy):"
+    if command -v lsblk >/dev/null 2>&1; then
+        lsblk -o NAME,SIZE,FSTYPE,PARTUUID,MOUNTPOINT 2>&1 | sed 's/^/  /'
+    fi
     if [ -d /run/rugix/mounts/data ]; then
         echo "Data area usage:"
         df -h /run/rugix/mounts/data 2>&1 | sed 's/^/  /'
     fi
+    if [ -d /run/rugix/mounts/system ]; then
+        echo "System partition usage:"
+        df -h /run/rugix/mounts/system 2>&1 | sed 's/^/  /'
+    fi
     echo
 
-    echo "=== 3. Screens & Display Modes ==="
+    echo "=== 3. Homeview Graphics Choice, Restarts & Data Folder ==="
+    if [ -r /run/homeos-graphics/choice ]; then
+        echo "Graphics selection:"
+        sed 's/^/  /' /run/homeos-graphics/choice
+    else
+        echo "Graphics selection: default (vulkan, frame-read on)"
+    fi
+    n_restarts="$(systemctl show homeview.service -p NRestarts --value 2>/dev/null || echo 'unknown')"
+    echo "Homeview service restarts (NRestarts): $n_restarts"
+    echo "Homeview data folder (/var/lib/homeview and config/):"
+    ls -la /var/lib/homeview /var/lib/homeview/config 2>&1 | sed 's/^/  /'
+    echo
+
+    echo "=== 4. Screens & Display Modes ==="
     found_drm=0
     for conn in /sys/class/drm/card*-*; do
         [ -e "$conn" ] || continue
@@ -133,7 +171,7 @@ read_dt_string() {
         echo "Framebuffer fb0 virtual size: $(cat /sys/class/graphics/fb0/virtual_size 2>/dev/null || true)"
     fi
     echo "Display mode notes from cage/Homeview logs:"
-    mode_lines="$(journalctl -u homeview.service --no-pager 2>/dev/null | grep -iE 'mode|resolution|scale|output|display|vulkan|adapter|wgpu' | tail -n 15 || true)"
+    mode_lines="$(journalctl -u homeview.service --no-pager 2>/dev/null | grep -iE 'mode|resolution|scale|output|display|vulkan|adapter|wgpu|gl' | tail -n 15 || true)"
     if [ -n "$mode_lines" ]; then
         printf '%s\n' "$mode_lines" | sed 's/^/  /'
     else
@@ -141,7 +179,7 @@ read_dt_string() {
     fi
     echo
 
-    echo "=== 4. Touch & Other Input Devices ==="
+    echo "=== 5. Touch & Other Input Devices ==="
     if [ -r /proc/bus/input/devices ] && [ -s /proc/bus/input/devices ]; then
         grep -E '^(I:|N:|P:|H:)' /proc/bus/input/devices | sed 's/^/  /'
     else
@@ -153,7 +191,7 @@ read_dt_string() {
     fi
     echo
 
-    echo "=== 5. Sound Devices ==="
+    echo "=== 6. Sound Devices ==="
     if command -v aplay >/dev/null 2>&1; then
         aplay -l 2>&1 | sed 's/^/  /' || true
     fi
@@ -165,10 +203,19 @@ read_dt_string() {
     fi
     echo
 
-    echo "=== 6. Wi-Fi Device & Country ==="
+    echo "=== 7. Wi-Fi Device, Country & rfkill ==="
     if command -v nmcli >/dev/null 2>&1; then
         echo "NetworkManager devices:"
         nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device 2>&1 | sed 's/^/  /' || true
+    fi
+    if command -v rfkill >/dev/null 2>&1; then
+        echo "rfkill state:"
+        rfkill_out="$(rfkill list 2>&1 || true)"
+        if [ -n "$rfkill_out" ]; then
+            printf '%s\n' "$rfkill_out" | sed 's/^/  /'
+        else
+            echo "  (no rfkill devices)"
+        fi
     fi
     if command -v iw >/dev/null 2>&1; then
         echo "Wireless interfaces (iw dev):"
@@ -186,7 +233,7 @@ read_dt_string() {
     fi
     echo
 
-    echo "=== 7. Backlight Control & 1-Wire Temperature Sensor ==="
+    echo "=== 8. Backlight Control & 1-Wire Temperature Sensor ==="
     found_bl=0
     for bl in /sys/class/backlight/*; do
         [ -e "$bl" ] || continue
@@ -214,7 +261,7 @@ read_dt_string() {
     fi
     echo
 
-    echo "=== 8. Start-up Time ==="
+    echo "=== 9. Start-up Time ==="
     echo "Total:"
     systemd-analyze time 2>&1 | sed 's/^/  /' || true
     echo
@@ -225,7 +272,7 @@ read_dt_string() {
     systemd-analyze critical-chain homeview.service 2>&1 | sed 's/^/  /' || true
     echo
 
-    echo "=== 9. Failed Units ==="
+    echo "=== 10. Failed Units ==="
     failed_units="$(systemctl --failed --no-pager --plain --no-legend 2>&1 || true)"
     if [ -n "$failed_units" ]; then
         printf '%s\n' "$failed_units" | sed 's/^/  /'
@@ -234,7 +281,25 @@ read_dt_string() {
     fi
     echo
 
-    echo "=== 10. Last 100 Lines from Homeview & Cage ==="
+    echo "=== 11. Kernel Warnings & Errors (last 80 lines) ==="
+    k_errs="$(journalctl -k -b -p warning --no-pager -n 80 2>/dev/null || true)"
+    if [ -n "$k_errs" ]; then
+        printf '%s\n' "$k_errs"
+    else
+        echo "(none or unavailable in container)"
+    fi
+    echo
+
+    echo "=== 12. System Error Logs of This Start (last 80 lines) ==="
+    sys_errs="$(journalctl -b -p err --no-pager -n 80 2>/dev/null || true)"
+    if [ -n "$sys_errs" ]; then
+        printf '%s\n' "$sys_errs"
+    else
+        echo "(none)"
+    fi
+    echo
+
+    echo "=== 13. Last 100 Lines from Homeview & Cage ==="
     journalctl -u homeview.service -n 100 --no-pager 2>&1 || echo "(no journal entries)"
 } > "$tmp_report"
 
@@ -244,7 +309,10 @@ case "$output_mode" in
         ;;
     file)
         mkdir -p "$(dirname "$output_file")"
-        cp "$tmp_report" "$output_file"
+        cp "$tmp_report" "${output_file}.tmp"
+        sync
+        mv -f "${output_file}.tmp" "$output_file"
+        sync
         ;;
     config)
         if [ ! -d "$config_dir" ]; then
@@ -256,7 +324,18 @@ case "$output_mode" in
         }
         trap 'remount_ro; cleanup' EXIT
         if mount -o remount,rw "$config_dir" 2>/dev/null; then
-            cp "$tmp_report" "$output_file"
+            # Rotate previous boot's report once per boot (keep 30s and 120s updates
+            # of the current boot overwriting only homeos-report.txt).
+            if [ ! -f /run/homeos-report-rotated ] && [ -f "$output_file" ]; then
+                cp "$output_file" "$config_dir/homeos-report-previous.txt.tmp"
+                sync
+                mv -f "$config_dir/homeos-report-previous.txt.tmp" "$config_dir/homeos-report-previous.txt"
+            fi
+            touch /run/homeos-report-rotated
+
+            cp "$tmp_report" "${output_file}.tmp"
+            sync
+            mv -f "${output_file}.tmp" "$output_file"
             sync
             mount -o remount,ro "$config_dir"
         else

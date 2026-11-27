@@ -37,6 +37,7 @@ nftables                 # Firewall/NAT backend for NetworkManager's ipv4.method
 firmware-brcm80211       # Broadcom/Cypress Wi-Fi firmware for Pi 4 and Pi 5
 wireless-regdb           # Wi-Fi regulatory database (country channels and power limits)
 iw                       # Wi-Fi device and regulatory country inspection for homeos-report.txt
+rfkill                   # Wireless soft/hard block status inspection for homeos-report.txt
 iproute2                 # Basic network interface tooling used by NetworkManager/diagnostics
 
 # --- Permissions, media, and audio ---

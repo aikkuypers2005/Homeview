@@ -7,14 +7,13 @@ import argparse
 import json
 import os
 import re
-import shutil
 import struct
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-# Uncompressed sparse system.img ceiling in MiB. Rugix Bakery sizes partition 5
+# Uncompressed sparse homeos.img ceiling in MiB. Rugix Bakery sizes partition 5
 # (system-a) from 1.2x the uncompressed rootfs size even when using SquashFS
 # (config 256 + boot-a 128 + boot-b 128 + ~1.3 GiB system-a = ~1840 MiB).
 IMAGE_MAX_MIB = 2048
@@ -52,7 +51,7 @@ def check_partitions(img: Path) -> dict[int, dict]:
         parts[idx] = part
 
     # Rugix rpi-tryboot MBR layout in the image:
-    # 1: config (256 MiB FAT32), 2: boot-a (128 MiB FAT32), 3: boot-b (128 MiB placeholder),
+    # 1: config (256 MiB FAT32), 2: boot-a (128 MiB FAT32), 3: boot-b (128 MiB FAT32),
     # 4: extended container, 5: system-a (Linux SquashFS).
     assert set(parts.keys()) == {1, 2, 3, 4, 5}, f"Unexpected partitions: {sorted(parts.keys())}"
     assert parts[1]["type"].lower() == "c", f"Partition 1 type={parts[1]['type']}"
@@ -79,13 +78,20 @@ def check_config_partition(img: Path, part1: dict) -> None:
     assert "boot_partition=2" in autoboot, f"autoboot.txt missing boot_partition=2:\n{autoboot}"
     assert "boot_partition=3" in autoboot, f"autoboot.txt missing boot_partition=3:\n{autoboot}"
 
-    # .rugix/bootstrap triggers Rugix Ctrl to create system-b + data filling the card on first boot.
     rugix_files = run(["mdir", "-b", "-i", target, "::/.rugix"]).stdout
     assert "bootstrap" in rugix_files, f"Missing .rugix/bootstrap marker:\n{rugix_files}"
 
 
-def check_boot_partition(img: Path, part2: dict, tmp_dir: Path) -> None:
-    target = mtools_target(img, part2["start"])
+def check_one_boot_partition(
+    img: Path,
+    part: dict,
+    slot_name: str,
+    root_part_num: int,
+    tmp_dir: Path,
+    artifact_dir: Path,
+    check_initramfs: bool,
+) -> None:
+    target = mtools_target(img, part["start"])
     files = mdir(target)
 
     required_boot = (
@@ -100,39 +106,40 @@ def check_boot_partition(img: Path, part2: dict, tmp_dir: Path) -> None:
         "bcm2712-rpi-500.dtb",
         "config.txt",
         "cmdline.txt",
+        "cmdline-verbose.txt",
         "overlays",
     )
     for name in required_boot:
-        assert name in files, f"Missing {name} on boot-a partition"
+        assert name in files, f"Missing {name} on {slot_name} partition"
     assert any(f.startswith("bcm2712-rpi-cm5") and f.endswith(".dtb") for f in files), (
-        "Missing Pi CM5 DTB on boot-a partition"
+        f"Missing Pi CM5 DTB on {slot_name} partition"
     )
 
     overlays = run(["mdir", "-b", "-i", target, "::/overlays"]).stdout
-    assert "w1-gpio.dtbo" in overlays, "Missing overlays/w1-gpio.dtbo on boot-a"
+    assert "w1-gpio.dtbo" in overlays, f"Missing overlays/w1-gpio.dtbo on {slot_name}"
 
     config_txt = mtype(target, "config.txt").decode()
     for line in (
         "arm_64bit=1",
         "auto_initramfs=1",
+        "boot_delay=0",
         "disable_splash=1",
         "dtoverlay=vc4-kms-v3d",
         "dtparam=audio=on",
         "dtoverlay=w1-gpio",
         "enable_uart=0",
     ):
-        assert line in config_txt, f"config.txt missing '{line}':\n{config_txt}"
+        assert line in config_txt, f"{slot_name}/config.txt missing '{line}':\n{config_txt}"
 
     with img.open("rb") as fh:
         (disk_id,) = struct.unpack("<I", fh.read(512)[440:444])
-    expected_root = f"root=PARTUUID={disk_id:08X}-05"
+    expected_root = f"root=PARTUUID={disk_id:08X}-{root_part_num:02d}"
 
     cmdline = mtype(target, "cmdline.txt").decode().strip()
     tokens = cmdline.split()
     for token in (
         "console=tty3",
         "loglevel=0",
-        "logo.nologo",
         "vt.global_cursor_default=0",
         "fullscreen_logo=1",
         "fullscreen_logo_name=homeos-splash.tga",
@@ -140,22 +147,66 @@ def check_boot_partition(img: Path, part2: dict, tmp_dir: Path) -> None:
         "rootfstype=squashfs",
         "init=/usr/bin/rugix-ctrl",
     ):
-        assert token in tokens, f"cmdline.txt missing '{token}': {cmdline}"
+        assert token in tokens, f"{slot_name}/cmdline.txt missing '{token}': {cmdline}"
+    assert "logo.nologo" not in tokens, (
+        f"{slot_name}/cmdline.txt must NOT contain logo.nologo (it disables fb_find_logo): {cmdline}"
+    )
     assert any(t.lower() == expected_root.lower() for t in tokens), (
-        f"cmdline.txt missing {expected_root}: {cmdline}"
+        f"{slot_name}/cmdline.txt missing {expected_root}: {cmdline}"
     )
     assert "console=serial0" not in cmdline and "console=tty1" not in tokens, (
-        f"cmdline.txt must not enable tty1/serial console: {cmdline}"
+        f"{slot_name}/cmdline.txt must not enable tty1/serial console: {cmdline}"
     )
 
-    for initrd in ("initramfs8", "initramfs_2712"):
-        local_initrd = tmp_dir / initrd
-        mcopy_out(target, initrd, local_initrd)
-        contents = run(["lsinitramfs", str(local_initrd)]).stdout
-        assert "lib/firmware/homeos-splash.tga" in contents, (
-            f"{initrd} does not bundle lib/firmware/homeos-splash.tga"
-        )
-        assert "squashfs" in contents, f"{initrd} missing squashfs module/support"
+    cmdline_verbose = mtype(target, "cmdline-verbose.txt").decode().strip()
+    vtokens = cmdline_verbose.split()
+    for token in (
+        "console=tty1",
+        "loglevel=7",
+        "systemd.show_status=true",
+        "rootfstype=squashfs",
+        "init=/usr/bin/rugix-ctrl",
+    ):
+        assert token in vtokens, f"{slot_name}/cmdline-verbose.txt missing '{token}': {cmdline_verbose}"
+    assert any(t.lower() == expected_root.lower() for t in vtokens), (
+        f"{slot_name}/cmdline-verbose.txt missing {expected_root}: {cmdline_verbose}"
+    )
+
+    # Export actual config.txt, cmdline.txt, and cmdline-verbose.txt into the checks artifact.
+    slot_out = artifact_dir / slot_name
+    slot_out.mkdir(parents=True, exist_ok=True)
+    (slot_out / "config.txt").write_text(config_txt)
+    (slot_out / "cmdline.txt").write_text(cmdline + "\n")
+    (slot_out / "cmdline-verbose.txt").write_text(cmdline_verbose + "\n")
+
+    if check_initramfs:
+        for initrd in ("initramfs8", "initramfs_2712"):
+            local_initrd = tmp_dir / f"{slot_name}-{initrd}"
+            mcopy_out(target, initrd, local_initrd)
+            contents = run(["lsinitramfs", str(local_initrd)]).stdout
+            lines = contents.splitlines()
+
+            splash_matches = [l for l in lines if l.endswith("lib/firmware/homeos-splash.tga")]
+            squashfs_matches = [l for l in lines if "squashfs" in l]
+            overlay_matches = [l for l in lines if "overlay" in l]
+            drm_matches = [
+                l
+                for l in lines
+                if any(k in l for k in ("/vc4.", "/v3d.", "/drm.", "drivers/gpu/drm"))
+            ]
+
+            assert splash_matches, f"{slot_name}/{initrd} missing splash TGA under lib/firmware/"
+            assert squashfs_matches, f"{slot_name}/{initrd} missing squashfs module"
+            assert overlay_matches, f"{slot_name}/{initrd} missing overlay module"
+            print(
+                f"{slot_name}/{initrd}: splash={splash_matches[0]}, "
+                f"squashfs={len(squashfs_matches)} entries, overlay={len(overlay_matches)} entries, "
+                f"drm/vc4/v3d={len(drm_matches)} entries"
+            )
+            if drm_matches:
+                print("  DRM/GPU entries in initramfs:", ", ".join(drm_matches[:8]))
+            else:
+                print("  DRM/GPU modules (vc4/v3d) are NOT in initramfs (loaded from rootfs after pivot_root)")
 
 
 def extract_system_a(img: Path, part5: dict, out_dir: Path) -> Path:
@@ -188,12 +239,22 @@ def check_rootfs(rootfs: Path, repo_root: Path, artifact_dir: Path) -> None:
     assert m, "Could not parse version from Cargo.toml"
     expected_version = m.group(1)
 
-    assert (rootfs / "etc/homeos-version").read_text().strip() == expected_version
+    homeos_ver = (rootfs / "etc/homeos-version").read_text().strip()
+    assert homeos_ver.startswith(f"{expected_version}+"), (
+        f"Expected /etc/homeos-version to start with '{expected_version}+', got '{homeos_ver}'"
+    )
 
     hv_bin = rootfs / "usr/local/bin/homeview"
     assert hv_bin.is_file() and os.access(hv_bin, os.X_OK), "Missing executable /usr/local/bin/homeview"
     file_out = run(["file", str(hv_bin)]).stdout
     assert "ARM aarch64" in file_out, f"Unexpected binary architecture: {file_out}"
+
+    launch_script = rootfs / "usr/local/bin/homeos-launch.sh"
+    assert launch_script.is_file() and os.access(launch_script, os.X_OK), "Missing homeos-launch.sh"
+    launch_text = launch_script.read_text()
+    assert "/usr/bin/cage -s -- /usr/local/bin/homeview --fullscreen" in launch_text
+    assert "homeos-settings.txt" in launch_text
+    assert "HOMEVIEW_NO_FRAME_READ=1" in launch_text
 
     # Verify Homeview systemd unit and enabled symlink.
     svc_file = rootfs / "etc/systemd/system/homeview.service"
@@ -201,14 +262,18 @@ def check_rootfs(rootfs: Path, repo_root: Path, artifact_dir: Path) -> None:
     for expected in (
         "User=homeview",
         "WorkingDirectory=/var/lib/homeview",
-        "Environment=WGPU_BACKEND=vulkan",
-        "ExecStart=/usr/bin/cage -s -- /usr/local/bin/homeview --fullscreen",
+        "ExecStartPre=+/usr/bin/install -d -m 0755 -o homeview -g homeview /var/lib/homeview /var/lib/homeview/config",
+        "ExecStart=/usr/local/bin/homeos-launch.sh",
         "Restart=always",
     ):
         assert expected in svc, f"homeview.service missing '{expected}'"
     assert "network-online.target" not in svc, "homeview.service must not wait for network-online"
     wants = rootfs / "etc/systemd/system/multi-user.target.wants/homeview.service"
     assert wants.is_symlink(), "homeview.service is not enabled in multi-user.target.wants"
+
+    # Verify report timer triggers at 30s and 120s.
+    timer_text = (rootfs / "etc/systemd/system/homeos-report.timer").read_text()
+    assert "OnStartupSec=30s" in timer_text and "OnStartupSec=120s" in timer_text
 
     # Verify deploy/*.rules match the installed HomeOS rules (with pi -> homeview).
     for rule in ("50-homeview-network.rules", "50-homeview-power.rules", "50-homeview-time.rules"):
@@ -217,6 +282,7 @@ def check_rootfs(rootfs: Path, repo_root: Path, artifact_dir: Path) -> None:
         )
         installed_rule = (rootfs / "etc/polkit-1/rules.d" / rule).read_text()
         assert installed_rule == expected_rule, f"Installed {rule} drifted from deploy/{rule}"
+        assert 'subject.user === "homeview"' in installed_rule
 
     assert (rootfs / "etc/udev/rules.d/99-backlight.rules").read_bytes() == (
         repo_root / "deploy/99-backlight.rules"
@@ -235,6 +301,7 @@ def check_rootfs(rootfs: Path, repo_root: Path, artifact_dir: Path) -> None:
         "/var/lib/homeview",
         "/etc/NetworkManager/system-connections",
         "/var/lib/NetworkManager",
+        "/var/lib/systemd/timesync",
     ):
         assert persist_dir in state_homeos, f"Missing persisted directory {persist_dir}"
 
@@ -291,6 +358,7 @@ def check_rootfs(rootfs: Path, repo_root: Path, artifact_dir: Path) -> None:
         rows.append((int(kb_str), name, ver))
         installed_names.add(name)
 
+    assert "rfkill" in installed_names, "Missing rfkill package"
     forbidden = {"gcc", "g++", "make", "bluez", "bluez-firmware", "cups", "cups-daemon", "man-db", "locales", "xwayland"}
     present_forbidden = sorted(forbidden & installed_names)
     assert not present_forbidden, f"Forbidden packages present: {present_forbidden}"
@@ -301,7 +369,7 @@ def check_rootfs(rootfs: Path, repo_root: Path, artifact_dir: Path) -> None:
     total_kb = sum(r[0] for r in rows)
     total_mib = total_kb / 1024.0
     summary_lines = [
-        f"HomeOS version: {expected_version}",
+        f"HomeOS build: {homeos_ver}",
         f"Installed Debian packages: {len(rows)}",
         f"Total installed package size: {total_kb} KiB ({total_mib:.1f} MiB)",
         "",
@@ -333,14 +401,18 @@ def main() -> int:
         f"Image size {img_mib:.1f} MiB exceeds limit {IMAGE_MAX_MIB} MiB"
     )
 
+    artifact_dir = args.artifacts.resolve()
+    artifact_dir.mkdir(parents=True, exist_ok=True)
+
     parts = check_partitions(img)
     check_config_partition(img, parts[1])
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
-        check_boot_partition(img, parts[2], tmp_dir)
+        check_one_boot_partition(img, parts[2], "boot-a", 5, tmp_dir, artifact_dir, check_initramfs=True)
+        check_one_boot_partition(img, parts[3], "boot-b", 6, tmp_dir, artifact_dir, check_initramfs=True)
         rootfs = extract_system_a(img, parts[5], tmp_dir)
-        check_rootfs(rootfs, args.repo_root.resolve(), args.artifacts.resolve())
+        check_rootfs(rootfs, args.repo_root.resolve(), artifact_dir)
 
     print("check-image: ALL CHECKS PASSED")
     return 0

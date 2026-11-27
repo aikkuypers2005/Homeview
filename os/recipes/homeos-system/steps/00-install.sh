@@ -48,9 +48,15 @@ fi
 passwd -l homeview
 install -d -m 0755 -o homeview -g homeview /var/lib/homeview /var/lib/homeview/config
 
-# Ensure /etc/NetworkManager/system-connections exists so Rugix Ctrl can bind-mount it.
+# Ensure persisted directories exist with proper ownership so Rugix Ctrl's initial
+# cp -a copies them cleanly into /run/rugix/mounts/data/state/default/persist/.
 install -d -m 0700 -o root -g root /etc/NetworkManager/system-connections
 install -d -m 0755 -o root -g root /var/lib/NetworkManager
+if id -u systemd-timesync >/dev/null 2>&1; then
+    install -d -m 0755 -o systemd-timesync -g systemd-timesync /var/lib/systemd/timesync
+else
+    install -d -m 0755 -o root -g root /var/lib/systemd/timesync
+fi
 
 # Install Rugix bootstrapping and state persistence config.
 install -D -m 0644 "${FILES_DIR}/bootstrapping.toml" /etc/rugix/bootstrapping.toml

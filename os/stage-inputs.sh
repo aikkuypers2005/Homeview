@@ -20,21 +20,32 @@ if [ -z "$version" ]; then
     exit 1
 fi
 
+commit="$(git -C "$repo_root" rev-parse --short=7 HEAD 2>/dev/null || echo "unknown")"
+build_time="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+image_tag="${version}-${commit}"
+full_version="${version}+${commit} (built ${build_time})"
+
 rm -rf "$stage_dir"
 mkdir -p "$stage_dir/bin" "$stage_dir/polkit" "$stage_dir/udev"
 
 cp "$homeview_bin" "$stage_dir/bin/homeview"
 chmod 755 "$stage_dir/bin/homeview"
 
-printf '%s\n' "$version" > "$stage_dir/homeos-version"
+printf '%s\n' "$full_version" > "$stage_dir/homeos-version"
+printf '%s\n' "$image_tag" > "$stage_dir/homeos-image-tag"
 
 # Adapt the polkit rules from deploy/ at build time so the user name ("homeview")
 # never drifts from the upstream deploy/ files (which target user "pi").
 for rule in 50-homeview-network.rules 50-homeview-power.rules 50-homeview-time.rules; do
+    out_rule="$stage_dir/polkit/$rule"
     sed 's/subject\.user === "pi"/subject.user === "homeview"/g' \
-        "$repo_root/deploy/$rule" > "$stage_dir/polkit/$rule"
+        "$repo_root/deploy/$rule" > "$out_rule"
+    if ! grep -q 'subject\.user === "homeview"' "$out_rule" || grep -q 'subject\.user === "pi"' "$out_rule"; then
+        echo "Error: $out_rule does not target user 'homeview' after adapting deploy/$rule" >&2
+        exit 1
+    fi
 done
 
 cp "$repo_root/deploy/99-backlight.rules" "$stage_dir/udev/99-backlight.rules"
 
-echo "Staged HomeOS build inputs (version $version) into $stage_dir"
+echo "Staged HomeOS build inputs ($full_version) into $stage_dir"

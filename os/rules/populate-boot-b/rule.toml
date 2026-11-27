@@ -1,0 +1,10 @@
+[inputs.image]
+kind = "file"
+
+[execution]
+type = "run"
+command = ["python3", "/run/rugix/bakery/work/rule/run.py"]
+
+[execution.outputs.image]
+kind = "file"
+path = "homeos.img"

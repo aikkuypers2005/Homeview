@@ -1,6 +1,6 @@
 #!/bin/bash
-# Install the Homeview binary, version stamp, systemd kiosk unit, and the
-# deploy/*.rules files adapted for the unprivileged "homeview" user.
+# Install the Homeview binary, launcher wrapper, version stamp, systemd kiosk unit,
+# and the deploy/*.rules files adapted for the unprivileged "homeview" user.
 set -euo pipefail
 
 STAGE_DIR="${RUGIX_PROJECT_DIR}/.stage"
@@ -13,6 +13,7 @@ if [ ! -x "${STAGE_DIR}/bin/homeview" ]; then
 fi
 
 install -D -m 0755 "${STAGE_DIR}/bin/homeview" /usr/local/bin/homeview
+install -D -m 0755 "${FILES_DIR}/homeos-launch.sh" /usr/local/bin/homeos-launch.sh
 install -D -m 0644 "${STAGE_DIR}/homeos-version" /etc/homeos-version
 
 for rule in 50-homeview-network.rules 50-homeview-power.rules 50-homeview-time.rules; do

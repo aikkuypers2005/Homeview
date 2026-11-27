@@ -5,7 +5,7 @@
 set -euo pipefail
 
 usage() {
-    echo "Usage: $0 --image <system.img> --artifacts <dir>" >&2
+    echo "Usage: $0 --image <homeos.img> --artifacts <dir>" >&2
     exit 1
 }
 
@@ -38,7 +38,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Extract partition 5 (system-a SquashFS) from system.img.
+# Extract partition 5 (system-a SquashFS) from the image.
 PART5_START="$(sfdisk --json "$IMG" | python3 -c 'import json,sys; d=json.load(sys.stdin)["partitiontable"]["partitions"]; print(d[4]["start"])')"
 PART5_SIZE="$(sfdisk --json "$IMG" | python3 -c 'import json,sys; d=json.load(sys.stdin)["partitiontable"]["partitions"]; print(d[4]["size"])')"
 
@@ -54,8 +54,8 @@ mkdir -p "$ROOTFS/run/rugix/state/app"
 chown -R 1000:1000 "$ROOTFS/var/lib/homeview"
 systemd-machine-id-setup --root="$ROOTFS" >/dev/null 2>&1 || printf '0123456789abcdef0123456789abcdef\n' > "$ROOTFS/etc/machine-id"
 
-# Test-only systemd drop-in: run cage with a virtual headless output and software
-# Vulkan (lavapipe) and pass --capture so Homeview saves a screenshot after 5s.
+# Test-only systemd drop-in: run homeos-launch.sh with a virtual headless output
+# and software Vulkan (lavapipe), passing --capture so Homeview saves a screenshot after 5s.
 mkdir -p "$ROOTFS/etc/systemd/system/homeview.service.d"
 cat > "$ROOTFS/etc/systemd/system/homeview.service.d/ci-capture.conf" <<'EOF'
 [Service]
@@ -63,10 +63,9 @@ Environment=WLR_BACKENDS=headless
 Environment=WLR_HEADLESS_OUTPUTS=1
 Environment=WLR_RENDERER=pixman
 Environment=LIBSEAT_BACKEND=noop
-Environment=WGPU_BACKEND=vulkan
 Environment=RUST_LOG=info,homeview=debug
 ExecStart=
-ExecStart=/usr/bin/cage -s -- /usr/local/bin/homeview --fullscreen --capture /var/lib/homeview/ci-capture.png
+ExecStart=/usr/local/bin/homeos-launch.sh --capture /var/lib/homeview/ci-capture.png
 Restart=no
 EOF
 
@@ -137,7 +136,8 @@ if ! systemd-run --machine="$CONTAINER_NAME" --pipe --wait \
         /usr/local/bin/homeos-report.sh --output /var/lib/homeview/sample-homeos-report.txt
 fi
 cp "$ROOTFS/var/lib/homeview/sample-homeos-report.txt" "$ARTIFACTS/homeos-report.txt"
-grep -q "=== 1. Raspberry Pi & Bootloader ===" "$ARTIFACTS/homeos-report.txt"
-grep -q "=== 10. Last 100 Lines from Homeview & Cage ===" "$ARTIFACTS/homeos-report.txt"
+grep -q "=== 1. Raspberry Pi, Bootloader, Power & Temperature ===" "$ARTIFACTS/homeos-report.txt"
+grep -q "=== 3. Homeview Graphics Choice, Restarts & Data Folder ===" "$ARTIFACTS/homeos-report.txt"
+grep -q "=== 13. Last 100 Lines from Homeview & Cage ===" "$ARTIFACTS/homeos-report.txt"
 
 echo "Container test succeeded! Artifacts saved to $ARTIFACTS"

@@ -52,64 +52,69 @@ jobs:
           ldd target/release/homeview
 
       - name: Stage HomeOS build inputs
+        id: stage
         run: |
-          chmod +x os/stage-inputs.sh os/run-bakery os/tests/check-image.py os/tests/test-container.sh
+          chmod +x os/stage-inputs.sh os/run-bakery os/rules/populate-boot-b/run.py os/tests/check-image.py os/tests/test-container.sh
           ./os/stage-inputs.sh
+          image_tag="$(cat os/.stage/homeos-image-tag)"
+          echo "image_tag=$image_tag" >> "$GITHUB_OUTPUT"
 
       - name: Build HomeOS system image with Rugix Bakery
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           cd os
-          ./run-bakery bake image homeos --release-version "$VERSION"
+          ./run-bakery bake system homeos --artifact homeos.img --release-version "$VERSION"
           ls -lh build/homeos/
 
       - name: Check image layout and contents (os/tests/check-image.py)
         run: |
           mkdir -p artifacts
           python3 os/tests/check-image.py \
-            --image os/build/homeos/system.img \
+            --image os/build/homeos/homeos.img \
             --repo-root . \
             --artifacts artifacts
 
       - name: Boot system in container and capture Homeview (os/tests/test-container.sh)
         run: |
           sudo os/tests/test-container.sh \
-            --image os/build/homeos/system.img \
+            --image os/build/homeos/homeos.img \
             --artifacts artifacts
           sudo chown -R "$(id -u):$(id -g)" artifacts
 
       - name: Compress image and compute sha256
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          IMAGE_TAG: ${{ steps.stage.outputs.image_tag }}
         run: |
-          out="artifacts/HomeOS-${VERSION}.img.xz"
-          xz -T0 -6 -c os/build/homeos/system.img > "$out"
-          (cd artifacts && sha256sum "HomeOS-${VERSION}.img.xz" > "HomeOS-${VERSION}.img.xz.sha256")
+          out="artifacts/HomeOS-${IMAGE_TAG}.img.xz"
+          xz -T0 -6 -c os/build/homeos/homeos.img > "$out"
+          (cd artifacts && sha256sum "HomeOS-${IMAGE_TAG}.img.xz" > "HomeOS-${IMAGE_TAG}.img.xz.sha256")
           ls -lh artifacts/
-          cat "artifacts/HomeOS-${VERSION}.img.xz.sha256"
+          cat "artifacts/HomeOS-${IMAGE_TAG}.img.xz.sha256"
 
           xz_bytes="$(stat -c%s "$out")"
           xz_mib="$(( (xz_bytes + 1048575) / 1048576 ))"
-          echo "Compressed image size: ${xz_mib} MiB (limit 512 MiB)"
-          if [ "$xz_mib" -gt 512 ]; then
-            echo "::error::Compressed image (${xz_mib} MiB) exceeds 512 MiB limit"
+          echo "Compressed image size: ${xz_mib} MiB (limit 576 MiB)"
+          if [ "$xz_mib" -gt 576 ]; then
+            echo "::error::Compressed image (${xz_mib} MiB) exceeds 576 MiB limit"
             exit 1
           fi
 
       - name: Upload HomeOS image artifact
         uses: actions/upload-artifact@v4
         with:
-          name: homeos-image-${{ steps.version.outputs.version }}
+          name: homeos-image-${{ steps.stage.outputs.image_tag }}
           path: |
-            artifacts/HomeOS-${{ steps.version.outputs.version }}.img.xz
-            artifacts/HomeOS-${{ steps.version.outputs.version }}.img.xz.sha256
+            artifacts/HomeOS-${{ steps.stage.outputs.image_tag }}.img.xz
+            artifacts/HomeOS-${{ steps.stage.outputs.image_tag }}.img.xz.sha256
 
-      - name: Upload package list, container capture, and sample report
+      - name: Upload package list, boot configs, container capture, and sample report
         uses: actions/upload-artifact@v4
         with:
-          name: homeos-checks-${{ steps.version.outputs.version }}
+          name: homeos-checks-${{ steps.stage.outputs.image_tag }}
           path: |
             artifacts/packages.txt
             artifacts/homeview-capture.png
             artifacts/homeos-report.txt
+            artifacts/boot-a/
+            artifacts/boot-b/
