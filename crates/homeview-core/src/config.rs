@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use anyhow::Context;
+use homeview_i18n::tr;
 use serde::{Deserialize, Serialize};
 
 /// Settings that belong to the installation rather than to a person: the screen, the chime
@@ -165,5 +166,48 @@ impl Default for ClimateConfig {
             min_target_celsius: 15.0,
             max_target_celsius: 28.0,
         }
+    }
+}
+
+impl ClimateConfig {
+    /// Returns the room sensor label for display: translates the built-in default (or an empty
+    /// label) into the active language, while keeping any custom name as typed.
+    pub fn display_pi_sensor_label(&self) -> &str {
+        let trimmed = self.pi_sensor_label.trim();
+        if trimmed.is_empty() || trimmed == "This Room" {
+            tr("This Room")
+        } else {
+            trimmed
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_or_empty_room_sensor_label_is_translated_while_custom_names_stay_as_typed() {
+        let default_cfg = ClimateConfig::default();
+        let empty_cfg = ClimateConfig {
+            pi_sensor_label: "   ".to_string(),
+            ..ClimateConfig::default()
+        };
+        let custom_cfg = ClimateConfig {
+            pi_sensor_label: "Attic".to_string(),
+            ..ClimateConfig::default()
+        };
+
+        homeview_i18n::with_language("en", || {
+            assert_eq!(default_cfg.display_pi_sensor_label(), "This Room");
+            assert_eq!(empty_cfg.display_pi_sensor_label(), "This Room");
+            assert_eq!(custom_cfg.display_pi_sensor_label(), "Attic");
+        });
+
+        homeview_i18n::with_language("nl", || {
+            assert_eq!(default_cfg.display_pi_sensor_label(), "Deze kamer");
+            assert_eq!(empty_cfg.display_pi_sensor_label(), "Deze kamer");
+            assert_eq!(custom_cfg.display_pi_sensor_label(), "Attic");
+        });
     }
 }

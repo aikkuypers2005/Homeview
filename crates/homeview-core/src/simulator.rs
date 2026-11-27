@@ -270,7 +270,7 @@ pub fn build_initial_snapshot(cfg: &HomeviewConfig) -> HomeStateSnapshot {
         mode: HvacMode::Auto,
         pi_sensor: SensorReading {
             id: "pi_local_ds18b20".into(),
-            label: cfg.climate.pi_sensor_label.clone(),
+            label: cfg.climate.display_pi_sensor_label().to_string(),
             source: ClimateSourceKind::RaspberryPiLocal,
             temperature_c: 20.4,
             humidity_percent: Some(46.0),

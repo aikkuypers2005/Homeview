@@ -405,7 +405,7 @@ impl HomeStateSnapshot {
                 mode: HvacMode::Auto,
                 pi_sensor: SensorReading {
                     id: "pi_sensor".into(),
-                    label: climate.pi_sensor_label.clone(),
+                    label: climate.display_pi_sensor_label().to_string(),
                     source: ClimateSourceKind::RaspberryPiLocal,
                     temperature_c: 0.0,
                     humidity_percent: None,

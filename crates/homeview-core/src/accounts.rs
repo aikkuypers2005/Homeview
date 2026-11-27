@@ -401,7 +401,7 @@ pub struct SystemPreferences {
 impl Default for SystemPreferences {
     fn default() -> Self {
         Self {
-            device_name: "Living Room Homeview".into(),
+            device_name: tr("Living Room Homeview").into(),
             temp_unit: TempUnit::Celsius,
             use_24h_time: true,
             chime_enabled: true,
@@ -412,5 +412,26 @@ impl Default for SystemPreferences {
             lan_ip: "127.0.0.1".into(),
             portal_port: 8900,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_display_name_follows_active_language() {
+        homeview_i18n::with_language("en", || {
+            assert_eq!(
+                SystemPreferences::default().device_name,
+                "Living Room Homeview"
+            );
+        });
+        homeview_i18n::with_language("nl", || {
+            assert_eq!(
+                SystemPreferences::default().device_name,
+                "Woonkamer Homeview"
+            );
+        });
     }
 }
