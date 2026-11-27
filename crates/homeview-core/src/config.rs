@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use anyhow::Context;
+use homeview_i18n::tr;
 use serde::{Deserialize, Serialize};
 
 /// Settings that belong to the installation rather than to a person: the screen, the chime
@@ -165,5 +166,38 @@ impl Default for ClimateConfig {
             min_target_celsius: 15.0,
             max_target_celsius: 28.0,
         }
+    }
+}
+
+/// Returns the room sensor label as it should appear on screen: translates the built-in default
+/// `"This Room"` (or an empty label) into the active language, leaving any custom name untouched.
+pub fn room_sensor_label(label: &str) -> &str {
+    let trimmed = label.trim();
+    if trimmed.is_empty() || trimmed == "This Room" {
+        tr("This Room")
+    } else {
+        label
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_or_empty_room_sensor_label_is_translated_while_custom_names_stay_as_typed() {
+        homeview_i18n::with_language("en", || {
+            assert_eq!(room_sensor_label("This Room"), "This Room");
+            assert_eq!(room_sensor_label(""), "This Room");
+            assert_eq!(room_sensor_label("   "), "This Room");
+            assert_eq!(room_sensor_label("Attic"), "Attic");
+        });
+
+        homeview_i18n::with_language("nl", || {
+            assert_eq!(room_sensor_label("This Room"), "Deze kamer");
+            assert_eq!(room_sensor_label(""), "Deze kamer");
+            assert_eq!(room_sensor_label("   "), "Deze kamer");
+            assert_eq!(room_sensor_label("Attic"), "Attic");
+        });
     }
 }
