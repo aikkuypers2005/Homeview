@@ -8,6 +8,7 @@ use anyhow::{anyhow, bail, Context};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use homeview_core::models::{SpotifyPlaylist, SpotifyTrack};
+use homeview_i18n::{tr, trf};
 use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE, RETRY_AFTER};
 use reqwest::{Method, StatusCode};
@@ -126,16 +127,25 @@ pub fn code_from_redirect(pasted: &str, expected_state: &str) -> anyhow::Result<
 
     if let Some(error) = error {
         if error == "access_denied" {
-            bail!("Spotify login was cancelled or access was refused (access_denied)");
+            bail!(
+                "{}",
+                tr("Spotify login was cancelled or access was refused (access_denied)")
+            );
         }
-        bail!("Spotify login failed: {error}");
+        bail!("{}", trf!("Spotify login failed: {error}", error = error));
     }
     if state.as_deref() != Some(expected_state) {
-        bail!("this address does not belong to the current login attempt (state mismatch); start the login again");
+        bail!(
+            "{}",
+            tr("this address does not belong to the current login attempt (state mismatch); start the login again")
+        );
     }
     match code {
         Some(code) if !code.is_empty() => Ok(code),
-        _ => bail!("the pasted address has no login code in it; paste the full address the phone was sent to"),
+        _ => bail!(
+            "{}",
+            tr("the pasted address has no login code in it; paste the full address the phone was sent to")
+        ),
     }
 }
 
@@ -198,17 +208,24 @@ fn error_message(status: u16, retry_after: Option<&str>, body: &str) -> String {
 
     if status == 429 {
         return match retry_after.and_then(|value| value.trim().parse::<u64>().ok()) {
-            Some(seconds) => format!("Spotify: too many requests, try again in {seconds} s (429)"),
-            None => "Spotify: too many requests, try again later (429)".to_string(),
+            Some(seconds) => trf!(
+                "Spotify: too many requests, try again in {seconds} s (429)",
+                seconds = seconds
+            ),
+            None => tr("Spotify: too many requests, try again later (429)").to_string(),
         };
     }
     if status == 403 && reason == "PREMIUM_REQUIRED" {
-        return "Spotify: this needs a Spotify Premium account (403)".to_string();
+        return tr("Spotify: this needs a Spotify Premium account (403)").to_string();
     }
     if message.is_empty() {
-        format!("Spotify: the request failed ({status})")
+        trf!("Spotify: the request failed ({status})", status = status)
     } else {
-        format!("Spotify: {message} ({status})")
+        trf!(
+            "Spotify: {message} ({status})",
+            message = message,
+            status = status
+        )
     }
 }
 
@@ -224,13 +241,12 @@ async fn request_tokens(
         .body(form_body(fields))
         .send()
         .await
-        .context("could not reach Spotify's login server")?;
+        .context(tr("could not reach Spotify's login server"))?;
     let status = response.status();
     let retry_after = header_text(&response, RETRY_AFTER);
-    let body = response
-        .text()
-        .await
-        .context("the reply from Spotify's login server could not be read")?;
+    let body = response.text().await.context(tr(
+        "the reply from Spotify's login server could not be read",
+    ))?;
     if !status.is_success() {
         bail!(error_message(
             status.as_u16(),
@@ -238,7 +254,7 @@ async fn request_tokens(
             &body
         ));
     }
-    serde_json::from_str(&body).context("Spotify's login server sent a reply without tokens")
+    serde_json::from_str(&body).context(tr("Spotify's login server sent a reply without tokens"))
 }
 
 fn header_text(response: &reqwest::Response, name: reqwest::header::HeaderName) -> Option<String> {
@@ -269,12 +285,14 @@ pub async fn exchange_code(
         ],
     )
     .await
-    .context("Spotify login could not be completed")?;
+    .context(tr("Spotify login could not be completed"))?;
     let expires_at_unix = response.expires_at_unix();
     let refresh_token = response
         .refresh_token
         .filter(|token| !token.is_empty())
-        .context("Spotify did not return a refresh token, so the login cannot be kept")?;
+        .context(tr(
+            "Spotify did not return a refresh token, so the login cannot be kept",
+        ))?;
     Ok(SpotifyTokens {
         access_token: response.access_token,
         refresh_token,
@@ -483,7 +501,7 @@ impl SpotifyClient {
             return Ok(current.access_token);
         }
         if current.refresh_token.is_empty() {
-            bail!("Spotify: the login has expired; log in again");
+            bail!("{}", tr("Spotify: the login has expired; log in again"));
         }
         let response = request_tokens(
             &self.http,
@@ -495,7 +513,9 @@ impl SpotifyClient {
             ],
         )
         .await
-        .context("Spotify: the login could not be renewed; you may need to log in again")?;
+        .context(tr(
+            "Spotify: the login could not be renewed; you may need to log in again",
+        ))?;
         let renewed = SpotifyTokens {
             expires_at_unix: response.expires_at_unix(),
             access_token: response.access_token,
@@ -545,7 +565,7 @@ impl SpotifyClient {
         request
             .send()
             .await
-            .map_err(|error| anyhow!(error.without_url()).context("could not reach Spotify"))
+            .map_err(|error| anyhow!(error.without_url()).context(tr("could not reach Spotify")))
     }
 
     /// Sends a request, refreshing the token first when it is about to expire and once more on a 401.
@@ -570,7 +590,7 @@ impl SpotifyClient {
         let text = response
             .text()
             .await
-            .context("the reply from Spotify could not be read")?;
+            .context(tr("the reply from Spotify could not be read"))?;
         if !status.is_success() {
             bail!(error_message(
                 status.as_u16(),
@@ -589,7 +609,7 @@ impl SpotifyClient {
         }
         serde_json::from_str(&text)
             .map(Some)
-            .context("Spotify sent a reply that could not be understood")
+            .context(tr("Spotify sent a reply that could not be understood"))
     }
 
     async fn command(

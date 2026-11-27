@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use homeview_i18n::tr;
 use serde::{Deserialize, Serialize};
 
 use crate::accounts::IntegrationApp;
@@ -164,8 +165,8 @@ impl AudioSourceKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::Spotify => "Spotify Connect",
-            Self::TvArc => "TV HDMI eARC",
-            Self::LineIn => "Sonos Stream",
+            Self::TvArc => tr("TV HDMI eARC"),
+            Self::LineIn => tr("Sonos Stream"),
         }
     }
 }
@@ -281,10 +282,10 @@ impl HvacMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Heat => "Heat",
-            Self::Auto => "Auto",
-            Self::Eco => "Eco",
-            Self::Off => "Off",
+            Self::Heat => tr("Heat"),
+            Self::Auto => tr("Auto"),
+            Self::Eco => tr("Eco"),
+            Self::Off => tr("Off"),
         }
     }
 }

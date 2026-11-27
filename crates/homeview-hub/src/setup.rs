@@ -9,12 +9,13 @@ use homeview_audio::spotify::{self, SpotifyClient, SpotifyProfile, SpotifyTokens
 use homeview_core::accounts::IntegrationApp;
 use homeview_core::qr_portal::SPOTIFY_REDIRECT_URI;
 use homeview_core::setup::{FoundDevice, LinkStatus, PortalReply, PortalRequest, SetupState};
+use homeview_i18n::{tr, trf, trn};
 use homeview_lighting::hue::{self, HueLinkError};
 use homeview_lighting::wiz::{self, WizBulb};
 use tokio::sync::oneshot;
 
 use crate::audio::{to_stored, PendingLogin};
-use crate::lights::count_label;
+use crate::lights::{device_count_label, light_count_label};
 use crate::{plain, Hub, HubMsg};
 
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(4);
@@ -233,14 +234,18 @@ impl Hub {
                     Ok(key) => break Ok(key),
                     Err(HueLinkError::LinkButtonNotPressed) => {}
                     Err(HueLinkError::Other(err)) => {
-                        break Err(format!("The Hue Bridge did not answer. {}", plain(&err)))
+                        break Err(trf!(
+                            "The Hue Bridge did not answer. {reason}",
+                            reason = plain(&err)
+                        ))
                     }
                 }
                 let elapsed = started.elapsed().as_secs() as u32;
                 if elapsed >= HUE_LINK_WINDOW_SECS {
-                    break Err(
-                        "The button on the Hue Bridge was not pressed in time. Try again.".into(),
-                    );
+                    break Err(tr(
+                        "The button on the Hue Bridge was not pressed in time. Try again.",
+                    )
+                    .into());
                 }
                 let _ = tx.send(HubMsg::Setup(SetupMsg::HueWaiting {
                     bridge_name: bridge_name.clone(),
@@ -277,7 +282,7 @@ impl Hub {
         let app = IntegrationApp::Eufy;
         self.set_setup(
             app,
-            SetupState::Connecting(format!("Looking for the helper at {url}")),
+            SetupState::Connecting(trf!("Looking for the helper at {url}", url = url)),
         );
         self.eufy_setup = Some(PendingEufy { reply });
         self.eufy_setup_url = url.clone();
@@ -311,14 +316,15 @@ impl Hub {
         match outcome {
             Ok(count) => {
                 let url = self.eufy_setup_url.clone();
-                self.save_account(app, "Eufy Security", url, count_label(count, "device"));
+                self.save_account(app, "Eufy Security", url, device_count_label(count));
                 self.set_setup(app, SetupState::Idle);
                 if let Some(reply) = pending.reply {
                     let _ = reply.send(done(
-                        "Connected",
-                        format!(
-                            "The Eufy helper answered with {}.",
-                            count_label(count, "device")
+                        tr("Connected"),
+                        trn!(
+                            count,
+                            "The Eufy helper answered with {n} device.",
+                            "The Eufy helper answered with {n} devices."
                         ),
                     ));
                 }
@@ -379,11 +385,14 @@ impl Hub {
                             Some(_) => Ok(SonosSpeaker {
                                 uuid: String::new(),
                                 ip: host,
-                                room_name: "Speaker".into(),
+                                room_name: tr("Speaker").into(),
                                 model_name: String::new(),
                             }),
                             None => sonos::describe_speaker(&host).await.map_err(|_| {
-                                format!("No Sonos speaker answered at {host}. Check the address.")
+                                trf!(
+                                    "No Sonos speaker answered at {host}. Check the address.",
+                                    host = host
+                                )
                             }),
                         };
                         HubMsg::Setup(SetupMsg::SonosDescribed {
@@ -393,35 +402,42 @@ impl Hub {
                     });
                 }
                 None => {
-                    let _ = reply.send(failed("Type the speaker's IP address, like 192.168.1.60."));
+                    let _ = reply.send(failed(tr(
+                        "Type the speaker's IP address, like 192.168.1.60.",
+                    )));
                 }
             },
             IntegrationApp::PhilipsHue => match host_from_input(field("address")) {
                 Some(host) => {
                     self.begin_hue_link(host, "Hue Bridge".into());
                     let _ = reply.send(done(
-                        "Press the Button",
-                        "Press the round button on top of your Hue Bridge within 30 seconds. \
-                         The display shows when it is connected.",
+                        tr("Press the Button"),
+                        tr("Press the round button on top of your Hue Bridge within 30 seconds. The display shows when it is connected."),
                     ));
                 }
                 None => {
-                    let _ = reply.send(failed("Type the bridge's IP address, like 192.168.1.50."));
+                    let _ = reply.send(failed(tr(
+                        "Type the bridge's IP address, like 192.168.1.50.",
+                    )));
                 }
             },
             IntegrationApp::Eufy => match eufy_url_from_input(field("address")) {
                 Some(url) => self.begin_eufy_setup(url, Some(reply)),
                 None => {
-                    let _ = reply.send(failed(
+                    let _ = reply.send(failed(tr(
                         "Type the helper's address, like ws://127.0.0.1:3000.",
-                    ));
+                    )));
                 }
             },
             IntegrationApp::Wiz => {
                 let renamed = self.rename_wiz_bulbs(&fields);
                 let _ = reply.send(done(
-                    "Saved",
-                    format!("{} updated on the display.", count_label(renamed, "light")),
+                    tr("Saved"),
+                    trn!(
+                        renamed,
+                        "{n} light updated on the display.",
+                        "{n} lights updated on the display."
+                    ),
                 ));
             }
             IntegrationApp::Spotify => {
@@ -466,14 +482,14 @@ impl Hub {
         let client_id = if typed_client_id.is_empty() {
             match &self.secrets.spotify_client_id {
                 Some(saved) => saved.clone(),
-                None => return failed("Paste your Spotify client ID to continue."),
+                None => return failed(tr("Paste your Spotify client ID to continue.")),
             }
         } else if is_client_id(typed_client_id) {
             typed_client_id.to_ascii_lowercase()
         } else {
-            return failed(
+            return failed(tr(
                 "That does not look like a client ID. It is 32 letters and digits, shown on your app's page at developer.spotify.com.",
-            );
+            ));
         };
 
         let pkce = spotify::new_pkce_pair();
@@ -505,9 +521,9 @@ impl Hub {
     /// Step two: turn the address Spotify redirected to into a signed-in account.
     fn finish_spotify_login(&mut self, pasted: String, reply: Reply) {
         let Some(login) = &self.audio.login else {
-            let _ = reply.send(failed(
+            let _ = reply.send(failed(tr(
                 "The sign-in was started too long ago. Start again from the QR code.",
-            ));
+            )));
             return;
         };
         let retry = |message: String, authorize_url: &str| PortalReply::SpotifyLogin {
@@ -518,9 +534,9 @@ impl Hub {
             Ok(code) => code,
             Err(err) => {
                 let _ = reply.send(retry(
-                    format!(
-                        "That address could not be used. Copy the whole address of the page Spotify sent you to. ({})",
-                        plain(&err)
+                    trf!(
+                        "That address could not be used. Copy the whole address of the page Spotify sent you to. ({reason})",
+                        reason = plain(&err)
                     ),
                     &login.authorize_url,
                 ));
@@ -533,7 +549,7 @@ impl Hub {
         let verifier = login.verifier.clone();
         self.set_setup(
             IntegrationApp::Spotify,
-            SetupState::Connecting("Signing in to Spotify".into()),
+            SetupState::Connecting(tr("Signing in to Spotify").into()),
         );
         self.spawn_job(async move {
             let sign_in = async {
@@ -573,8 +589,9 @@ impl Hub {
                     match result {
                         Ok(found) if found.is_empty() => SetupState::NothingFound,
                         Ok(found) => SetupState::Found(found),
-                        Err(reason) => SetupState::Failed(format!(
-                            "The search could not be completed. {reason}"
+                        Err(reason) => SetupState::Failed(trf!(
+                            "The search could not be completed. {reason}",
+                            reason = reason
                         )),
                     },
                 );
@@ -603,7 +620,7 @@ impl Hub {
                         self.stop_hue();
                         self.secrets.hue_app_key = Some(key);
                         self.save_secrets();
-                        self.save_account(app, bridge_name, address, "Connected");
+                        self.save_account(app, bridge_name, address, tr("Connected"));
                         self.set_setup(app, SetupState::Idle);
                         self.start_hue();
                     }
@@ -630,8 +647,9 @@ impl Hub {
                                 })
                                 .collect(),
                         ),
-                        Err(reason) => SetupState::Failed(format!(
-                            "The search could not be completed. {reason}"
+                        Err(reason) => SetupState::Failed(trf!(
+                            "The search could not be completed. {reason}",
+                            reason = reason
                         )),
                     },
                 );
@@ -641,7 +659,10 @@ impl Hub {
                     Ok(speaker) => {
                         let name = speaker.room_name.clone();
                         self.connect_sonos(speaker);
-                        done("Connected", format!("{name} is ready on the display."))
+                        done(
+                            tr("Connected"),
+                            trf!("{name} is ready on the display.", name = name),
+                        )
                     }
                     Err(message) => failed(message),
                 };
@@ -663,25 +684,28 @@ impl Hub {
                         let total = self.accounts_snapshot().wiz_bulbs.len();
                         self.save_account(
                             app,
-                            "WiZ Lights",
-                            "This Wi-Fi network",
-                            count_label(total, "light"),
+                            tr("WiZ Lights"),
+                            tr("This Wi-Fi network"),
+                            light_count_label(total),
                         );
                         self.set_link(app, LinkStatus::Online);
                         self.set_setup(app, SetupState::Idle);
                     }
                     Err(reason) => self.set_setup(
                         app,
-                        SetupState::Failed(format!("The search could not be completed. {reason}")),
+                        SetupState::Failed(trf!(
+                            "The search could not be completed. {reason}",
+                            reason = reason
+                        )),
                     ),
                 }
             }
             SetupMsg::EufyTimedOut => {
                 self.setup_tasks.remove(&IntegrationApp::Eufy);
-                self.finish_eufy_setup(Err(
-                    "No helper answered at that address. Check that eufy-security-ws is running."
-                        .into(),
-                ));
+                self.finish_eufy_setup(Err(tr(
+                    "No helper answered at that address. Check that eufy-security-ws is running.",
+                )
+                .into()));
             }
             SetupMsg::SpotifySignedIn {
                 client_id,
@@ -698,20 +722,20 @@ impl Hub {
                         let plan = if profile.product == "premium" {
                             "Premium"
                         } else {
-                            "Not Premium"
+                            tr("Not Premium")
                         };
                         self.save_account(app, &profile.display_name, &profile.id, plan);
                         self.set_setup(app, SetupState::Idle);
                         self.start_spotify();
-                        let note = if profile.product == "premium" {
-                            String::new()
+                        let detail = if profile.product == "premium" {
+                            trf!("Signed in as {name}.", name = profile.display_name)
                         } else {
-                            " Starting music from the display needs Spotify Premium.".into()
+                            trf!(
+                                "Signed in as {name}. Starting music from the display needs Spotify Premium.",
+                                name = profile.display_name
+                            )
                         };
-                        let _ = reply.send(done(
-                            "Signed In",
-                            format!("Signed in as {}.{note}", profile.display_name),
-                        ));
+                        let _ = reply.send(done(tr("Signed In"), detail));
                     }
                     Err(reason) => {
                         self.set_setup(app, SetupState::Idle);
@@ -723,8 +747,9 @@ impl Hub {
                             .unwrap_or_default();
                         let _ = reply.send(PortalReply::SpotifyLogin {
                             authorize_url,
-                            error: Some(format!(
-                                "Spotify did not accept the sign-in. Tap the green button and try again. ({reason})"
+                            error: Some(trf!(
+                                "Spotify did not accept the sign-in. Tap the green button and try again. ({reason})",
+                                reason = reason
                             )),
                         });
                     }

@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use anyhow::{bail, Context};
 use homeview_core::models::RgbaFrame;
+use homeview_i18n::{tr, trf};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -178,9 +179,18 @@ fn spawn_decoder(
         .checked_mul(cfg.height as usize)
         .and_then(|pixels| pixels.checked_mul(4))
         .filter(|len| *len > 0)
-        .with_context(|| format!("invalid frame size {}x{}", cfg.width, cfg.height))?;
+        .with_context(|| {
+            trf!(
+                "invalid frame size {width}x{height}",
+                width = cfg.width,
+                height = cfg.height
+            )
+        })?;
     if tokio::runtime::Handle::try_current().is_err() {
-        bail!("a video decoder can only be started from within a Tokio runtime");
+        bail!(
+            "{}",
+            tr("a video decoder can only be started from within a Tokio runtime")
+        );
     }
 
     let mut command = Command::new(&cfg.program);
@@ -195,12 +205,21 @@ fn spawn_decoder(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     hide_console_window(&mut command);
-    let mut child = command
-        .spawn()
-        .with_context(|| format!("could not start the video decoder `{}`", cfg.program))?;
+    let mut child = command.spawn().with_context(|| {
+        trf!(
+            "could not start the video decoder `{program}`",
+            program = cfg.program
+        )
+    })?;
 
-    let stdout = child.stdout.take().context("the decoder has no stdout")?;
-    let stderr = child.stderr.take().context("the decoder has no stderr")?;
+    let stdout = child
+        .stdout
+        .take()
+        .context(tr("the decoder has no stdout"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .context(tr("the decoder has no stderr"))?;
 
     let input = match child.stdin.take() {
         Some(stdin) if piped_input => {
@@ -325,8 +344,12 @@ async fn supervise(
     };
 
     let mut message = match status {
-        Ok(status) => format!("{program} stopped ({status})"),
-        Err(err) => format!("{program} stopped ({err})"),
+        Ok(status) => trf!(
+            "{program} stopped ({status})",
+            program = program,
+            status = status
+        ),
+        Err(err) => trf!("{program} stopped ({err})", program = program, err = err),
     };
     if !lines.is_empty() {
         message.push_str(": ");

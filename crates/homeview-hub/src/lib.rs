@@ -441,7 +441,10 @@ impl Hub {
             display_name: display_name.into(),
             account_id: account_id.into(),
             plan_or_detail: detail.into(),
-            connected_at: Local::now().format("%b %-d, %Y · %H:%M").to_string(),
+            connected_at: homeview_i18n::date(
+                homeview_i18n::DatePattern::ShortDateAndTime,
+                Local::now().naive_local(),
+            ),
         };
         self.update_accounts(|store| store.set_account(account));
     }

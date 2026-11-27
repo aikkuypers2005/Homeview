@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context};
 use homeview_core::models::{ColorMode, LightBackend, LightChange, LightDevice};
+use homeview_i18n::{tr, trf};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::net::UdpSocket;
@@ -100,20 +101,23 @@ pub async fn discover_bulbs(
     broadcast_addr: &str,
     timeout: Duration,
 ) -> anyhow::Result<Vec<WizBulb>> {
-    let target: SocketAddr = broadcast_addr
-        .parse()
-        .with_context(|| format!("invalid WiZ broadcast address {broadcast_addr:?}"))?;
+    let target: SocketAddr = broadcast_addr.parse().with_context(|| {
+        trf!(
+            "invalid WiZ broadcast address {addr}",
+            addr = format!("{broadcast_addr:?}")
+        )
+    })?;
     let socket = bind_for(target).await?;
     socket
         .set_broadcast(true)
-        .context("failed enabling broadcast on the WiZ socket")?;
+        .context(tr("failed enabling broadcast on the WiZ socket"))?;
 
     let probe = serde_json::to_vec(&json!({ "method": "getPilot", "params": {} }))
-        .context("failed to serialize WiZ probe")?;
+        .context(tr("failed to serialize WiZ probe"))?;
     socket
         .send_to(&probe, target)
         .await
-        .context("failed sending WiZ discovery probe")?;
+        .context(tr("failed sending WiZ discovery probe"))?;
 
     let mut found: Vec<(SocketAddr, WizBulb)> = Vec::new();
     let mut buf = [0u8; MAX_DATAGRAM];
@@ -180,7 +184,12 @@ pub async fn discover_bulbs(
 /// Current state of one bulb. `addr` is "ip:port"; `timeout` covers all attempts together.
 pub async fn get_pilot(addr: SocketAddr, timeout: Duration) -> anyhow::Result<WizPilot> {
     let result = exchange(addr, "getPilot", json!({}), timeout).await?;
-    parse_pilot(&result).ok_or_else(|| anyhow!("WiZ bulb {addr} sent a state without on/off"))
+    parse_pilot(&result).ok_or_else(|| {
+        anyhow!(
+            "{}",
+            trf!("WiZ bulb {addr} sent a state without on/off", addr = addr)
+        )
+    })
 }
 
 /// Applies a change and waits for the bulb's acknowledgement, retrying a couple of times
@@ -194,10 +203,14 @@ pub async fn set_pilot(
     if params == WizSetPilotParams::default() {
         return Ok(());
     }
-    let params = serde_json::to_value(params).context("failed to serialize WiZ setPilot params")?;
+    let params =
+        serde_json::to_value(params).context(tr("failed to serialize WiZ setPilot params"))?;
     let result = exchange(addr, "setPilot", params, timeout).await?;
     if result["success"].as_bool() != Some(true) {
-        bail!("WiZ bulb {addr} did not accept the change");
+        bail!(
+            "{}",
+            trf!("WiZ bulb {addr} did not accept the change", addr = addr)
+        );
     }
     Ok(())
 }
@@ -242,9 +255,9 @@ pub fn default_bulb_name(mac: &str) -> String {
         .map(char::to_ascii_uppercase)
         .collect();
     if tail.is_empty() {
-        "WiZ Light".to_string()
+        tr("WiZ Light").to_string()
     } else {
-        format!("WiZ Light {tail}")
+        trf!("WiZ Light {tail}", tail = tail)
     }
 }
 
@@ -270,15 +283,18 @@ async fn exchange(
 ) -> anyhow::Result<Value> {
     let socket = bind_for(addr).await?;
     let request = serde_json::to_vec(&json!({ "method": method, "params": params }))
-        .with_context(|| format!("failed to serialize WiZ {method} request"))?;
+        .with_context(|| trf!("failed to serialize WiZ {method} request", method = method))?;
     let per_attempt = timeout / ATTEMPTS;
     let mut buf = [0u8; MAX_DATAGRAM];
 
     for _ in 0..ATTEMPTS {
-        socket
-            .send_to(&request, addr)
-            .await
-            .with_context(|| format!("failed sending WiZ {method} to {addr}"))?;
+        socket.send_to(&request, addr).await.with_context(|| {
+            trf!(
+                "failed sending WiZ {method} to {addr}",
+                method = method,
+                addr = addr
+            )
+        })?;
         let deadline = Instant::now() + per_attempt;
         loop {
             match tokio::time::timeout_at(deadline, socket.recv_from(&mut buf)).await {
@@ -294,12 +310,29 @@ async fn exchange(
                         continue;
                     }
                     if let Some(error) = reply.get("error") {
-                        let message = error["message"].as_str().unwrap_or("unknown error");
+                        let message = error["message"].as_str().unwrap_or(tr("unknown error"));
                         match error["code"].as_i64() {
                             Some(code) => {
-                                bail!("WiZ bulb {addr} rejected {method}: {message} (code {code})")
+                                bail!(
+                                    "{}",
+                                    trf!(
+                                        "WiZ bulb {addr} rejected {method}: {message} (code {code})",
+                                        addr = addr,
+                                        method = method,
+                                        message = message,
+                                        code = code
+                                    )
+                                )
                             }
-                            None => bail!("WiZ bulb {addr} rejected {method}: {message}"),
+                            None => bail!(
+                                "{}",
+                                trf!(
+                                    "WiZ bulb {addr} rejected {method}: {message}",
+                                    addr = addr,
+                                    method = method,
+                                    message = message
+                                )
+                            ),
                         }
                     }
                     if let Some(result) = reply.get_mut("result") {
@@ -312,7 +345,15 @@ async fn exchange(
             }
         }
     }
-    bail!("WiZ bulb {addr} did not answer {method} within {timeout:?}")
+    bail!(
+        "{}",
+        trf!(
+            "WiZ bulb {addr} did not answer {method} within {timeout}",
+            addr = addr,
+            method = method,
+            timeout = format!("{timeout:?}")
+        )
+    )
 }
 
 async fn bind_for(target: SocketAddr) -> anyhow::Result<UdpSocket> {
@@ -323,7 +364,7 @@ async fn bind_for(target: SocketAddr) -> anyhow::Result<UdpSocket> {
     };
     UdpSocket::bind(local)
         .await
-        .context("failed opening a UDP socket for WiZ")
+        .context(tr("failed opening a UDP socket for WiZ"))
 }
 
 /// Reads a pilot from a `getPilot` result; `None` when it carries no on/off state.

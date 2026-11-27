@@ -2,6 +2,7 @@
 
 use std::process::Stdio;
 
+use homeview_i18n::{tr, trf};
 use tokio::process::Command;
 
 /// What can be done to the device as a whole.
@@ -14,11 +15,14 @@ pub enum PowerAction {
 /// Why the device could not be restarted or switched off, in words for the screen.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PowerError {
-    #[error("Restarting and shutting down work on the Raspberry Pi. This computer is left alone.")]
+    #[error(
+        "{}",
+        tr("Restarting and shutting down work on the Raspberry Pi. This computer is left alone.")
+    )]
     NotOnThisComputer,
-    #[error("Homeview is not allowed to do that. Install deploy/50-homeview-power.rules on the Raspberry Pi.")]
+    #[error("{}", tr("Homeview is not allowed to do that. Install deploy/50-homeview-power.rules on the Raspberry Pi."))]
     NotAllowed,
-    #[error("The system would not do that: {0}")]
+    #[error("{}", trf!("The system would not do that: {reason}", reason = .0))]
     Other(String),
 }
 
