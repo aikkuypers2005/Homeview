@@ -3,6 +3,7 @@ use std::path::Path;
 
 use anyhow::Context;
 use chrono::Local;
+use homeview_i18n::{tr, DatePattern};
 use serde::{Deserialize, Serialize};
 
 use crate::models::RgbaFrame;
@@ -58,43 +59,43 @@ impl IntegrationApp {
 
     pub fn subtitle(self) -> &'static str {
         match self {
-            Self::Spotify => "Music",
-            Self::Sonos => "Soundbar",
-            Self::Eufy => "Doorbell and cameras",
-            Self::PhilipsHue => "Lighting",
-            Self::Wiz => "Lighting",
+            Self::Spotify => tr("Music"),
+            Self::Sonos => tr("Soundbar"),
+            Self::Eufy => tr("Doorbell and cameras"),
+            Self::PhilipsHue => tr("Lighting"),
+            Self::Wiz => tr("Lighting"),
         }
     }
 
     /// What the stored address or account means, as a row label in Settings.
     pub fn account_field_label(self) -> &'static str {
         match self {
-            Self::Spotify => "Account",
-            Self::Sonos => "IP Address",
-            Self::Eufy => "Helper Address",
-            Self::PhilipsHue => "Bridge Address",
-            Self::Wiz => "Network",
+            Self::Spotify => tr("Account"),
+            Self::Sonos => tr("IP Address"),
+            Self::Eufy => tr("Helper Address"),
+            Self::PhilipsHue => tr("Bridge Address"),
+            Self::Wiz => tr("Network"),
         }
     }
 
     pub fn detail_field_label(self) -> &'static str {
         match self {
-            Self::Spotify => "Plan",
-            Self::Sonos => "Model",
-            Self::Eufy => "Devices",
-            Self::PhilipsHue => "Lights",
-            Self::Wiz => "Lights",
+            Self::Spotify => tr("Plan"),
+            Self::Sonos => tr("Model"),
+            Self::Eufy => tr("Devices"),
+            Self::PhilipsHue => tr("Lights"),
+            Self::Wiz => tr("Lights"),
         }
     }
 
     /// How this integration connects, in one or two sentences for its Settings pane.
     pub fn connection_summary(self) -> &'static str {
         match self {
-            Self::Spotify => "Sign in with your Spotify Premium account to browse your playlists and start music on your speakers.",
-            Self::Sonos => "Sonos speakers are controlled directly over your Wi-Fi. No account is needed.",
-            Self::Eufy => "Eufy cameras connect through the eufy-security-ws helper running on this device. The helper holds your Eufy sign-in; Homeview never sees it.",
-            Self::PhilipsHue => "Hue lights are controlled through your Hue Bridge over your Wi-Fi. No account is needed.",
-            Self::Wiz => "WiZ lights are controlled directly over your Wi-Fi. No account is needed.",
+            Self::Spotify => tr("Sign in with your Spotify Premium account to browse your playlists and start music on your speakers."),
+            Self::Sonos => tr("Sonos speakers are controlled directly over your Wi-Fi. No account is needed."),
+            Self::Eufy => tr("Eufy cameras connect through the eufy-security-ws helper running on this device. The helper holds your Eufy sign-in; Homeview never sees it."),
+            Self::PhilipsHue => tr("Hue lights are controlled through your Hue Bridge over your Wi-Fi. No account is needed."),
+            Self::Wiz => tr("WiZ lights are controlled directly over your Wi-Fi. No account is needed."),
         }
     }
 
@@ -102,54 +103,54 @@ impl IntegrationApp {
     pub fn discovery_label(self) -> Option<&'static str> {
         match self {
             Self::Spotify => None,
-            Self::Sonos => Some("Find Speakers"),
-            Self::Eufy => Some("Connect to Helper"),
-            Self::PhilipsHue => Some("Find Hue Bridge"),
-            Self::Wiz => Some("Find Lights"),
+            Self::Sonos => Some(tr("Find Speakers")),
+            Self::Eufy => Some(tr("Connect to Helper")),
+            Self::PhilipsHue => Some(tr("Find Hue Bridge")),
+            Self::Wiz => Some(tr("Find Lights")),
         }
     }
 
     pub fn scan_headline(self) -> &'static str {
         match self {
-            Self::Spotify => "Sign In from Your Phone",
-            Self::Sonos => "Or Enter the Address on Your Phone",
-            Self::Eufy => "Or Enter the Address on Your Phone",
-            Self::PhilipsHue => "Or Enter the Address on Your Phone",
-            Self::Wiz => "Name Your Lights on Your Phone",
+            Self::Spotify => tr("Sign In from Your Phone"),
+            Self::Sonos => tr("Or Enter the Address on Your Phone"),
+            Self::Eufy => tr("Or Enter the Address on Your Phone"),
+            Self::PhilipsHue => tr("Or Enter the Address on Your Phone"),
+            Self::Wiz => tr("Name Your Lights on Your Phone"),
         }
     }
 
     pub fn scan_steps(self) -> [&'static str; 3] {
         let (second, third) = match self {
             Self::Spotify => (
-                "Scan the code, enter your Spotify client ID and sign in to Spotify.",
-                "Paste the address Spotify sends you to. This screen updates straight away.",
+                tr("Scan the code, enter your Spotify client ID and sign in to Spotify."),
+                tr("Paste the address Spotify sends you to. This screen updates straight away."),
             ),
             Self::Sonos => (
-                "Scan the code and type your speaker's IP address.",
-                "Tap Connect on your phone. This screen updates straight away.",
+                tr("Scan the code and type your speaker's IP address."),
+                tr("Tap Connect on your phone. This screen updates straight away."),
             ),
             Self::Eufy => (
-                "Scan the code and type the address of the eufy-security-ws helper.",
-                "Tap Connect on your phone. This screen updates straight away.",
+                tr("Scan the code and type the address of the eufy-security-ws helper."),
+                tr("Tap Connect on your phone. This screen updates straight away."),
             ),
             Self::PhilipsHue => (
-                "Scan the code and type your Hue Bridge's IP address.",
-                "Tap Connect, then press the round button on the bridge.",
+                tr("Scan the code and type your Hue Bridge's IP address."),
+                tr("Tap Connect, then press the round button on the bridge."),
             ),
             Self::Wiz => (
-                "Scan the code to see the lights that were found.",
-                "Give each light a name and a room, then tap Save.",
+                tr("Scan the code to see the lights that were found."),
+                tr("Give each light a name and a room, then tap Save."),
             ),
         };
         [
-            "Open the camera on a phone connected to the same Wi-Fi as this display.",
+            tr("Open the camera on a phone connected to the same Wi-Fi as this display."),
             second,
             third,
         ]
     }
     pub fn sample_connected_account(self) -> ConnectedAccount {
-        let now = Local::now().format("%b %-d, %Y · %H:%M").to_string();
+        let now = homeview_i18n::date(DatePattern::ShortDateAndTime, Local::now().naive_local());
         match self {
             Self::Spotify => ConnectedAccount {
                 app: self,
@@ -339,7 +340,7 @@ impl TempUnit {
         match self {
             Self::Celsius => {
                 let tenths = (celsius * 10.0).round() / 10.0;
-                format!("{:.1}", if tenths == 0.0 { 0.0 } else { tenths })
+                homeview_i18n::decimal(if tenths == 0.0 { 0.0 } else { tenths } as f64, 1)
             }
             Self::Fahrenheit => crate::weather::whole_degrees(self.convert(celsius)).to_string(),
         }

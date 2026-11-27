@@ -1,4 +1,5 @@
 use chrono::{Datelike, Local, NaiveDateTime, Timelike, Weekday};
+use homeview_i18n::{tr, trf};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,19 +35,19 @@ impl WeatherCondition {
         match self {
             Self::Clear => {
                 if is_day {
-                    "Sunny"
+                    tr("Sunny")
                 } else {
-                    "Clear"
+                    tr("Clear")
                 }
             }
-            Self::PartlyCloudy => "Partly Cloudy",
-            Self::Cloudy => "Cloudy",
-            Self::Fog => "Foggy",
-            Self::Drizzle => "Light Drizzle",
-            Self::Rain => "Rain",
-            Self::HeavyRain => "Heavy Rain",
-            Self::Snow => "Snow",
-            Self::Thunderstorm => "Thunderstorms",
+            Self::PartlyCloudy => tr("Partly Cloudy"),
+            Self::Cloudy => tr("Cloudy"),
+            Self::Fog => tr("Foggy"),
+            Self::Drizzle => tr("Light Drizzle"),
+            Self::Rain => tr("Rain"),
+            Self::HeavyRain => tr("Heavy Rain"),
+            Self::Snow => tr("Snow"),
+            Self::Thunderstorm => tr("Thunderstorms"),
         }
     }
 
@@ -237,8 +238,22 @@ pub fn compute_dew_point_celsius(temp_c: f32, humidity_pct: f32) -> f32 {
 
 pub fn compass_cardinal_label(deg: u16) -> &'static str {
     let dirs = [
-        "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW",
-        "NW", "NNW",
+        tr("N"),
+        tr("NNE"),
+        tr("NE"),
+        tr("ENE"),
+        tr("E"),
+        tr("ESE"),
+        tr("SE"),
+        tr("SSE"),
+        tr("S"),
+        tr("SSW"),
+        tr("SW"),
+        tr("WSW"),
+        tr("W"),
+        tr("WNW"),
+        tr("NW"),
+        tr("NNW"),
     ];
     let idx = (((deg as f32 + 11.25) / 22.5).floor() as usize) % 16;
     dirs[idx]
@@ -246,28 +261,23 @@ pub fn compass_cardinal_label(deg: u16) -> &'static str {
 
 pub fn uv_level_description(uv: f32) -> (&'static str, &'static str) {
     if uv < 3.0 {
-        ("Low", "Low levels for the rest of the day.")
+        (tr("Low"), tr("Low levels for the rest of the day."))
     } else if uv < 6.0 {
-        ("Moderate", "Use sun protection around midday.")
+        (tr("Moderate"), tr("Use sun protection around midday."))
     } else if uv < 8.0 {
-        ("High", "Seek shade during late morning through afternoon.")
+        (
+            tr("High"),
+            tr("Seek shade during late morning through afternoon."),
+        )
     } else if uv < 11.0 {
-        ("Very High", "Extra sun protection needed outdoors.")
+        (tr("Very High"), tr("Extra sun protection needed outdoors."))
     } else {
-        ("Extreme", "Avoid prolonged sun exposure midday.")
+        (tr("Extreme"), tr("Avoid prolonged sun exposure midday."))
     }
 }
 
 pub fn short_weekday_name(w: Weekday) -> &'static str {
-    match w {
-        Weekday::Mon => "Mon",
-        Weekday::Tue => "Tue",
-        Weekday::Wed => "Wed",
-        Weekday::Thu => "Thu",
-        Weekday::Fri => "Fri",
-        Weekday::Sat => "Sat",
-        Weekday::Sun => "Sun",
-    }
+    homeview_i18n::short_weekday(w)
 }
 
 /// Direction the barometer has moved over the last few hours.
@@ -434,7 +444,7 @@ pub fn build_simulated_weather_at(
 
     let mut hourly = Vec::with_capacity(14);
     hourly.push(HourlyForecastItem {
-        label: "Now".into(),
+        label: tr("Now").into(),
         solar_event: None,
         temp_c: base_temp,
         precip_prob_pct: if cond.precip_intensity() > 0.0 { 70 } else { 0 },
@@ -547,7 +557,7 @@ pub fn build_simulated_weather_at(
     let mut daily_10 = Vec::with_capacity(10);
     for (idx, (lo, hi, dc, prob)) in day_offsets.into_iter().enumerate() {
         let day_label = if idx == 0 {
-            "Today".to_string()
+            tr("Today").to_string()
         } else {
             short_weekday_name(cur_wd).to_string()
         };
@@ -562,24 +572,20 @@ pub fn build_simulated_weather_at(
     }
 
     let summary_line = match cond {
-        WeatherCondition::Clear if is_day => {
-            format!(
-                "Sunny conditions continuing all afternoon. Gentle breeze up to {:.0} km/h.",
-                wind_kph + 7.0
-            )
-        }
+        WeatherCondition::Clear if is_day => trf!(
+            "Sunny conditions continuing all afternoon. Gentle breeze up to {gusts} km/h.",
+            gusts = format!("{:.0}", wind_kph + 7.0)
+        ),
         WeatherCondition::Clear => {
-            "Clear skies overnight with light winds and crisp visibility.".to_string()
+            tr("Clear skies overnight with light winds and crisp visibility.").to_string()
         }
-        WeatherCondition::Rain | WeatherCondition::HeavyRain => {
-            format!(
-                "Rain expected for the next several hours. Wind gusts up to {:.0} km/h.",
-                wind_kph + 11.0
-            )
-        }
-        _ => format!(
-            "Partly cloudy conditions continuing into the evening. Wind gusts up to {:.0} km/h.",
-            wind_kph + 9.0
+        WeatherCondition::Rain | WeatherCondition::HeavyRain => trf!(
+            "Rain expected for the next several hours. Wind gusts up to {gusts} km/h.",
+            gusts = format!("{:.0}", wind_kph + 11.0)
+        ),
+        _ => trf!(
+            "Partly cloudy conditions continuing into the evening. Wind gusts up to {gusts} km/h.",
+            gusts = format!("{:.0}", wind_kph + 9.0)
         ),
     };
 
