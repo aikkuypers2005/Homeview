@@ -32,7 +32,12 @@ That updates the Pi's internal chip permanently. You only ever do this once per 
 6. If Imager asks to apply OS customisation settings, choose **No** (HomeOS already sets everything up).
 7. Click **Next** / **Yes** to write and verify the card.
 
-> **Windows warning:** After writing, or whenever you insert the card into a Windows PC, Windows may pop up asking you to **format** disks/partitions it cannot read. **Always choose Cancel.** Those are the Linux system and data partitions; formatting them will erase HomeOS.
+> **Windows warning:** After writing, or whenever you insert the card into a Windows PC, Windows assigns a drive letter to every readable FAT32 partition (`config`, `boot-a`, and `boot-b`) and may pop up asking you to **format** the partitions it cannot read (`system-a`, `system-b`, `data`). **Always choose Cancel.** Formatting them will erase HomeOS.
+>
+> **How to tell the three Windows drives apart:**
+> - **`config`**: contains `autoboot.txt` (and `homeos-report.txt` after the Pi has started).
+> - **`boot-a`**: contains `kernel8.img`, `kernel_2712.img`, `config.txt`, `cmdline.txt` (with `PARTUUID=...-05`), and `cmdline-verbose.txt`.
+> - **`boot-b`**: labelled `BOOT-B` and contains the copy-B boot files (`cmdline.txt` with `PARTUUID=...-06`).
 
 When writing finishes, put the SD card in the Raspberry Pi, connect your HDMI screen, USB touchscreen, and (if used) DS18B20 temperature sensor, and power it on.
 
@@ -77,7 +82,7 @@ HomeOS writes **`homeos-report.txt`** to the Windows-readable **`config`** parti
 
 To read it:
 1. Shut down or unplug the Pi and put the SD card into a Windows PC.
-2. Windows opens the **`config`** drive automatically (**always choose Cancel** if Windows offers to format other drives).
+2. Windows opens the readable FAT32 drives (`config`, `boot-a`, `boot-b`) — **always choose Cancel** if Windows offers to format the Linux partitions. Open the **`config`** drive (the one containing `autoboot.txt`).
 3. Open **`homeos-report.txt`** (or **`homeos-report-previous.txt`**) in Notepad.
 
 It shows, under numbered headings:
@@ -119,8 +124,9 @@ Valid values:
 Both `boot-a` (partition 2) and `boot-b` (partition 3) contain a second command-line file **`cmdline-verbose.txt`** beside `cmdline.txt`. It boots the same copy of HomeOS with kernel and systemd messages shown on the HDMI screen instead of the splash logo.
 
 To switch to text mode when troubleshooting a completely blank screen:
-- On **macOS or Linux**: open the `boot-a` partition, rename `cmdline.txt` to `cmdline-quiet.txt`, and rename `cmdline-verbose.txt` to `cmdline.txt`.
-- On **Windows**: Windows only shows the first partition (`config`) by default; open Disk Management (or `diskpart`) to assign a temporary drive letter to partition 2 (`boot-a`), or swap the two filenames on a Linux/macOS computer.
+- Open the **`boot-a`** drive on your PC (the drive containing `kernel8.img`, `config.txt`, `cmdline.txt`, and `cmdline-verbose.txt`).
+- Rename `cmdline.txt` to `cmdline-quiet.txt`, and rename `cmdline-verbose.txt` to `cmdline.txt`.
+- If an older Windows version only assigns a letter to `config`, assign a drive letter to partition 2 in Disk Management (`diskpart`), or swap the two filenames on macOS/Linux.
 
 Swap the filenames back when done to return to silent boot.
 

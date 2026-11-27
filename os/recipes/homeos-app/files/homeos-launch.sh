@@ -87,15 +87,22 @@ forward_signal() {
 }
 trap forward_signal TERM INT
 
-start_epoch="$(date +%s)"
+uptime_secs() {
+    # Monotonic seconds since boot from /proc/uptime so NTP clock jumps never
+    # corrupt the 20-second quick-exit check.
+    read -r up _ < /proc/uptime
+    printf '%s\n' "${up%%.*}"
+}
+
+start_uptime="$(uptime_secs)"
 set +e
 /usr/bin/cage -s -- /usr/local/bin/homeview --fullscreen "$@" &
 child_pid=$!
 wait "$child_pid"
 rc=$?
 set -e
-end_epoch="$(date +%s)"
-elapsed=$((end_epoch - start_epoch))
+end_uptime="$(uptime_secs)"
+elapsed=$((end_uptime - start_uptime))
 
 # Update quick-exit strike counter for automatic graphics fallback on next restart.
 if [ "$rc" -eq 0 ] || [ "$elapsed" -ge 20 ]; then

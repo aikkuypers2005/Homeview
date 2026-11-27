@@ -346,6 +346,66 @@ def check_rootfs(rootfs: Path, repo_root: Path, artifact_dir: Path) -> None:
             f"User homeview missing from group {grp}"
         )
 
+    # Verify seatd.service is enabled and its ExecStart group matches a group 'homeview' belongs to.
+    seatd_wants = rootfs / "etc/systemd/system/multi-user.target.wants/seatd.service"
+    assert seatd_wants.is_symlink(), "seatd.service is not enabled in multi-user.target.wants"
+    seatd_unit = None
+    for candidate in (
+        rootfs / "etc/systemd/system/seatd.service",
+        rootfs / "usr/lib/systemd/system/seatd.service",
+        rootfs / "lib/systemd/system/seatd.service",
+    ):
+        if candidate.is_file():
+            seatd_unit = candidate
+            break
+    assert seatd_unit is not None, "seatd.service unit file not found in rootfs"
+    seatd_text = seatd_unit.read_text()
+    m_exec = re.search(r"^ExecStart=(.+)$", seatd_text, re.M)
+    assert m_exec, f"seatd.service missing ExecStart:\n{seatd_text}"
+    seatd_exec = m_exec.group(1).strip()
+    m_grp = re.search(r"(?:^|\s)-g\s+(\S+)", seatd_exec)
+    assert m_grp, f"seatd.service ExecStart must specify -g <group>: {seatd_exec}"
+    seatd_group = m_grp.group(1)
+    assert re.search(rf"^{re.escape(seatd_group)}:[^:]*:[^:]*:.*\bhomeview\b", groups, re.M), (
+        f"seatd.service allows group '{seatd_group}', but homeview is not in it"
+    )
+    print(f"seatd.service ({seatd_unit.relative_to(rootfs)}): ExecStart={seatd_exec} (group '{seatd_group}' includes 'homeview')")
+
+    # Verify real-screen libraries (EGL/GLES/GBM/V3DV/DRM) and vc4/v3d kernel drivers exist in system-a.
+    lib_dir = rootfs / "usr/lib/aarch64-linux-gnu"
+    real_screen_libs = {}
+    for label, pattern in (
+        ("EGL", "libEGL.so*"),
+        ("GLESv2", "libGLESv2.so*"),
+        ("GBM", "libgbm.so*"),
+        ("Broadcom Vulkan ICD", "libvulkan_broadcom.so*"),
+        ("Mesa DRI vc4", "dri/vc4_dri.so"),
+        ("Mesa DRI v3d", "dri/v3d_dri.so"),
+    ):
+        matches = sorted(str(p.relative_to(rootfs)) for p in lib_dir.glob(pattern))
+        assert matches, f"Missing real-screen library/driver ({label}: {pattern}) under {lib_dir}"
+        real_screen_libs[label] = matches
+    gallium = sorted(str(p.relative_to(rootfs)) for p in lib_dir.glob("libgallium*.so*"))
+    if gallium:
+        real_screen_libs["Mesa Gallium"] = gallium
+    dri_gallium = sorted(str(p.relative_to(rootfs)) for p in lib_dir.glob("dri/libgallium*.so*"))
+    if dri_gallium:
+        real_screen_libs["Mesa DRI Gallium"] = dri_gallium
+
+    modules_dir = rootfs / "usr/lib/modules"
+    for kern in ("rpi-v8", "rpi-2712"):
+        kdirs = sorted(modules_dir.glob(f"*+{kern}"))
+        assert kdirs, f"Missing kernel modules directory for {kern}"
+        vc4_mods = sorted(str(p.relative_to(rootfs)) for p in kdirs[0].rglob("vc4.ko*"))
+        v3d_mods = sorted(str(p.relative_to(rootfs)) for p in kdirs[0].rglob("v3d.ko*"))
+        assert vc4_mods, f"Missing vc4 kernel module for {kern}"
+        assert v3d_mods, f"Missing v3d kernel module for {kern}"
+        real_screen_libs[f"{kern} vc4"] = vc4_mods
+        real_screen_libs[f"{kern} v3d"] = v3d_mods
+
+    for label, paths in real_screen_libs.items():
+        print(f"Real-screen driver [{label}]: {', '.join(paths)}")
+
     # Verify package list, forbidden packages, and export package summary artifact.
     pkg_tsv = rootfs / "etc/homeos-packages.tsv"
     assert pkg_tsv.is_file(), "Missing /etc/homeos-packages.tsv"
