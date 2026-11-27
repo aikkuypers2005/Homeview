@@ -74,6 +74,8 @@ pub enum ActiveModal {
     UpdatePrompt,
     /// "Continue Without Wi-Fi?", asked by the Setup Assistant.
     SetupSkipWifi,
+    /// "Erase This Display?", asked before Erase All Content and Settings.
+    ConfirmErase,
 }
 
 // Names of the layers on the stage. A layer keeps its name for as long as it is on screen,
@@ -109,6 +111,7 @@ impl ActiveModal {
             Self::ConfirmPower(_) => Some(17),
             Self::UpdatePrompt => Some(18),
             Self::SetupSkipWifi => Some(19),
+            Self::ConfirmErase => Some(20),
             // One name per light (FNV-1a of its id), kept clear of the fixed names above.
             Self::LightDetail(id) => Some(
                 id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
@@ -216,9 +219,9 @@ pub enum Message {
     /// The Setup Assistant.
     Setup(SetupMessage),
     /// Settings > General > Language: speak this language from now on.
-    // Sent by the Language row in Settings, which arrives with that pane's next round.
-    #[allow(dead_code)]
     SetLanguage(&'static str),
+    /// Erase All Content and Settings was tapped: ask first.
+    AskErase,
     /// Erase All Content and Settings, once it has been confirmed: every device family
     /// signed out, the settings of a new display, and the Setup Assistant from Hello.
     EraseAllContent,
@@ -1397,6 +1400,10 @@ impl HomeviewApp {
                     self.language_changed();
                 }
             }
+            Message::AskErase => {
+                self.backlight.record_activity();
+                self.open_modal(ActiveModal::ConfirmErase);
+            }
             Message::EraseAllContent => {
                 self.backlight.record_activity();
                 self.erase_all_content();
@@ -1469,6 +1476,7 @@ impl HomeviewApp {
         "settings_update_rolled_back",
         "settings_general_update_badge",
         "settings_restart_confirm",
+        "settings_erase_confirm",
         "home_update_prompt",
         "home_update_waiting",
         // Settings: integrations in each state of setup
@@ -1775,6 +1783,10 @@ impl HomeviewApp {
                 self.open_modal(ActiveModal::ConfirmPower(
                     homeview_system::power::PowerAction::Restart,
                 ));
+            }
+            "settings_erase_confirm" => {
+                settings(self, SettingsPane::General);
+                self.open_modal(ActiveModal::ConfirmErase);
             }
             "home_update_prompt" => {
                 self.snapshot.climate.thermostat_available = false;
@@ -2461,6 +2473,7 @@ impl HomeviewApp {
             }
             ActiveModal::UpdatePrompt => views::system_cards::update_prompt(&self.sys, access),
             ActiveModal::SetupSkipWifi => Some(views::setup::panes::skip_wifi_card(access)),
+            ActiveModal::ConfirmErase => Some(views::system_cards::confirm_erase(access)),
         }
     }
 
