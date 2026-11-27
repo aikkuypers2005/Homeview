@@ -3,6 +3,7 @@
 
 use homeview_core::accounts::{GraphicsLevel, TempUnit, TextSize};
 use homeview_core::models::SensorReading;
+use homeview_i18n::{tr, trf};
 use homeview_system::power::PowerAction;
 use iced::widget::{column, row};
 use iced::{Element, Length};
@@ -20,12 +21,14 @@ use crate::widgets::icon::IconKind;
 
 /// How long without a touch before the screen dims, as offered in Display & Brightness.
 /// Zero means never.
-const IDLE_DIM_CHOICES: [(u64, &str); 4] = [
-    (60, "1 Minute"),
-    (300, "5 Minutes"),
-    (900, "15 Minutes"),
-    (0, "Never"),
-];
+fn idle_dim_choices() -> [(u64, &'static str); 4] {
+    [
+        (60, tr("1 Minute")),
+        (300, tr("5 Minutes")),
+        (900, tr("15 Minutes")),
+        (0, tr("Never")),
+    ]
+}
 
 /// Stacks a pane's sections with the standard gap.
 pub(super) fn pane<'a>(sections: Vec<Element<'a, Message>>) -> Element<'a, Message> {
@@ -41,12 +44,12 @@ fn temperature_unit_row<'a>(unit: TempUnit, access: UiAccessSettings) -> GroupRo
         None,
         vec![
             (
-                "Celsius (°C)",
+                tr("Celsius (°C)"),
                 unit == TempUnit::Celsius,
                 Message::SetTempUnit(TempUnit::Celsius),
             ),
             (
-                "Fahrenheit (°F)",
+                tr("Fahrenheit (°F)"),
                 unit == TempUnit::Fahrenheit,
                 Message::SetTempUnit(TempUnit::Fahrenheit),
             ),
@@ -61,23 +64,23 @@ pub(super) fn general<'a>(ctx: Context<'a>) -> Element<'a, Message> {
     let access = ctx.access;
     pane(vec![
         section(
-            Some("About"),
+            Some(tr("About")),
             group(
                 vec![
                     name_row(ctx),
-                    value_row("Model", ctx.system.model.as_str(), access),
+                    value_row(tr("Model"), ctx.system.model.as_str(), access),
                     nav_row(
-                        "Software Update",
+                        tr("Software Update"),
                         if ctx.system.badge() {
-                            "1 Update".to_string()
+                            tr("1 Update").to_string()
                         } else {
-                            format!("Version {}", ctx.system.updates.running)
+                            trf!("Version {version}", version = ctx.system.updates.running)
                         },
                         Message::System(SystemMessage::OpenSoftwareUpdate),
                         access,
                     ),
                     value_row(
-                        "Integrations",
+                        tr("Integrations"),
                         set_up_summary(ctx.accounts.connected_count()),
                         access,
                     ),
@@ -88,11 +91,11 @@ pub(super) fn general<'a>(ctx: Context<'a>) -> Element<'a, Message> {
             access,
         ),
         section(
-            Some("Clock"),
+            Some(tr("Clock")),
             group(
                 vec![toggle_row(
-                    "24-Hour Time",
-                    Some("Shows the time as 15:45 instead of 3:45 PM."),
+                    tr("24-Hour Time"),
+                    Some(tr("Shows the time as 15:45 instead of 3:45 PM.")),
                     ctx.prefs.use_24h_time,
                     Message::ToggleUse24hTime,
                     access,
@@ -103,7 +106,7 @@ pub(super) fn general<'a>(ctx: Context<'a>) -> Element<'a, Message> {
             access,
         ),
         section(
-            Some("Temperature Unit"),
+            Some(tr("Temperature Unit")),
             group(
                 vec![temperature_unit_row(ctx.prefs.temp_unit, access)],
                 access,
@@ -112,38 +115,38 @@ pub(super) fn general<'a>(ctx: Context<'a>) -> Element<'a, Message> {
             access,
         ),
         section(
-            Some("Accessibility"),
+            Some(tr("Accessibility")),
             group(
                 vec![
                     toggle_row(
-                        "Reduce Motion",
-                        Some("Screens, sheets and controls change without sliding."),
+                        tr("Reduce Motion"),
+                        Some(tr("Screens, sheets and controls change without sliding.")),
                         access.reduce_motion,
                         Message::ToggleReduceMotion,
                         access,
                     ),
                     toggle_row(
-                        "Increase Contrast",
-                        Some("Gives cards and controls brighter outlines."),
+                        tr("Increase Contrast"),
+                        Some(tr("Gives cards and controls brighter outlines.")),
                         access.high_contrast,
                         Message::ToggleHighContrast,
                         access,
                     ),
                     choice_row(
-                        Some("Text Size"),
+                        Some(tr("Text Size")),
                         vec![
                             (
-                                "Default",
+                                tr("Default"),
                                 access.text_size == TextSize::Default,
                                 Message::SetTextSize(TextSize::Default),
                             ),
                             (
-                                "Medium",
+                                tr("Medium"),
                                 access.text_size == TextSize::Medium,
                                 Message::SetTextSize(TextSize::Medium),
                             ),
                             (
-                                "Large",
+                                tr("Large"),
                                 access.text_size == TextSize::Large,
                                 Message::SetTextSize(TextSize::Large),
                             ),
@@ -161,7 +164,7 @@ pub(super) fn general<'a>(ctx: Context<'a>) -> Element<'a, Message> {
             group(
                 vec![
                     action_row(
-                        "Restart",
+                        tr("Restart"),
                         theme::SYSTEM_BLUE,
                         Some(Message::System(SystemMessage::AskPower(
                             PowerAction::Restart,
@@ -169,7 +172,7 @@ pub(super) fn general<'a>(ctx: Context<'a>) -> Element<'a, Message> {
                         access,
                     ),
                     action_row(
-                        "Shut Down",
+                        tr("Shut Down"),
                         theme::SYSTEM_RED,
                         Some(Message::System(SystemMessage::AskPower(
                             PowerAction::ShutDown,
@@ -190,9 +193,9 @@ fn name_row<'a>(ctx: Context<'a>) -> GroupRow<'a> {
     let access = ctx.access;
     GroupRow::Plain(framed(
         row![
-            row_label("Name", access).width(Length::Fixed(access.px(96.0))),
+            row_label(tr("Name"), access).width(Length::Fixed(access.px(96.0))),
             crate::views::search_field(
-                "Name",
+                tr("Name"),
                 ctx.prefs.device_name.as_str(),
                 KeyboardTarget::DeviceName,
                 access.keyboard,
@@ -216,7 +219,7 @@ pub(super) fn has_network(lan_ip: &str) -> bool {
 /// Draws Display & Brightness: the backlight slider and when the screen dims.
 pub(super) fn display<'a>(ctx: Context<'a>) -> Element<'a, Message> {
     let access = ctx.access;
-    let dim_choices = IDLE_DIM_CHOICES
+    let dim_choices = idle_dim_choices()
         .into_iter()
         .map(|(seconds, label)| {
             (
@@ -227,10 +230,10 @@ pub(super) fn display<'a>(ctx: Context<'a>) -> Element<'a, Message> {
         })
         .collect();
     let graphics_choices = [
-        (GraphicsLevel::Automatic, "Automatic"),
-        (GraphicsLevel::Full, "Full"),
-        (GraphicsLevel::Balanced, "Balanced"),
-        (GraphicsLevel::Reduced, "Reduced"),
+        (GraphicsLevel::Automatic, tr("Automatic")),
+        (GraphicsLevel::Full, tr("Full")),
+        (GraphicsLevel::Balanced, tr("Balanced")),
+        (GraphicsLevel::Reduced, tr("Reduced")),
     ]
     .into_iter()
     .map(|(level, label)| {
@@ -243,10 +246,10 @@ pub(super) fn display<'a>(ctx: Context<'a>) -> Element<'a, Message> {
     .collect();
     pane(vec![
         section(
-            Some("Brightness"),
+            Some(tr("Brightness")),
             group(
                 vec![slider_row(
-                    "Brightness",
+                    tr("Brightness"),
                     ctx.prefs.brightness_percent,
                     10.0,
                     (IconKind::SunBrightness, IconKind::SunBrightness),
@@ -255,27 +258,29 @@ pub(super) fn display<'a>(ctx: Context<'a>) -> Element<'a, Message> {
                 )],
                 access,
             ),
-            Some(
+            Some(tr(
                 "Sets the backlight of the Raspberry Pi's screen. It has no effect on a \
                  screen without a backlight this display can control.",
-            ),
+            )),
             access,
         ),
         section(
-            Some("Dim When Idle"),
+            Some(tr("Dim When Idle")),
             group(vec![choice_row(None, dim_choices, access)], access),
-            Some("The screen dims after this long without a touch. The next touch wakes it."),
+            Some(tr(
+                "The screen dims after this long without a touch. The next touch wakes it.",
+            )),
             access,
         ),
         section(
-            Some("Graphics"),
+            Some(tr("Graphics")),
             group(vec![choice_row(None, graphics_choices, access)], access),
-            Some(
+            Some(tr(
                 "Automatic suits the device and turns effects down by itself if movement is not \
                  smooth. Full adds blur behind cards and smoother edges. Balanced and Reduced \
                  leave those out and redraw the moving backgrounds less often. Edge smoothing \
                  changes the next time the display starts.",
-            ),
+            )),
             access,
         ),
     ])
@@ -287,18 +292,18 @@ pub(super) fn sounds<'a>(ctx: Context<'a>) -> Element<'a, Message> {
     let chime_on = ctx.prefs.chime_enabled;
     pane(vec![
         section(
-            Some("Doorbell Chime"),
+            Some(tr("Doorbell Chime")),
             group(
                 vec![
                     toggle_row(
-                        "Chime",
-                        Some("Plays a chime on this display when the doorbell rings."),
+                        tr("Chime"),
+                        Some(tr("Plays a chime on this display when the doorbell rings.")),
                         chime_on,
                         Message::ToggleChimeEnabled,
                         access,
                     ),
                     slider_row(
-                        "Volume",
+                        tr("Volume"),
                         ctx.prefs.chime_volume_percent,
                         0.0,
                         (IconKind::SpeakerMute, IconKind::SpeakerWave),
@@ -312,17 +317,17 @@ pub(super) fn sounds<'a>(ctx: Context<'a>) -> Element<'a, Message> {
             access,
         ),
         section(
-            Some("Try It"),
+            Some(tr("Try It")),
             group(
                 vec![
                     action_row(
-                        "Play Chime",
+                        tr("Play Chime"),
                         theme::SYSTEM_BLUE,
                         chime_on.then_some(Message::PreviewChimeSound),
                         access,
                     ),
                     action_row(
-                        "Test Doorbell",
+                        tr("Test Doorbell"),
                         theme::SYSTEM_BLUE,
                         Some(Message::TestDoorbell),
                         access,
@@ -331,10 +336,12 @@ pub(super) fn sounds<'a>(ctx: Context<'a>) -> Element<'a, Message> {
                 access,
             ),
             Some(if chime_on {
-                "Test Doorbell shows the doorbell screen as a real ring would."
+                tr("Test Doorbell shows the doorbell screen as a real ring would.")
             } else {
-                "Test Doorbell shows the doorbell screen as a real ring would. Play Chime is \
-                 not available while the chime is switched off."
+                tr(
+                    "Test Doorbell shows the doorbell screen as a real ring would. Play Chime is \
+                    not available while the chime is switched off.",
+                )
             }),
             access,
         ),
@@ -347,7 +354,7 @@ fn sensor_reading(sensor: &SensorReading, unit: TempUnit) -> String {
     if sensor.online {
         unit.format_with_unit(sensor.temperature_c)
     } else {
-        "Not Responding".to_string()
+        tr("Not Responding").to_string()
     }
 }
 
@@ -358,34 +365,35 @@ pub(super) fn climate<'a>(ctx: Context<'a>) -> Element<'a, Message> {
     let climate = &ctx.snapshot.climate;
 
     let sensor = &climate.pi_sensor;
-    let sensor_rows = if sensor.online {
-        let mut rows = vec![value_row(
-            sensor.label.as_str(),
-            sensor_reading(sensor, unit),
-            access,
-        )];
-        if let Some(humidity) = sensor.humidity_percent {
-            rows.push(value_row(
-                "Humidity",
-                format!("{}%", humidity.round()),
+    let sensor_rows =
+        if sensor.online {
+            let mut rows = vec![value_row(
+                sensor.label.as_str(),
+                sensor_reading(sensor, unit),
                 access,
-            ));
-        }
-        if !sensor.updated_at.trim().is_empty() {
-            rows.push(value_row("Updated", sensor.updated_at.as_str(), access));
-        }
-        rows
-    } else {
-        vec![note_row(
-            Some("No temperature sensor found"),
-            "A DS18B20 temperature sensor on the Raspberry Pi's 1-Wire pin is found by itself \
-             and its reading appears here and on the Home Screen.",
+            )];
+            if let Some(humidity) = sensor.humidity_percent {
+                rows.push(value_row(
+                    tr("Humidity"),
+                    format!("{}%", humidity.round()),
+                    access,
+                ));
+            }
+            if !sensor.updated_at.trim().is_empty() {
+                rows.push(value_row(tr("Updated"), sensor.updated_at.as_str(), access));
+            }
+            rows
+        } else {
+            vec![note_row(
+            Some(tr("No temperature sensor found")),
+            tr("A DS18B20 temperature sensor on the Raspberry Pi's 1-Wire pin is found by itself \
+                and its reading appears here and on the Home Screen."),
             access,
         )]
-    };
+        };
 
     let mut sections = vec![section(
-        Some("Room Sensor"),
+        Some(tr("Room Sensor")),
         group(sensor_rows, access),
         None,
         access,
@@ -405,7 +413,8 @@ pub(super) fn climate<'a>(ctx: Context<'a>) -> Element<'a, Message> {
                 GroupRow::Tappable(
                     framed(
                         row![
-                            row_label(format!("Sensor {}", sensor.id), access).width(Length::Fill),
+                            row_label(trf!("Sensor {id}", id = sensor.id), access)
+                                .width(Length::Fill),
                             if is_chosen {
                                 crate::widgets::glyphs::glyph(
                                     crate::widgets::glyphs::Glyph::Tick,
@@ -423,24 +432,24 @@ pub(super) fn climate<'a>(ctx: Context<'a>) -> Element<'a, Message> {
             })
             .collect();
         sections.push(section(
-            Some("Which Sensor"),
+            Some(tr("Which Sensor")),
             group(rows, access),
-            Some("The choice is used from the next time Homeview starts."),
+            Some(tr("The choice is used from the next time Homeview starts.")),
             access,
         ));
     }
     // A thermostat has its own group once one is connected.
     if climate.thermostat_available {
         sections.push(section(
-            Some("Thermostat"),
+            Some(tr("Thermostat")),
             group(
                 vec![
                     value_row(
-                        "Target",
+                        tr("Target"),
                         unit.format_with_unit(climate.target_celsius),
                         access,
                     ),
-                    value_row("Mode", climate.mode.label(), access),
+                    value_row(tr("Mode"), climate.mode.label(), access),
                 ],
                 access,
             ),
@@ -456,14 +465,14 @@ pub(super) fn climate<'a>(ctx: Context<'a>) -> Element<'a, Message> {
             .map(|sensor| value_row(sensor.label.as_str(), sensor_reading(sensor, unit), access))
             .collect();
         sections.push(section(
-            Some("Thermostat Sensors"),
+            Some(tr("Thermostat Sensors")),
             group(rows, access),
             None,
             access,
         ));
     }
     sections.push(section(
-        Some("Temperature Unit"),
+        Some(tr("Temperature Unit")),
         group(vec![temperature_unit_row(unit, access)], access),
         None,
         access,

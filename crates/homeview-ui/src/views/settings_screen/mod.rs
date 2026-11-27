@@ -1,21 +1,22 @@
 //! The full-screen Settings view: a sidebar of panes and the selected pane's detail.
 
-mod app_pane;
+pub(crate) mod app_pane;
 mod connected;
 mod countdown_ring;
 mod phone_card;
-mod rows;
+pub(crate) mod rows;
 mod setup_flow;
 mod sidebar;
 mod status;
 mod system_panes;
 mod update_pane;
-mod wifi_pane;
+pub(crate) mod wifi_pane;
 
 use std::collections::HashMap;
 
 use homeview_core::accounts::{AccountStore, IntegrationApp, PairingSession, SystemPreferences};
 use homeview_core::models::HomeStateSnapshot;
+use homeview_i18n::tr;
 use iced::widget::{button, column, container, image, keyed_column, row, text, Space};
 use iced::{Alignment, Background, Color, Element, Length, Padding};
 
@@ -44,12 +45,12 @@ impl SettingsPane {
     /// The pane's name, as shown in the sidebar and above its content.
     pub fn title(self) -> &'static str {
         match self {
-            Self::General => "General",
-            Self::WifiNetwork => "Wi-Fi",
-            Self::SoftwareUpdate => "Software Update",
-            Self::DisplayBrightness => "Display & Brightness",
-            Self::SoundsChime => "Sounds & Chime",
-            Self::ClimateSensors => "Climate & Sensors",
+            Self::General => tr("General"),
+            Self::WifiNetwork => tr("Wi-Fi"),
+            Self::SoftwareUpdate => tr("Software Update"),
+            Self::DisplayBrightness => tr("Display & Brightness"),
+            Self::SoundsChime => tr("Sounds & Chime"),
+            Self::ClimateSensors => tr("Climate & Sensors"),
             Self::App(app) => app.title(),
         }
     }
@@ -148,7 +149,7 @@ fn detail<'a>(ctx: Context<'a>) -> Element<'a, Message> {
             button(
                 row![
                     icon(IconKind::ChevronLeft, 15.0, theme::SYSTEM_BLUE),
-                    text("General")
+                    text(tr("General"))
                         .size(access.px(type_scale::BODY))
                         .color(theme::SYSTEM_BLUE),
                 ]
@@ -172,7 +173,7 @@ fn detail<'a>(ctx: Context<'a>) -> Element<'a, Message> {
             .width(Length::Fill),
         pressable(
             button(
-                text("Done")
+                text(tr("Done"))
                     .size(access.px(type_scale::BODY))
                     .font(theme::FONT_SEMIBOLD)
                     .color(theme::SYSTEM_BLUE),

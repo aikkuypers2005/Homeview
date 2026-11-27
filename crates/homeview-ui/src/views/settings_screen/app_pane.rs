@@ -3,6 +3,7 @@
 
 use homeview_core::accounts::IntegrationApp;
 use homeview_core::setup::LinkStatus;
+use homeview_i18n::tr;
 use iced::widget::{column, container, row, text};
 use iced::{Alignment, Element, Length};
 
@@ -14,10 +15,12 @@ use crate::theme::{self, space, type_scale, UiAccessSettings};
 use crate::widgets::icon::app_squircle_badge;
 
 /// Shown at the top of every integration pane while the sample home is on screen.
-const DEMO_NOTE: &str = "Sample home. Start Homeview without --demo to connect your own devices.";
+fn demo_note() -> &'static str {
+    tr("Sample home. Start Homeview without --demo to connect your own devices.")
+}
 
 /// Draws the pane for `app`.
-pub(super) fn view<'a>(app: IntegrationApp, ctx: Context<'a>) -> Element<'a, Message> {
+pub(crate) fn view<'a>(app: IntegrationApp, ctx: Context<'a>) -> Element<'a, Message> {
     let access = ctx.access;
     let account = ctx.accounts.get(app);
     let link = ctx.snapshot.link(app);
@@ -32,7 +35,7 @@ pub(super) fn view<'a>(app: IntegrationApp, ctx: Context<'a>) -> Element<'a, Mes
     if ctx.demo {
         top = top.push(
             container(
-                text(DEMO_NOTE)
+                text(demo_note())
                     .size(access.px(type_scale::CAPTION))
                     .color(theme::IOS_GRAY),
             )

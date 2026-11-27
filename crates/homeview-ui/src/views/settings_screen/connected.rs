@@ -5,6 +5,7 @@ use homeview_core::accounts::{ConnectedAccount, IntegrationApp};
 use homeview_core::models::{
     CameraFeedInfo, HomeStateSnapshot, LightBackend, LightDevice, TransportState,
 };
+use homeview_i18n::{tr, tr_as, trf};
 use iced::widget::{column, row, text};
 use iced::{Alignment, Color, Element, Length};
 
@@ -19,7 +20,9 @@ use crate::app::Message;
 use crate::theme::{self, space, type_scale, UiAccessSettings};
 
 /// The room heading for lights that have no room.
-const NO_ROOM: &str = "Other";
+fn no_room() -> &'static str {
+    tr("Other")
+}
 
 /// Everything under the header of an integration that is set up.
 pub(super) fn sections<'a>(
@@ -37,9 +40,9 @@ pub(super) fn sections<'a>(
         sections.push(group(
             vec![note_row(
                 None,
-                format!(
-                    "What {} is doing is shown here once it is connected.",
-                    app.title()
+                trf!(
+                    "What {app} is doing is shown here once it is connected.",
+                    app = app.title()
                 ),
                 access,
             )],
@@ -54,14 +57,16 @@ pub(super) fn sections<'a>(
             None,
             group(
                 vec![action_row(
-                    "Find More Lights",
+                    tr("Find More Lights"),
                     theme::SYSTEM_BLUE,
                     Some(Message::StartDiscovery(app)),
                     access,
                 )],
                 access,
             ),
-            Some("Searches this Wi-Fi for WiZ lights that are switched on."),
+            Some(tr(
+                "Searches this Wi-Fi for WiZ lights that are switched on.",
+            )),
             access,
         ));
         // WiZ lights do not know their own names; the phone page is where they are named.
@@ -80,11 +85,11 @@ pub(super) fn sections<'a>(
 /// The heading over the saved details.
 fn details_header(app: IntegrationApp) -> &'static str {
     match app {
-        IntegrationApp::Spotify => "Account",
-        IntegrationApp::Sonos => "Speaker",
-        IntegrationApp::Eufy => "Helper",
-        IntegrationApp::PhilipsHue => "Bridge",
-        IntegrationApp::Wiz => "Connection",
+        IntegrationApp::Spotify => tr("Account"),
+        IntegrationApp::Sonos => tr("Speaker"),
+        IntegrationApp::Eufy => tr("Helper"),
+        IntegrationApp::PhilipsHue => tr("Bridge"),
+        IntegrationApp::Wiz => tr("Connection"),
     }
 }
 
@@ -95,10 +100,10 @@ fn saved_details<'a>(
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
     let rows = [
-        ("Name", &account.display_name),
+        (tr("Name"), &account.display_name),
         (app.account_field_label(), &account.account_id),
         (app.detail_field_label(), &account.plan_or_detail),
-        ("Set Up", &account.connected_at),
+        (tr_as("detail", "Set Up"), &account.connected_at),
     ]
     .into_iter()
     .filter(|(_, value)| !value.trim().is_empty())
@@ -128,7 +133,7 @@ fn lights_by_room(lights: &[LightDevice], backend: LightBackend) -> Vec<(&str, V
     let mut rooms: Vec<(&str, Vec<&LightDevice>)> = Vec::new();
     for light in lights.iter().filter(|light| light.backend == backend) {
         let room = match light.room.trim() {
-            "" => NO_ROOM,
+            "" => no_room(),
             named => named,
         };
         match rooms.iter_mut().find(|(name, _)| *name == room) {
@@ -143,21 +148,21 @@ fn lights_by_room(lights: &[LightDevice], backend: LightBackend) -> Vec<(&str, V
 /// answering.
 fn light_state(light: &LightDevice) -> String {
     if !light.reachable {
-        "Not Reachable".to_string()
+        tr("Not Reachable").to_string()
     } else if light.on {
-        format!("On · {}%", light.brightness)
+        trf!("On · {percent}%", percent = light.brightness)
     } else {
-        "Off".to_string()
+        tr("Off").to_string()
     }
 }
 
 /// "3 of 6 on" for the lights of one kind.
 fn lights_on_summary(lights: &[LightDevice], backend: LightBackend) -> String {
     let of_kind = || lights.iter().filter(move |light| light.backend == backend);
-    format!(
-        "{} of {} on",
-        of_kind().filter(|light| light.on).count(),
-        of_kind().count()
+    trf!(
+        "{on} of {total} on",
+        on = of_kind().filter(|light| light.on).count(),
+        total = of_kind().count()
     )
 }
 
@@ -170,9 +175,13 @@ fn light_sections<'a>(
     let rooms = lights_by_room(&snapshot.lights, backend);
     if rooms.is_empty() {
         return vec![section(
-            Some("Lights"),
+            Some(tr("Lights")),
             group(
-                vec![note_row(None, "No lights have been reported yet.", access)],
+                vec![note_row(
+                    None,
+                    tr("No lights have been reported yet."),
+                    access,
+                )],
                 access,
             ),
             None,
@@ -218,32 +227,32 @@ fn now_playing<'a>(
     let sonos = &snapshot.sonos;
     let mut rows = Vec::new();
     if sonos.has_track() {
-        rows.push(value_row("Track", sonos.track_title.as_str(), access));
+        rows.push(value_row(tr("Track"), sonos.track_title.as_str(), access));
         if !sonos.artist.trim().is_empty() {
-            rows.push(value_row("Artist", sonos.artist.as_str(), access));
+            rows.push(value_row(tr("Artist"), sonos.artist.as_str(), access));
         }
         rows.push(value_row(
-            "Status",
+            tr("Status"),
             match sonos.transport {
-                TransportState::Playing => "Playing",
-                TransportState::Paused => "Paused",
-                TransportState::Stopped => "Stopped",
+                TransportState::Playing => tr("Playing"),
+                TransportState::Paused => tr("Paused"),
+                TransportState::Stopped => tr("Stopped"),
             },
             access,
         ));
     } else {
-        rows.push(value_row("Status", "Nothing Playing", access));
+        rows.push(value_row(tr("Status"), tr("Nothing Playing"), access));
     }
     rows.push(value_row(
-        "Volume",
+        tr("Volume"),
         if sonos.muted {
-            "Muted".to_string()
+            tr("Muted").to_string()
         } else {
             format!("{}%", sonos.volume)
         },
         access,
     ));
-    section(Some("Now Playing"), group(rows, access), None, access)
+    section(Some(tr("Now Playing")), group(rows, access), None, access)
 }
 
 /// Who is signed in to Spotify, how many playlists arrived, and where music will start.
@@ -259,31 +268,31 @@ fn spotify_library<'a>(
         spotify.account_label.as_str()
     };
     let mut rows = vec![
-        value_row("Signed In As", signed_in_as, access),
-        value_row("Playlists", spotify.playlists.len().to_string(), access),
+        value_row(tr("Signed In As"), signed_in_as, access),
+        value_row(tr("Playlists"), spotify.playlists.len().to_string(), access),
     ];
     if spotify.target_speaker.trim().is_empty() {
         rows.push(note_row(
-            Some("Plays On"),
-            "Music starts on whichever device is active in your Spotify account.",
+            Some(tr("Plays On")),
+            tr("Music starts on whichever device is active in your Spotify account."),
             access,
         ));
     } else {
         rows.push(value_row(
-            "Plays On",
+            tr("Plays On"),
             spotify.target_speaker.as_str(),
             access,
         ));
     }
-    section(Some("Music"), group(rows, access), None, access)
+    section(Some(tr("Music")), group(rows, access), None, access)
 }
 
 /// What a camera's row says under its name.
 fn camera_kind(camera: &CameraFeedInfo) -> &'static str {
     if camera.is_doorbell {
-        "Doorbell"
+        tr("Doorbell")
     } else {
-        "Camera"
+        tr("Camera")
     }
 }
 
@@ -291,8 +300,8 @@ fn camera_kind(camera: &CameraFeedInfo) -> &'static str {
 /// reports one.
 fn camera_state(camera: &CameraFeedInfo) -> String {
     match (camera.online, camera.battery_percent) {
-        (false, _) => "Offline".to_string(),
-        (true, Some(percent)) => format!("Battery {percent}%"),
+        (false, _) => tr("Offline").to_string(),
+        (true, Some(percent)) => trf!("Battery {percent}%", percent = percent),
         (true, None) => String::new(),
     }
 }
@@ -303,7 +312,11 @@ fn camera_list<'a>(
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
     let rows = if cameras.is_empty() {
-        vec![note_row(None, "No cameras have been reported yet.", access)]
+        vec![note_row(
+            None,
+            tr("No cameras have been reported yet."),
+            access,
+        )]
     } else {
         cameras
             .iter()
@@ -333,7 +346,7 @@ fn camera_list<'a>(
             })
             .collect()
     };
-    section(Some("Cameras"), group(rows, access), None, access)
+    section(Some(tr("Cameras")), group(rows, access), None, access)
 }
 
 /// The row that opens the sheet where the integration's devices are controlled.
@@ -344,24 +357,32 @@ fn shortcut_row<'a>(
 ) -> GroupRow<'a> {
     let lights = |backend| lights_on_summary(&snapshot.lights, backend);
     match app {
-        IntegrationApp::Spotify => {
-            nav_row("Open Music", "", Message::OpenSpotifyFromSettings, access)
-        }
+        IntegrationApp::Spotify => nav_row(
+            tr("Open Music"),
+            "",
+            Message::OpenSpotifyFromSettings,
+            access,
+        ),
         IntegrationApp::Sonos => nav_row(
-            "Open Speaker Controls",
+            tr("Open Speaker Controls"),
             "",
             Message::OpenSonosFromSettings,
             access,
         ),
-        IntegrationApp::Eufy => nav_row("Open Cameras", "", Message::OpenEufyFromSettings, access),
+        IntegrationApp::Eufy => nav_row(
+            tr("Open Cameras"),
+            "",
+            Message::OpenEufyFromSettings,
+            access,
+        ),
         IntegrationApp::PhilipsHue => nav_row(
-            "Open Lighting",
+            tr("Open Lighting"),
             lights(LightBackend::PhilipsHue),
             Message::OpenLightsFromSettings,
             access,
         ),
         IntegrationApp::Wiz => nav_row(
-            "Open Lighting",
+            tr("Open Lighting"),
             lights(LightBackend::Wiz),
             Message::OpenLightsFromSettings,
             access,
@@ -372,38 +393,38 @@ fn shortcut_row<'a>(
 /// The label of the row and button that remove the integration.
 fn removal_label(app: IntegrationApp) -> String {
     match app {
-        IntegrationApp::Spotify => "Sign Out".to_string(),
-        _ => format!("Remove {}", app.title()),
+        IntegrationApp::Spotify => tr("Sign Out").to_string(),
+        _ => trf!("Remove {app}", app = app.title()),
     }
 }
 
 /// The question asked before removing.
 fn removal_question(app: IntegrationApp) -> String {
     match app {
-        IntegrationApp::Spotify => "Sign Out of Spotify?".to_string(),
-        _ => format!("Remove {}?", app.title()),
+        IntegrationApp::Spotify => tr("Sign Out of Spotify?").to_string(),
+        _ => trf!("Remove {app}?", app = app.title()),
     }
 }
 
 /// What removing does and does not do, in a sentence or two.
 fn removal_note(app: IntegrationApp) -> &'static str {
     match app {
-        IntegrationApp::Spotify => {
-            "Removes the Spotify sign-in from this display. Your Spotify account is not changed."
-        }
+        IntegrationApp::Spotify => tr(
+            "Removes the Spotify sign-in from this display. Your Spotify account is not changed.",
+        ),
         IntegrationApp::Sonos => {
-            "The speaker itself is not changed; this display just stops controlling it."
+            tr("The speaker itself is not changed; this display just stops controlling it.")
         }
         IntegrationApp::Eufy => {
-            "Cameras and the helper are not changed; this display just stops showing them."
+            tr("Cameras and the helper are not changed; this display just stops showing them.")
         }
         IntegrationApp::PhilipsHue => {
-            "Lights stay as they are; this display just stops controlling them."
+            tr("Lights stay as they are; this display just stops controlling them.")
         }
-        IntegrationApp::Wiz => {
+        IntegrationApp::Wiz => tr(
             "Lights stay as they are; this display stops controlling them and forgets their \
-             names and rooms."
-        }
+             names and rooms.",
+        ),
     }
 }
 
@@ -445,7 +466,7 @@ fn removal<'a>(
             .width(Length::Fill),
             row![
                 capsule_button(
-                    "Cancel",
+                    tr("Cancel"),
                     ButtonRole::Secondary,
                     Message::CancelSignOut,
                     access
@@ -520,7 +541,7 @@ mod tests {
             vec![
                 ("Living Room", vec!["Sofa", "Shelf"]),
                 ("Studio", vec!["Desk"]),
-                (NO_ROOM, vec!["Spare"]),
+                (no_room(), vec!["Spare"]),
             ]
         );
         assert!(lights_by_room(&[], LightBackend::Wiz).is_empty());

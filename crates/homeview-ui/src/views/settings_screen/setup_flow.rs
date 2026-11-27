@@ -3,6 +3,7 @@
 
 use homeview_core::accounts::{IntegrationApp, PairingSession};
 use homeview_core::setup::{FoundDevice, SetupState};
+use homeview_i18n::{tr, trf};
 use iced::widget::{column, container, image, row, text};
 use iced::{alignment, Alignment, Background, Border, Color, Element, Length, Theme};
 
@@ -23,11 +24,11 @@ const STAGE_MARK: f32 = 44.0;
 /// What a search is looking for, as the text under the spinner.
 fn searching_title(app: IntegrationApp) -> &'static str {
     match app {
-        IntegrationApp::PhilipsHue => "Looking for Your Hue Bridge…",
-        IntegrationApp::Sonos => "Looking for Sonos Speakers…",
-        IntegrationApp::Wiz => "Looking for WiZ Lights…",
-        IntegrationApp::Eufy => "Looking for the Eufy Helper…",
-        IntegrationApp::Spotify => "Searching…",
+        IntegrationApp::PhilipsHue => tr("Looking for Your Hue Bridge…"),
+        IntegrationApp::Sonos => tr("Looking for Sonos Speakers…"),
+        IntegrationApp::Wiz => tr("Looking for WiZ Lights…"),
+        IntegrationApp::Eufy => tr("Looking for the Eufy Helper…"),
+        IntegrationApp::Spotify => tr("Searching…"),
     }
 }
 
@@ -35,46 +36,54 @@ fn searching_title(app: IntegrationApp) -> &'static str {
 fn nothing_found_words(app: IntegrationApp) -> (&'static str, &'static str) {
     match app {
         IntegrationApp::PhilipsHue => (
-            "No Hue Bridge Found",
-            "Check that the bridge is powered and on the same network as this display. \
-             Finding it automatically also needs the bridge to be connected to the internet. \
-             If it still cannot be found, type its address on your phone instead.",
+            tr("No Hue Bridge Found"),
+            tr(
+                "Check that the bridge is powered and on the same network as this display. \
+                Finding it automatically also needs the bridge to be connected to the internet. \
+                If it still cannot be found, type its address on your phone instead.",
+            ),
         ),
         IntegrationApp::Sonos => (
-            "No Speakers Found",
-            "Check that the speaker is powered on and connected to the same Wi-Fi as this \
-             display. If it still cannot be found, type its address on your phone instead.",
+            tr("No Speakers Found"),
+            tr(
+                "Check that the speaker is powered on and connected to the same Wi-Fi as this \
+                display. If it still cannot be found, type its address on your phone instead.",
+            ),
         ),
         IntegrationApp::Wiz => (
-            "No Lights Found",
-            "Check that the lights are switched on at the wall and connected to the same \
-             Wi-Fi as this display.",
+            tr("No Lights Found"),
+            tr(
+                "Check that the lights are switched on at the wall and connected to the same \
+                Wi-Fi as this display.",
+            ),
         ),
         IntegrationApp::Eufy => (
-            "No Helper Found",
-            "Check that eufy-security-ws is running, or type its address on your phone \
-             instead.",
+            tr("No Helper Found"),
+            tr(
+                "Check that eufy-security-ws is running, or type its address on your phone \
+                instead.",
+            ),
         ),
-        IntegrationApp::Spotify => ("Nothing Found", "Sign in from your phone instead."),
+        IntegrationApp::Spotify => (tr("Nothing Found"), tr("Sign in from your phone instead.")),
     }
 }
 
 /// Above the list of what a search found.
 fn found_header(app: IntegrationApp) -> &'static str {
     match app {
-        IntegrationApp::PhilipsHue => "Choose Your Bridge",
-        IntegrationApp::Sonos => "Choose a Speaker",
-        _ => "Found on Your Network",
+        IntegrationApp::PhilipsHue => tr("Choose Your Bridge"),
+        IntegrationApp::Sonos => tr("Choose a Speaker"),
+        _ => tr("Found on Your Network"),
     }
 }
 
 /// Below the list of what a search found: what choosing one leads to.
 fn found_footer(app: IntegrationApp) -> Option<&'static str> {
     match app {
-        IntegrationApp::PhilipsHue => {
-            Some("Next you will be asked to press the round button on the bridge.")
-        }
-        IntegrationApp::Sonos => Some("This display controls one speaker."),
+        IntegrationApp::PhilipsHue => Some(tr(
+            "Next you will be asked to press the round button on the bridge.",
+        )),
+        IntegrationApp::Sonos => Some(tr("This display controls one speaker.")),
         _ => None,
     }
 }
@@ -110,7 +119,7 @@ pub(super) fn sections<'a>(
             .into_iter()
             .chain([group(
                 vec![action_row(
-                    "Search Again",
+                    tr("Search Again"),
                     theme::SYSTEM_BLUE,
                     Some(Message::StartDiscovery(app)),
                     access,
@@ -186,7 +195,7 @@ fn stage<'a>(
 ) -> Option<Element<'a, Message>> {
     let cancel = || {
         capsule_button(
-            "Cancel",
+            tr("Cancel"),
             ButtonRole::Secondary,
             Message::CancelSetup(app),
             access,
@@ -201,7 +210,7 @@ fn stage<'a>(
         )];
         if dismissible {
             buttons.push(capsule_button(
-                "Close",
+                tr("Close"),
                 ButtonRole::Secondary,
                 Message::CancelSetup(app),
                 access,
@@ -216,7 +225,7 @@ fn stage<'a>(
         SetupState::Searching => stage_card(
             spinner(),
             searching_title(app).to_string(),
-            "This takes a few seconds.".to_string(),
+            tr("This takes a few seconds.").to_string(),
             vec![cancel()],
             access,
         ),
@@ -238,7 +247,7 @@ fn stage<'a>(
                 symbol("?", theme::IOS_GRAY, access),
                 title.to_string(),
                 advice.to_string(),
-                retry("Search Again"),
+                retry(tr("Search Again")),
                 access,
             )
         }
@@ -247,16 +256,18 @@ fn stage<'a>(
             seconds_left,
         } => stage_card(
             countdown_ring(*seconds_left, access),
-            format!("Press the Button on {bridge_name}"),
-            "Press the round button on top of the bridge. This display connects as soon as \
-             it is pressed."
-                .to_string(),
+            trf!("Press the Button on {bridge}", bridge = bridge_name),
+            tr(
+                "Press the round button on top of the bridge. This display connects as soon as \
+                 it is pressed.",
+            )
+            .to_string(),
             vec![cancel()],
             access,
         ),
         SetupState::Connecting(detail) => stage_card(
             spinner(),
-            "Connecting…".to_string(),
+            tr("Connecting…").to_string(),
             detail.clone(),
             // A Spotify sign-in is finished on the phone and cannot be stopped from here.
             if app == IntegrationApp::Spotify {
@@ -269,16 +280,16 @@ fn stage<'a>(
         SetupState::Failed(message) => stage_card(
             symbol("!", theme::SYSTEM_ORANGE, access),
             if app == IntegrationApp::Spotify {
-                "Not Signed In".to_string()
+                tr("Not Signed In").to_string()
             } else {
-                "Not Connected".to_string()
+                tr("Not Connected").to_string()
             },
             message.clone(),
             // Spotify has nothing to try again from the display; the phone card is the way.
             if app == IntegrationApp::Spotify {
                 Vec::new()
             } else {
-                retry("Try Again")
+                retry(tr("Try Again"))
             },
             access,
         ),

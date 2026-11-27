@@ -1,5 +1,6 @@
 //! The ring that empties as the time to press the Hue Bridge button runs out.
 
+use homeview_i18n::tr;
 use iced::widget::canvas::{self, Canvas, Path, Stroke};
 use iced::widget::{column, container, stack, text};
 use iced::{mouse, Alignment, Color, Element, Length, Radians, Rectangle, Renderer, Theme};
@@ -34,7 +35,7 @@ pub(super) fn countdown_ring<'a, Message: 'a>(
                 .size(access.px(type_scale::TITLE))
                 .font(theme::FONT_BOLD)
                 .color(theme::TEXT_PRIMARY),
-            text("seconds")
+            text(tr("seconds"))
                 .size(access.px(type_scale::CAPTION))
                 .color(theme::IOS_GRAY),
         ]

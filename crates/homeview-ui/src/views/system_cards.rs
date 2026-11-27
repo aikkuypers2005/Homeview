@@ -2,6 +2,7 @@
 //! details, the QR codes for setting Wi-Fi up from a phone, "Restart?", and "A new version
 //! is ready".
 
+use homeview_i18n::{tr, trf};
 use homeview_system::power::PowerAction;
 use homeview_system::wifi::{self, SHORTEST_PASSWORD};
 use iced::widget::{column, container, image, mouse_area, row, text, text_input, Space};
@@ -101,14 +102,14 @@ pub fn wifi_password<'a>(sys: &'a SystemUi, access: UiAccessSettings) -> Element
     let entry = &sys.entry;
     let joining = sys.joining.is_some();
     let heading = match &entry.network {
-        Some(name) => format!("Enter the password for \u{201c}{name}\u{201d}"),
-        None => "Other Network".to_string(),
+        Some(name) => trf!("Enter the password for \u{201c}{name}\u{201d}", name = name),
+        None => tr("Other Network").to_string(),
     };
 
     let mut body = column![title(heading, access)].spacing(space::L);
     if entry.network.is_none() {
         body = body.push(field(
-            "Network Name",
+            tr("Network Name"),
             &entry.name,
             entry.name.clone(),
             KeyboardTarget::WifiName,
@@ -120,7 +121,7 @@ pub fn wifi_password<'a>(sys: &'a SystemUi, access: UiAccessSettings) -> Element
     body = body.push(
         row![
             container(field(
-                "Password",
+                tr("Password"),
                 &entry.password,
                 masked(&entry.password, entry.shown, entry.reveal_last()),
                 KeyboardTarget::WifiPassword,
@@ -131,7 +132,7 @@ pub fn wifi_password<'a>(sys: &'a SystemUi, access: UiAccessSettings) -> Element
             .width(Length::Fill),
             Capsule {
                 height: BUTTON_HEIGHT - 4.0,
-                ..Capsule::new(if entry.shown { "Hide" } else { "Show" })
+                ..Capsule::new(if entry.shown { tr("Hide") } else { tr("Show") })
             }
             .view(Some(system(SystemMessage::WifiTogglePasswordShown)), access),
         ]
@@ -143,7 +144,7 @@ pub fn wifi_password<'a>(sys: &'a SystemUi, access: UiAccessSettings) -> Element
         body = body.push(
             row![
                 spinner(22.0, theme::TEXT_SECONDARY, !access.reduce_motion),
-                text("Joining\u{2026}")
+                text(tr("Joining\u{2026}"))
                     .size(access.px(type_scale::BODY))
                     .color(theme::TEXT_SECONDARY),
             ]
@@ -164,13 +165,13 @@ pub fn wifi_password<'a>(sys: &'a SystemUi, access: UiAccessSettings) -> Element
     body = body.push(
         row![
             button(
-                "Cancel",
+                tr("Cancel"),
                 CapsuleLook::Quiet,
                 Some(Message::CloseModal),
                 access
             ),
             button(
-                "Join",
+                tr("Join"),
                 CapsuleLook::Primary(theme::SYSTEM_BLUE),
                 ready.then(|| system(SystemMessage::WifiJoin)),
                 access,
@@ -178,7 +179,7 @@ pub fn wifi_password<'a>(sys: &'a SystemUi, access: UiAccessSettings) -> Element
         ]
         .spacing(space::M),
     );
-    modal_sheet_frame(body.into(), CARD_WIDTH, access)
+    modal_sheet_frame(body.into(), CARD_WIDTH + 80.0, access)
 }
 
 fn fact<'a>(label: &'a str, value: String, access: UiAccessSettings) -> Element<'a, Message> {
@@ -207,34 +208,39 @@ pub fn wifi_details<'a>(
         .iter()
         .find(|network| network.name == name);
     let strength = match network.map(|network| wifi::bars(network.signal)) {
-        Some(3) => "Strong",
-        Some(2) => "Good",
-        Some(_) => "Weak",
-        None => "Out of range",
+        Some(3) => tr("Strong"),
+        Some(2) => tr("Good"),
+        Some(_) => tr("Weak"),
+        None => tr("Out of range"),
     };
-    let mut facts = column![fact("Signal", strength.to_string(), access)];
+    let mut facts = column![fact(tr("Signal"), strength.to_string(), access)];
     if let Some(network) = network {
         facts = facts.push(fact(
-            "Security",
-            if network.secured { "Password" } else { "None" }.to_string(),
+            tr("Security"),
+            if network.secured {
+                tr("Password")
+            } else {
+                tr("None")
+            }
+            .to_string(),
             access,
         ));
     }
     if let Some(address) = &sys.wifi.address {
-        facts = facts.push(fact("Address", address.clone(), access));
+        facts = facts.push(fact(tr("Address"), address.clone(), access));
     }
 
     let mut body = column![title(name, access), facts].spacing(space::L);
     if sys.wifi.manageable {
         body = body.push(button(
-            "Forget This Network",
+            tr("Forget This Network"),
             CapsuleLook::Primary(theme::SYSTEM_RED),
             Some(system(SystemMessage::WifiForget(name.to_string()))),
             access,
         ));
     }
     body = body.push(button(
-        "Done",
+        tr("Done"),
         CapsuleLook::Quiet,
         Some(Message::CloseModal),
         access,
@@ -291,24 +297,24 @@ fn qr_step<'a>(
 pub fn wifi_phone<'a>(sys: &'a SystemUi, access: UiAccessSettings) -> Element<'a, Message> {
     let page = qr_step(
         if sys.setup_network.is_some() {
-            "2  Then open the page".to_string()
+            tr("2  Then open the page").to_string()
         } else {
-            "Scan to open the page".to_string()
+            tr("Scan to open the page").to_string()
         },
         sys.page_qr.as_ref(),
         // The whole address, code and all, for a phone whose camera will not read it.
         sys.page_address
             .clone()
-            .unwrap_or_else(|| "Opening the page\u{2026}".to_string()),
+            .unwrap_or_else(|| tr("Opening the page\u{2026}").to_string()),
         access,
     );
     let (codes, width, explanation): (Element<'a, Message>, f32, &str) = match &sys.setup_network {
         Some(network) => (
             row![
                 qr_step(
-                    format!("1  Join \u{201c}{}\u{201d}", network.name),
+                    trf!("1  Join \u{201c}{name}\u{201d}", name = network.name),
                     sys.join_qr.as_ref(),
-                    format!("Password {}", network.password.expose()),
+                    trf!("Password {password}", password = network.password.expose()),
                     access,
                 ),
                 Space::with_width(Length::Fixed(space::XXL)),
@@ -316,19 +322,23 @@ pub fn wifi_phone<'a>(sys: &'a SystemUi, access: UiAccessSettings) -> Element<'a
             ]
             .into(),
             820.0,
-            "The display has opened a small network of its own for a few minutes. Point your \
-             phone's camera at the first code to join it, then at the second.",
+            tr(
+                "The display has opened a small network of its own for a few minutes. Point your \
+                phone's camera at the first code to join it, then at the second.",
+            ),
         ),
         None => (
             page,
             CARD_WIDTH,
-            "Point your phone's camera at the code. Your phone must be on the same network as \
-             the display.",
+            tr(
+                "Point your phone's camera at the code. Your phone must be on the same network as \
+                the display.",
+            ),
         ),
     };
 
     let mut body = column![
-        title("Set Up from Your Phone", access),
+        title(tr("Set Up from Your Phone"), access),
         words(explanation, theme::TEXT_SECONDARY, access),
         container(codes).center_x(Length::Fill),
     ]
@@ -338,7 +348,7 @@ pub fn wifi_phone<'a>(sys: &'a SystemUi, access: UiAccessSettings) -> Element<'a
             container(
                 row![
                     spinner(22.0, theme::TEXT_SECONDARY, !access.reduce_motion),
-                    text(format!("Joining \u{201c}{name}\u{201d}\u{2026}"))
+                    text(trf!("Joining \u{201c}{name}\u{201d}\u{2026}", name = name))
                         .size(access.px(type_scale::BODY))
                         .color(theme::TEXT_SECONDARY),
                 ]
@@ -351,7 +361,7 @@ pub fn wifi_phone<'a>(sys: &'a SystemUi, access: UiAccessSettings) -> Element<'a
         body = body.push(words(problem.clone(), theme::SYSTEM_ORANGE, access));
     }
     body = body.push(button(
-        "Done",
+        tr("Done"),
         CapsuleLook::Quiet,
         Some(Message::CloseModal),
         access,
@@ -362,28 +372,27 @@ pub fn wifi_phone<'a>(sys: &'a SystemUi, access: UiAccessSettings) -> Element<'a
 /// "Restart?" or "Shut Down?", asked before either is done.
 pub fn confirm_power<'a>(action: PowerAction, access: UiAccessSettings) -> Element<'a, Message> {
     // Each sentence fits on a line of its own, so each is centred.
-    let (heading, explanation, confirm): (_, &[&str], _) = match action {
+    let (heading, explanation, confirm): (_, Vec<&str>, _) = match action {
         PowerAction::Restart => (
-            "Restart the Display?",
-            &[
-                "The screen goes dark for about a minute,",
-                "then comes back by itself.",
-            ],
-            "Restart",
+            tr("Restart the Display?"),
+            vec![tr(
+                "The screen goes dark for about a minute,\nthen comes back by itself.",
+            )],
+            tr("Restart"),
         ),
         PowerAction::ShutDown => (
-            "Shut Down the Display?",
-            &[
-                "The display switches off.",
-                "To start it again, unplug it and plug it back in.",
+            tr("Shut Down the Display?"),
+            vec![
+                tr("The display switches off."),
+                tr("To start it again, unplug it and plug it back in."),
             ],
-            "Shut Down",
+            tr("Shut Down"),
         ),
     };
     let explanation = column(
         explanation
-            .iter()
-            .map(|line| words(*line, theme::TEXT_SECONDARY, access)),
+            .into_iter()
+            .map(|line| words(line, theme::TEXT_SECONDARY, access)),
     )
     .spacing(space::XS);
     let body = column![
@@ -391,7 +400,7 @@ pub fn confirm_power<'a>(action: PowerAction, access: UiAccessSettings) -> Eleme
         explanation,
         row![
             button(
-                "Cancel",
+                tr("Cancel"),
                 CapsuleLook::Quiet,
                 Some(Message::CloseModal),
                 access
@@ -419,14 +428,17 @@ pub fn update_prompt<'a>(
     // The first lines of the notes are enough here; the rest is in Settings.
     let notes: String = release.notes.lines().take(3).collect::<Vec<_>>().join("\n");
     let later = if sys.automatic.enabled() {
-        "Later installs it by itself in the night, once a day has passed."
+        tr("Later installs it by itself in the night, once a day has passed.")
     } else {
-        "Later leaves it waiting in Settings."
+        tr("Later leaves it waiting in Settings.")
     };
 
     let mut body = column![
         container(crate::widgets::logo::logo(84.0)).center_x(Length::Fill),
-        title(format!("Homeview {version} Is Ready"), access),
+        title(
+            trf!("Homeview {version} Is Ready", version = version),
+            access
+        ),
     ]
     .spacing(space::L);
     if !notes.is_empty() {
@@ -436,16 +448,16 @@ pub fn update_prompt<'a>(
     body = body.push(
         row![
             button(
-                "Later",
+                tr("Later"),
                 CapsuleLook::Quiet,
                 Some(system(SystemMessage::UpdateLater)),
                 access
             ),
             button(
                 if sys.updates.can_install {
-                    "Update Now"
+                    tr("Update Now")
                 } else {
-                    "Details"
+                    tr("Details")
                 },
                 CapsuleLook::Primary(theme::SYSTEM_BLUE),
                 Some(if sys.updates.can_install {

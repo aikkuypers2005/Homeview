@@ -2,6 +2,7 @@
 
 use homeview_core::accounts::IntegrationApp;
 use homeview_core::setup::LinkStatus;
+use homeview_i18n::{tr, trf};
 use iced::Color;
 
 use crate::theme;
@@ -32,10 +33,10 @@ impl AppStatus {
     /// The words shown in the status pill.
     pub(super) fn label(self) -> &'static str {
         match self {
-            Self::NotSetUp => "Not Set Up",
-            Self::Connecting => "Connecting",
-            Self::Connected => "Connected",
-            Self::NotReachable => "Not Reachable",
+            Self::NotSetUp => tr("Not Set Up"),
+            Self::Connecting => tr("Connecting"),
+            Self::Connected => tr("Connected"),
+            Self::NotReachable => tr("Not Reachable"),
         }
     }
 
@@ -52,7 +53,11 @@ impl AppStatus {
 
 /// "2 of 5 set up": how many integrations have saved setup details.
 pub(super) fn set_up_summary(set_up: usize) -> String {
-    format!("{set_up} of {} set up", IntegrationApp::ALL.len())
+    trf!(
+        "{done} of {all} set up",
+        done = set_up,
+        all = IntegrationApp::ALL.len()
+    )
 }
 
 #[cfg(test)]
