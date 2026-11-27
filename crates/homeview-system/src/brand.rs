@@ -45,7 +45,12 @@ mod tests {
     fn the_logo_is_a_picture_and_its_address_fits_inside_quotes() {
         assert!(LOGO_SVG.starts_with("<svg") && LOGO_SVG.trim_end().ends_with("</svg>"));
         // A house, a screen and its view on the icon shape.
-        for part in ["<polygon", "<rect", "hv-glow", "hv-view"] {
+        for part in [
+            "viewBox=\"0 0 1024 1024\"",
+            "hv-glow",
+            "fill=\"#FFFFFF\"",
+            "fill-rule=\"evenodd\"",
+        ] {
             assert!(LOGO_SVG.contains(part), "{part}");
         }
 
