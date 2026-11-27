@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use homeview_core::models::{CameraFeedInfo, DoorbellAlert};
+use homeview_i18n::{tr, trf, trn};
 use iced::widget::{column, container, image, row, stack, text, Space};
 use iced::{Alignment, Color, Element, Length};
 
@@ -26,10 +27,14 @@ const RING_SIZE: f32 = 124.0;
 
 /// The line that says when the takeover will close by itself.
 fn countdown_label(remaining_secs: u32, held: bool) -> String {
-    match (held, remaining_secs) {
-        (true, _) => "Stays open until dismissed".to_string(),
-        (false, 1) => "Closes in 1 second".to_string(),
-        (false, secs) => format!("Closes in {secs} seconds"),
+    if held {
+        tr("Stays open until dismissed").to_string()
+    } else {
+        trn!(
+            remaining_secs,
+            "Closes in {n} second",
+            "Closes in {n} seconds"
+        )
     }
 }
 
@@ -74,7 +79,7 @@ fn no_camera<'a>(access: UiAccessSettings) -> Element<'a, Message> {
     container(
         column![
             icon(IconKind::Bell, 72.0, theme::TEXT_TERTIARY),
-            text("No camera is linked to this doorbell")
+            text(tr("No camera is linked to this doorbell"))
                 .size(access.px(type_scale::HEADLINE))
                 .font(theme::FONT_SEMIBOLD)
                 .color(theme::TEXT_SECONDARY),
@@ -104,7 +109,7 @@ fn side_column<'a>(
     ];
 
     let heading = column![
-        text("DOORBELL")
+        text(tr("DOORBELL"))
             .size(access.px(type_scale::FOOTNOTE))
             .font(theme::FONT_BOLD)
             .color(theme::SYSTEM_GREEN),
@@ -114,7 +119,7 @@ fn side_column<'a>(
             .size(access.px(type_scale::LARGE_TITLE + 6.0))
             .font(theme::FONT_BOLD)
             .color(theme::TEXT_PRIMARY),
-        text(format!("Rang at {}", alert.triggered_at))
+        text(trf!("Rang at {time}", time = alert.triggered_at))
             .size(access.px(type_scale::HEADLINE))
             .color(theme::TEXT_SECONDARY),
         text(countdown_label(alert.remaining_secs, timer_held))
@@ -130,13 +135,17 @@ fn side_column<'a>(
         height: BUTTON_HEIGHT,
         ..Capsule::new(label)
     };
-    let dismiss = wide("Dismiss", None, CapsuleLook::Primary(theme::SYSTEM_WHITE))
-        .view(Some(Message::DismissDoorbell), access);
+    let dismiss = wide(
+        tr("Dismiss"),
+        None,
+        CapsuleLook::Primary(theme::SYSTEM_WHITE),
+    )
+    .view(Some(Message::DismissDoorbell), access);
     let hold = wide(
         if timer_held {
-            "Resume Countdown"
+            tr("Resume Countdown")
         } else {
-            "Keep Open"
+            tr("Keep Open")
         },
         Some(IconKind::Pin),
         CapsuleLook::Quiet,
@@ -145,14 +154,14 @@ fn side_column<'a>(
     // Once the chime is muted it stays muted for this ring; the button says so and rests.
     let mute = if alert.chime_muted {
         wide(
-            "Chime Muted",
+            tr("Chime Muted"),
             Some(IconKind::SpeakerMute),
             CapsuleLook::Quiet,
         )
         .view(None, access)
     } else {
         wide(
-            "Mute Chime",
+            tr("Mute Chime"),
             Some(IconKind::SpeakerWave),
             CapsuleLook::Quiet,
         )

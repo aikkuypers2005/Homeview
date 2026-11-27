@@ -1,4 +1,5 @@
 use homeview_core::models::{ColorMode, LightBackend, LightDevice};
+use homeview_i18n::{tr, trf};
 use iced::widget::{button, canvas, column, container, row, text, Space};
 use iced::{Alignment, Color, Element, Length};
 
@@ -9,22 +10,26 @@ use crate::widgets::icon::{icon, icon_badge, IconKind};
 use crate::widgets::motion::pressable;
 use crate::widgets::pill_slider::PillSlider;
 
-const KELVIN_PRESETS: [(u16, &str); 5] = [
-    (2200, "Candle"),
-    (2700, "Warm"),
-    (3500, "Neutral"),
-    (4800, "Daylight"),
-    (6200, "Cool"),
-];
+fn kelvin_presets() -> [(u16, &'static str); 5] {
+    [
+        (2200, tr("Candle")),
+        (2700, tr("Warm")),
+        (3500, tr("Neutral")),
+        (4800, tr("Daylight")),
+        (6200, tr("Cool")),
+    ]
+}
 
-const RGB_SWATCHES: [([u8; 3], &str); 6] = [
-    ([255, 149, 10], "Amber"),
-    ([255, 92, 138], "Rose"),
-    ([175, 82, 222], "Violet"),
-    ([50, 173, 230], "Sky"),
-    ([48, 209, 88], "Mint"),
-    ([255, 214, 10], "Gold"),
-];
+fn rgb_swatches() -> [([u8; 3], &'static str); 6] {
+    [
+        ([255, 149, 10], tr("Amber")),
+        ([255, 92, 138], tr("Rose")),
+        ([175, 82, 222], tr("Violet")),
+        ([50, 173, 230], tr("Sky")),
+        ([48, 209, 88], tr("Mint")),
+        ([255, 214, 10], tr("Gold")),
+    ]
+}
 
 /// Picks a glyph from what the owner called the light ("Desk lamp", "Hallway strip"...).
 pub fn light_icon(light: &LightDevice) -> IconKind {
@@ -66,7 +71,11 @@ pub fn view<'a>(light: &'a LightDevice, access: UiAccessSettings) -> Element<'a,
     let subtitle = if light.reachable {
         format!("{} · {maker}", light.room)
     } else {
-        format!("{} · {maker} · Not responding", light.room)
+        trf!(
+            "{room} · {maker} · Not responding",
+            room = light.room,
+            maker = maker
+        )
     };
 
     // Done goes back one step: to the list of lights when the card was opened from there.
@@ -89,7 +98,7 @@ pub fn view<'a>(light: &'a LightDevice, access: UiAccessSettings) -> Element<'a,
         Space::with_width(Length::Fill),
         pressable(
             button(
-                text("Done")
+                text(tr("Done"))
                     .size(access.px(type_scale::BODY))
                     .font(theme::FONT_SEMIBOLD)
             )
@@ -130,7 +139,7 @@ pub fn view<'a>(light: &'a LightDevice, access: UiAccessSettings) -> Element<'a,
         text(if light.on {
             format!("{}%", light.brightness)
         } else {
-            "Off".to_string()
+            tr("Off").to_string()
         })
         .size(access.px(type_scale::HEADLINE))
         .font(theme::FONT_SEMIBOLD)
@@ -139,9 +148,13 @@ pub fn view<'a>(light: &'a LightDevice, access: UiAccessSettings) -> Element<'a,
             button(
                 row![
                     icon(IconKind::Power, 17.0, power_fg),
-                    text(if light.on { "Turn Off" } else { "Turn On" })
-                        .size(access.px(type_scale::BODY))
-                        .font(theme::FONT_SEMIBOLD),
+                    text(if light.on {
+                        tr("Turn Off")
+                    } else {
+                        tr("Turn On")
+                    })
+                    .size(access.px(type_scale::BODY))
+                    .font(theme::FONT_SEMIBOLD),
                 ]
                 .spacing(space::S)
                 .align_y(Alignment::Center)
@@ -165,7 +178,7 @@ pub fn view<'a>(light: &'a LightDevice, access: UiAccessSettings) -> Element<'a,
     let mut controls = column![].spacing(28).width(Length::Fill);
     if light.supports_temperature {
         let mut whites = row![].spacing(space::M);
-        for (kelvin, label) in KELVIN_PRESETS {
+        for (kelvin, label) in kelvin_presets() {
             let selected = light.color_mode == ColorMode::Temperature
                 && (light.color_temp_kelvin as i32 - kelvin as i32).abs() < 260;
             let tint = homeview_core::models::kelvin_to_rgb(kelvin);
@@ -194,11 +207,11 @@ pub fn view<'a>(light: &'a LightDevice, access: UiAccessSettings) -> Element<'a,
                 .width(Length::FillPortion(1)),
             );
         }
-        controls = controls.push(column![section_label("White"), whites].spacing(10));
+        controls = controls.push(column![section_label(tr("White")), whites].spacing(10));
     }
     if light.supports_color {
         let mut colours = row![].spacing(space::S);
-        for (swatch, name) in RGB_SWATCHES {
+        for (swatch, name) in rgb_swatches() {
             let selected = light.color_mode == ColorMode::Rgb && light.rgb == swatch;
             colours = colours.push(
                 column![
@@ -222,7 +235,7 @@ pub fn view<'a>(light: &'a LightDevice, access: UiAccessSettings) -> Element<'a,
                 .align_x(Alignment::Center),
             );
         }
-        controls = controls.push(column![section_label("Color"), colours].spacing(12));
+        controls = controls.push(column![section_label(tr("Color")), colours].spacing(12));
     }
 
     // A light that can only be dimmed needs no second column.

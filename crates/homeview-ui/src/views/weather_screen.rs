@@ -3,6 +3,7 @@ use homeview_core::weather::{
     compass_cardinal_label, uv_level_description, HourlyForecastItem, SavedLocation,
     SolarEventKind, WeatherCondition, WeatherReport,
 };
+use homeview_i18n::{decimal, tr, trf};
 use iced::widget::{button, canvas, column, container, row, shader, stack, text, Space};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
@@ -73,7 +74,7 @@ fn build_top_nav_bar<'a>(
     let back_btn = button(
         row![
             icon(IconKind::ChevronLeft, 18.0, Color::WHITE),
-            text("Home")
+            text(tr("Home"))
                 .size(access.px(type_scale::BODY))
                 .font(theme::FONT_SEMIBOLD),
         ]
@@ -128,9 +129,13 @@ fn build_top_nav_bar<'a>(
     if report.saved_locations.len() > 1 {
         city_pills = city_pills.push(
             button(
-                text(if editing_cities { "Done" } else { "Edit" })
-                    .size(access.px(type_scale::FOOTNOTE))
-                    .font(theme::FONT_SEMIBOLD),
+                text(if editing_cities {
+                    tr("Done")
+                } else {
+                    tr("Edit")
+                })
+                .size(access.px(type_scale::FOOTNOTE))
+                .font(theme::FONT_SEMIBOLD),
             )
             .padding([10.0, space::L])
             .style(theme::weather_pill_button(editing_cities))
@@ -139,7 +144,7 @@ fn build_top_nav_bar<'a>(
     }
 
     let search_box = crate::views::search_field(
-        "Search for a city",
+        tr("Search for a city"),
         city_search_query,
         crate::views::keyboard::KeyboardTarget::WeatherCity,
         access.keyboard,
@@ -177,9 +182,9 @@ fn build_top_nav_bar<'a>(
         });
 
     let source = text(if report.live_from_network {
-        format!("Open-Meteo · Updated {}", report.updated_at)
+        trf!("Open-Meteo · Updated {time}", time = report.updated_at)
     } else {
-        "Sample forecast".to_string()
+        tr("Sample forecast").to_string()
     })
     .size(access.px(type_scale::CAPTION))
     .font(theme::FONT_SEMIBOLD)
@@ -211,9 +216,9 @@ fn build_search_dropdown<'a>(
         rows = rows.push(
             container(
                 text(if pending {
-                    "Searching…"
+                    tr("Searching…")
                 } else {
-                    "No matching cities"
+                    tr("No matching cities")
                 })
                 .size(access.px(type_scale::FOOTNOTE))
                 .color(Color::from_rgba(1.0, 1.0, 1.0, 0.86)),
@@ -289,9 +294,9 @@ fn build_hero_header<'a>(
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
     let eyebrow = if report.location.is_current_location {
-        "MY LOCATION".to_string()
+        tr("MY LOCATION").to_string()
     } else if report.location.region_or_country.is_empty() {
-        "SAVED LOCATION".to_string()
+        tr("SAVED LOCATION").to_string()
     } else {
         report.location.region_or_country.to_uppercase()
     };
@@ -333,7 +338,7 @@ fn build_hero_header<'a>(
                 text("·")
                     .size(access.px(18.0))
                     .color(Color::from_rgba(1.0, 1.0, 1.0, 0.65)),
-                text(format!("H:{hi_str}  L:{lo_str}"))
+                text(trf!("H:{high}  L:{low}", high = hi_str, low = lo_str))
                     .size(access.px(18.0))
                     .font(theme::FONT_SEMIBOLD)
                     .color(Color::WHITE),
@@ -387,11 +392,13 @@ fn build_hourly_slot<'a>(
 ) -> Element<'a, Message> {
     let top_lbl = text(&item.label)
         .size(access.px(14.0))
-        .font(if item.label == "Now" || item.solar_event.is_some() {
-            theme::FONT_BOLD
-        } else {
-            theme::FONT_SEMIBOLD
-        })
+        .font(
+            if !item.label.starts_with(|c: char| c.is_ascii_digit()) || item.solar_event.is_some() {
+                theme::FONT_BOLD
+            } else {
+                theme::FONT_SEMIBOLD
+            },
+        )
         .color(Color::WHITE);
 
     let mid_glyph: Element<'a, Message> = match item.solar_event {
@@ -434,16 +441,22 @@ fn build_hourly_slot<'a>(
     };
 
     let bottom_lbl_str = match item.solar_event {
-        Some(SolarEventKind::Sunrise) => "Sunrise".to_string(),
-        Some(SolarEventKind::Sunset) => "Sunset".to_string(),
+        Some(SolarEventKind::Sunrise) => tr("Sunrise").to_string(),
+        Some(SolarEventKind::Sunset) => tr("Sunset").to_string(),
         None => unit.whole(item.temp_c),
+    };
+
+    let bottom_size = if item.solar_event.is_some() {
+        access.px(13.0)
+    } else {
+        access.px(16.0)
     };
 
     column![
         top_lbl,
         mid_glyph,
         text(bottom_lbl_str)
-            .size(access.px(16.0))
+            .size(bottom_size)
             .font(theme::FONT_SEMIBOLD)
             .color(Color::WHITE),
     ]
@@ -499,7 +512,7 @@ fn build_ten_day_card<'a>(
     unit: TempUnit,
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
-    let header = bento_header(IconKind::Calendar, "10-DAY FORECAST", access);
+    let header = bento_header(IconKind::Calendar, tr("10-DAY FORECAST"), access);
     let (overall_min, overall_max) = report.ten_day_bounds();
 
     let mut rows_col = column![].spacing(0).height(Length::Fill);
@@ -551,7 +564,7 @@ fn build_ten_day_card<'a>(
                     .size(access.px(16.0))
                     .font(theme::FONT_BOLD)
                     .color(Color::WHITE)
-                    .width(Length::Fixed(68.0)),
+                    .width(Length::Fixed(access.px(88.0))),
                 glyph_cell,
                 text(unit.whole(day.low_c))
                     .size(access.px(16.0))
@@ -646,7 +659,7 @@ fn build_uv_card<'a>(report: &'a WeatherReport, access: UiAccessSettings) -> Ele
     bento_card(
         report,
         IconKind::SunBrightness,
-        "UV INDEX",
+        tr("UV INDEX"),
         body.into(),
         access,
     )
@@ -659,16 +672,16 @@ fn build_solar_card<'a>(
     let (icon_kind, title, main_time, other) = if report.next_solar_is_sunset {
         (
             IconKind::Sunset,
-            "SUNSET",
+            tr("SUNSET"),
             report.sunset_hhmm.clone(),
-            format!("Sunrise: {}", report.sunrise_hhmm),
+            trf!("Sunrise: {time}", time = report.sunrise_hhmm),
         )
     } else {
         (
             IconKind::Sunrise,
-            "SUNRISE",
+            tr("SUNRISE"),
             report.sunrise_hhmm.clone(),
-            format!("Sunset: {}", report.sunset_hhmm),
+            trf!("Sunset: {time}", time = report.sunset_hhmm),
         )
     };
 
@@ -704,12 +717,21 @@ fn build_wind_card<'a>(
     };
 
     let metrics = column![
-        metric("Wind", format!("{:.0} km/h", report.wind_kph)),
-        weather_hairline(),
-        metric("Gusts", format!("{:.0} km/h", report.wind_gusts_kph)),
+        metric(
+            tr("Wind"),
+            trf!("{speed} km/h", speed = format!("{:.0}", report.wind_kph))
+        ),
         weather_hairline(),
         metric(
-            "Direction",
+            tr("Gusts"),
+            trf!(
+                "{speed} km/h",
+                speed = format!("{:.0}", report.wind_gusts_kph)
+            )
+        ),
+        weather_hairline(),
+        metric(
+            tr("Direction"),
             format!(
                 "{}° {}",
                 report.wind_direction_deg,
@@ -732,7 +754,7 @@ fn build_wind_card<'a>(
         .spacing(space::M)
         .align_y(Alignment::Center)
         .height(Length::Fill);
-    bento_card(report, IconKind::WindHaze, "WIND", body.into(), access)
+    bento_card(report, IconKind::WindHaze, tr("WIND"), body.into(), access)
 }
 
 fn build_feels_like_card<'a>(
@@ -742,19 +764,22 @@ fn build_feels_like_card<'a>(
 ) -> Element<'a, Message> {
     let diff = report.feels_like_c - report.current_temp_c;
     let reason = if diff <= -1.2 {
-        "Wind is making it feel cooler."
+        tr("Wind is making it feel cooler.")
     } else if diff >= 1.2 {
-        "Humidity is making it feel warmer."
+        tr("Humidity is making it feel warmer.")
     } else {
-        "Similar to the actual temperature."
+        tr("Similar to the actual temperature.")
     };
 
     let body = column![
         bento_value(unit.whole(report.feels_like_c), access),
-        text(format!("Actual: {}", unit.whole(report.current_temp_c)))
-            .size(access.px(type_scale::BODY))
-            .font(theme::FONT_SEMIBOLD)
-            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.88)),
+        text(trf!(
+            "Actual: {temp}",
+            temp = unit.whole(report.current_temp_c)
+        ))
+        .size(access.px(type_scale::BODY))
+        .font(theme::FONT_SEMIBOLD)
+        .color(Color::from_rgba(1.0, 1.0, 1.0, 0.88)),
         Space::with_height(Length::Fill),
         canvas(FeelsLikeBar {
             actual_c: report.current_temp_c,
@@ -769,7 +794,7 @@ fn build_feels_like_card<'a>(
     bento_card(
         report,
         IconKind::Thermometer,
-        "FEELS LIKE",
+        tr("FEELS LIKE"),
         body.into(),
         access,
     )
@@ -791,16 +816,22 @@ fn build_humidity_card<'a>(
         .width(Length::Fill)
         .height(Length::Fixed(20.0)),
         bento_note(
-            format!(
-                "The dew point is {} right now.",
-                unit.whole(report.dew_point_c)
+            trf!(
+                "The dew point is {temp} right now.",
+                temp = unit.whole(report.dew_point_c)
             ),
             access,
         ),
     ]
     .spacing(space::S)
     .height(Length::Fill);
-    bento_card(report, IconKind::Droplet, "HUMIDITY", body.into(), access)
+    bento_card(
+        report,
+        IconKind::Droplet,
+        tr("HUMIDITY"),
+        body.into(),
+        access,
+    )
 }
 
 fn build_pressure_card<'a>(
@@ -814,7 +845,7 @@ fn build_pressure_card<'a>(
     })
     .width(Length::Fill)
     .height(Length::Fill);
-    bento_card(report, IconKind::Gauge, "PRESSURE", body.into(), access)
+    bento_card(report, IconKind::Gauge, tr("PRESSURE"), body.into(), access)
 }
 
 fn build_precipitation_card<'a>(
@@ -826,13 +857,25 @@ fn build_precipitation_card<'a>(
         .iter()
         .skip(1)
         .find(|d| d.precip_prob_pct >= 40)
-        .map(|d| format!("Next rain likely {} ({}%).", d.day_label, d.precip_prob_pct))
-        .unwrap_or_else(|| "No rain expected in the coming days.".to_string());
+        .map(|d| {
+            trf!(
+                "Next rain likely {day} ({chance}%).",
+                day = d.day_label,
+                chance = d.precip_prob_pct
+            )
+        })
+        .unwrap_or_else(|| tr("No rain expected in the coming days.").to_string());
 
     let body = row![
         column![
-            bento_value(format!("{:.1} mm", report.precip_last_24h_mm), access),
-            text("Today")
+            bento_value(
+                trf!(
+                    "{amount} mm",
+                    amount = decimal(report.precip_last_24h_mm as f64, 1)
+                ),
+                access
+            ),
+            text(tr("Today"))
                 .size(access.px(type_scale::FOOTNOTE))
                 .color(Color::from_rgba(1.0, 1.0, 1.0, 0.82)),
         ]
@@ -840,12 +883,13 @@ fn build_precipitation_card<'a>(
         Space::with_width(Length::Fill),
         bento_note(outlook, access),
     ]
+    .spacing(space::M)
     .align_y(Alignment::Center)
     .height(Length::Fill);
     bento_card(
         report,
         IconKind::Droplet,
-        "PRECIPITATION",
+        tr("PRECIPITATION"),
         body.into(),
         access,
     )
@@ -856,21 +900,28 @@ fn build_visibility_card<'a>(
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
     let note = if report.visibility_km >= 14.0 {
-        "Perfectly clear view."
+        tr("Perfectly clear view.")
     } else if report.visibility_km >= 8.0 {
-        "Light haze is reducing the view."
+        tr("Light haze is reducing the view.")
     } else {
-        "Mist or rain is reducing visibility."
+        tr("Mist or rain is reducing visibility.")
     };
 
     let body = row![
-        bento_value(format!("{:.0} km", report.visibility_km), access),
+        bento_value(
+            trf!(
+                "{distance} km",
+                distance = format!("{:.0}", report.visibility_km)
+            ),
+            access
+        ),
         Space::with_width(Length::Fill),
         bento_note(note.to_string(), access),
     ]
+    .spacing(space::M)
     .align_y(Alignment::Center)
     .height(Length::Fill);
-    bento_card(report, IconKind::Eye, "VISIBILITY", body.into(), access)
+    bento_card(report, IconKind::Eye, tr("VISIBILITY"), body.into(), access)
 }
 
 fn bento_header<'a>(

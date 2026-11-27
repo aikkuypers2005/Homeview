@@ -6,6 +6,7 @@
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use homeview_core::weather::{range_bar_fractions, PressureTrend};
+use homeview_i18n::{current as current_language, tr, tr_as};
 use iced::alignment::{Horizontal, Vertical};
 use iced::mouse;
 use iced::widget::canvas::{self, Frame, Geometry, LineCap, Path, Stroke, Text};
@@ -383,7 +384,7 @@ pub struct WindCompassGauge {
 }
 
 impl<Message> canvas::Program<Message> for WindCompassGauge {
-    type State = Cached<WindCompassGauge>;
+    type State = Cached<(WindCompassGauge, &'static str)>;
 
     fn draw(
         &self,
@@ -394,7 +395,8 @@ impl<Message> canvas::Program<Message> for WindCompassGauge {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let gauge = *self;
-        vec![state.draw(renderer, bounds.size(), gauge, |frame| {
+        let key = (gauge, current_language().code);
+        vec![state.draw(renderer, bounds.size(), key, |frame| {
             let side = bounds.width.min(bounds.height).max(80.0);
             let center = Point::new(bounds.width * 0.5, bounds.height * 0.5);
             let outer = side * 0.47;
@@ -429,14 +431,19 @@ impl<Message> canvas::Program<Message> for WindCompassGauge {
                 );
             }
 
-            for (letter, deg) in [("N", 0.0_f32), ("E", 90.0), ("S", 180.0), ("W", 270.0)] {
+            for (letter, deg, is_north) in [
+                (tr_as("compass", "N"), 0.0_f32, true),
+                (tr_as("compass", "E"), 90.0, false),
+                (tr_as("compass", "S"), 180.0, false),
+                (tr_as("compass", "W"), 270.0, false),
+            ] {
                 let at = on(deg.to_radians() - FRAC_PI_2, outer - cardinal_size * 0.55);
                 frame.fill_text(label(
                     letter.to_string(),
                     at,
                     cardinal_size,
                     theme::FONT_BOLD,
-                    if letter == "N" {
+                    if is_north {
                         Color::from_rgb8(255, 105, 97)
                     } else {
                         Color::from_rgba(1.0, 1.0, 1.0, 0.90)
@@ -502,7 +509,7 @@ impl<Message> canvas::Program<Message> for WindCompassGauge {
                 white,
             ));
             frame.fill_text(label(
-                "km/h".to_string(),
+                tr("km/h").to_string(),
                 Point::new(center.x, center.y + speed_size * 0.50),
                 unit_size,
                 theme::FONT_REGULAR,
@@ -527,7 +534,7 @@ impl PressureDialGauge {
 }
 
 impl<Message> canvas::Program<Message> for PressureDialGauge {
-    type State = Cached<PressureDialGauge>;
+    type State = Cached<(PressureDialGauge, &'static str)>;
 
     fn draw(
         &self,
@@ -538,7 +545,8 @@ impl<Message> canvas::Program<Message> for PressureDialGauge {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let gauge = *self;
-        vec![state.draw(renderer, bounds.size(), gauge, |frame| {
+        let key = (gauge, current_language().code);
+        vec![state.draw(renderer, bounds.size(), key, |frame| {
             let side = bounds.width.min(bounds.height).max(80.0);
             let center = Point::new(bounds.width * 0.5, bounds.height * 0.5 + side * 0.06);
             let r = side * 0.45;
@@ -580,9 +588,9 @@ impl<Message> canvas::Program<Message> for PressureDialGauge {
             let value_size = (side * 0.17).max(18.0) * gauge.text_scale.min(1.08);
             let small = MIN_LABEL * gauge.text_scale;
             let trend = match gauge.trend {
-                PressureTrend::Rising => "Rising",
-                PressureTrend::Falling => "Falling",
-                PressureTrend::Steady => "Steady",
+                PressureTrend::Rising => tr("Rising"),
+                PressureTrend::Falling => tr("Falling"),
+                PressureTrend::Steady => tr("Steady"),
             };
             frame.fill_text(label(
                 trend.to_string(),
@@ -609,14 +617,14 @@ impl<Message> canvas::Program<Message> for PressureDialGauge {
             // "Low" and "High" at the two ends of the dial.
             let end_y = center.y + (start.sin() * r) + small * 1.2;
             frame.fill_text(label(
-                "Low".to_string(),
+                tr_as("pressure", "Low").to_string(),
                 Point::new(center.x - r * 0.72, end_y),
                 small,
                 theme::FONT_REGULAR,
                 Color::from_rgba(1.0, 1.0, 1.0, 0.78),
             ));
             frame.fill_text(label(
-                "High".to_string(),
+                tr_as("pressure", "High").to_string(),
                 Point::new(center.x + r * 0.72, end_y),
                 small,
                 theme::FONT_REGULAR,

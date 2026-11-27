@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use homeview_core::accounts::{AccountStore, IntegrationApp};
 use homeview_core::models::{CameraFeedInfo, FeedState, HomeStateSnapshot};
 use homeview_core::setup::LinkStatus;
+use homeview_i18n::{tr, trf, trn};
 use iced::widget::{column, container, image, row, stack, text, Column, Space};
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Length, Padding, Radians, Theme,
@@ -97,24 +98,20 @@ pub(super) fn picture_height(width: f32) -> f32 {
 
 /// "1 camera", "3 cameras".
 fn camera_count_label(count: usize) -> String {
-    if count == 1 {
-        "1 camera".to_string()
-    } else {
-        format!("{count} cameras")
-    }
+    trn!(count, "{n} camera", "{n} cameras")
 }
 
 /// The line under a watched camera's name: what kind it is, its battery, and its model.
 fn camera_details(camera: &CameraFeedInfo) -> String {
     let mut details: Vec<String> = Vec::new();
     if camera.is_doorbell {
-        details.push("Doorbell".to_string());
+        details.push(tr("Doorbell").to_string());
     }
     if !camera.online {
-        details.push("Offline".to_string());
+        details.push(tr("Offline").to_string());
     }
     if let Some(percent) = camera.battery_percent {
-        details.push(format!("Battery {percent}%"));
+        details.push(trf!("Battery {percent}%", percent = percent));
     }
     if !camera.resolution_label.trim().is_empty() {
         details.push(camera.resolution_label.trim().to_string());
@@ -161,30 +158,29 @@ pub fn view<'a>(
     );
     let open_settings = || {
         Some((
-            "Open Eufy Settings",
+            tr("Open Eufy Settings"),
             Message::OpenAppSettings(IntegrationApp::Eufy),
         ))
     };
     match state {
         SheetState::NotSetUp => status_sheet(
-            "Cameras",
+            tr("Cameras"),
             empty_state(
                 IconKind::Video,
                 theme::SYSTEM_BLUE,
-                "No Cameras Yet",
-                "Eufy cameras and doorbells connect through the eufy-security-ws helper. \
-                 Point Homeview at it in Settings and they appear here.",
+                tr("No Cameras Yet"),
+                tr("Eufy cameras and doorbells connect through the eufy-security-ws helper. Point Homeview at it in Settings and they appear here."),
                 open_settings(),
                 access,
             ),
             access,
         ),
         SheetState::Offline(reason) => status_sheet(
-            "Cameras",
+            tr("Cameras"),
             empty_state(
                 IconKind::Alert,
                 theme::SYSTEM_ORANGE,
-                "Cameras Not Reachable",
+                tr("Cameras Not Reachable"),
                 reason,
                 open_settings(),
                 access,
@@ -192,21 +188,21 @@ pub fn view<'a>(
             access,
         ),
         SheetState::NoCameras => status_sheet(
-            "Cameras",
+            tr("Cameras"),
             empty_state(
                 IconKind::Video,
                 theme::TEXT_SECONDARY,
-                "No Cameras Found",
-                "The Eufy helper is connected and has not reported any cameras.",
+                tr("No Cameras Found"),
+                tr("The Eufy helper is connected and has not reported any cameras."),
                 open_settings(),
                 access,
             ),
             access,
         ),
         SheetState::Connecting => status_sheet(
-            "Cameras",
+            tr("Cameras"),
             container(waiting(
-                "Connecting to the Eufy helper…".to_string(),
+                tr("Connecting to the Eufy helper…").to_string(),
                 None,
                 access,
             ))
@@ -251,10 +247,10 @@ fn overview<'a>(
             Color::WHITE,
             theme::SYSTEM_BLUE,
         )),
-        "Cameras",
-        Some(&format!(
-            "{} · Tap one to watch it live",
-            camera_count_label(cameras.len())
+        tr("Cameras"),
+        Some(&trf!(
+            "{count} · Tap one to watch it live",
+            count = camera_count_label(cameras.len())
         )),
         CONTENT_WIDTH - 260.0,
         Vec::new(),
@@ -337,9 +333,9 @@ fn camera_tile<'a>(
                     },
                 ),
                 text(if camera.online {
-                    "Tap to view live"
+                    tr("Tap to view live")
                 } else {
-                    "Offline"
+                    tr("Offline")
                 })
                 .size(access.px(type_scale::BODY - 1.0))
                 .color(theme::TEXT_TERTIARY),
@@ -354,7 +350,7 @@ fn camera_tile<'a>(
     let mut badges = row![].spacing(space::S).align_y(Alignment::Center);
     if camera.is_doorbell {
         badges = badges.push(badge(
-            "Doorbell",
+            tr("Doorbell"),
             Some(IconKind::Bell),
             BadgeTone::Neutral,
             access,
@@ -362,9 +358,9 @@ fn camera_tile<'a>(
     }
     badges = badges.push(Space::with_width(Length::Fill));
     if !camera.online && frame.is_some() {
-        badges = badges.push(badge("Offline", None, BadgeTone::Neutral, access));
+        badges = badges.push(badge(tr("Offline"), None, BadgeTone::Neutral, access));
     } else if camera.online && camera.motion_detected {
-        badges = badges.push(badge("Motion", None, BadgeTone::Motion, access));
+        badges = badges.push(badge(tr("Motion"), None, BadgeTone::Motion, access));
     }
 
     let mut caption = row![single_line(
@@ -531,7 +527,7 @@ fn watching<'a>(
 ) -> Element<'a, Message> {
     let back = Capsule {
         glyph: Some(IconKind::ChevronLeft),
-        ..Capsule::new("Cameras")
+        ..Capsule::new(tr("Cameras"))
     }
     .view(Some(Message::WatchCamera(None)), access);
     let details = camera_details(camera);
@@ -574,13 +570,13 @@ pub(super) fn feed_picture<'a>(
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .content_fit(ContentFit::Contain),
-            container(badge("LIVE", None, BadgeTone::Live, access)).padding(space::L),
+            container(badge(tr("LIVE"), None, BadgeTone::Live, access)).padding(space::L),
         ]
         .into(),
         (FeedStage::Unavailable(reason), _) => {
             let mut message = column![
                 icon(IconKind::Alert, 44.0, theme::SYSTEM_ORANGE),
-                text("Live View Unavailable")
+                text(tr("Live View Unavailable"))
                     .size(access.px(type_scale::HEADLINE + 2.0))
                     .font(theme::FONT_BOLD)
                     .color(theme::TEXT_PRIMARY),
@@ -600,7 +596,7 @@ pub(super) fn feed_picture<'a>(
                     .push(
                         Capsule {
                             look: CapsuleLook::Primary(theme::SYSTEM_WHITE),
-                            ..Capsule::new("Try Again")
+                            ..Capsule::new(tr("Try Again"))
                         }
                         .view(Some(retry), access),
                     );
@@ -610,11 +606,11 @@ pub(super) fn feed_picture<'a>(
         _ => container(
             column![
                 spinner(44.0, theme::TEXT_SECONDARY, !access.reduce_motion),
-                text("Waking the camera…")
+                text(tr("Waking the camera…"))
                     .size(access.px(type_scale::HEADLINE + 2.0))
                     .font(theme::FONT_BOLD)
                     .color(theme::TEXT_PRIMARY),
-                text("Battery cameras take a few seconds.")
+                text(tr("Battery cameras take a few seconds."))
                     .size(access.px(type_scale::BODY))
                     .color(theme::TEXT_SECONDARY),
             ]
