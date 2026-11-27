@@ -426,6 +426,17 @@ pub fn decimal(value: f64, places: usize) -> String {
     }
 }
 
+/// Returns the active language's short name for `weekday`, falling back to English.
+pub fn short_weekday(weekday: chrono::Weekday) -> &'static str {
+    with_active_language(|lang| {
+        let dates = match lang {
+            None => &ENGLISH_DATES,
+            Some(lang) => &lang.dates,
+        };
+        dates.weekdays_short[weekday.num_days_from_monday() as usize]
+    })
+}
+
 /// Formats `when` using the active language's day names, month names, and layout pattern.
 pub fn date(pattern: DatePattern, when: NaiveDateTime) -> String {
     with_active_language(|lang| {
@@ -804,6 +815,30 @@ decimal_mark = ","
                 date(DatePattern::ShortDateAndTime, when),
                 "26 nov 2026 · 09:41"
             );
+        }
+    }
+
+    #[test]
+    fn short_weekday_returns_translated_day_name_or_english_fallback() {
+        {
+            let _guard = LanguageGuard::set("en");
+            assert_eq!(short_weekday(chrono::Weekday::Mon), "Mon");
+            assert_eq!(short_weekday(chrono::Weekday::Thu), "Thu");
+            assert_eq!(short_weekday(chrono::Weekday::Sun), "Sun");
+        }
+        {
+            let _guard = LanguageGuard::set("nl");
+            assert_eq!(short_weekday(chrono::Weekday::Mon), "ma");
+            assert_eq!(short_weekday(chrono::Weekday::Thu), "do");
+            assert_eq!(short_weekday(chrono::Weekday::Sun), "zo");
+        }
+        {
+            let partial = r#"
+name = "Deutsch"
+code = "de"
+"#;
+            let _guard = LanguageGuard::from_toml("lang/de.toml", "de", partial);
+            assert_eq!(short_weekday(chrono::Weekday::Thu), "Thu");
         }
     }
 
