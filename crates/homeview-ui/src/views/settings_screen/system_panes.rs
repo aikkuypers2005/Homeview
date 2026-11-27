@@ -91,8 +91,16 @@ pub(super) fn general<'a>(ctx: Context<'a>) -> Element<'a, Message> {
             access,
         ),
         section(
-            Some(tr("Language")),
-            group(language_rows(access), access),
+            None,
+            group(
+                vec![nav_row(
+                    tr("Language"),
+                    homeview_i18n::current().name,
+                    Message::SelectSettingsPane(super::SettingsPane::Language),
+                    access,
+                )],
+                access,
+            ),
             None,
             access,
         ),
@@ -208,6 +216,18 @@ pub(super) fn general<'a>(ctx: Context<'a>) -> Element<'a, Message> {
             access,
         ),
     ])
+}
+
+/// The Language pane, reached from General: every language, each under its own name, with a
+/// tick by the one in use.
+pub(super) fn language<'a>(ctx: Context<'a>) -> Element<'a, Message> {
+    let access = ctx.access;
+    pane(vec![section(
+        None,
+        group(language_rows(access), access),
+        None,
+        access,
+    )])
 }
 
 /// One row for each language, under its own name, with a tick by the one in use.

@@ -353,6 +353,10 @@ pub struct HomeviewApp {
     new_display: PersistedPrefs,
     /// False until the weather service has reported its city list for the first time.
     weather_synced: bool,
+    /// A city list the weather service has just been given (by setup or by erasing), and the
+    /// city to show, until it reports that list. Until then this is what is saved, and
+    /// reports still listing the old cities are left out.
+    weather_expected: Option<(Vec<SavedLocation>, Option<String>)>,
     flags: RunFlags,
 
     spotify_search: String,
@@ -593,6 +597,7 @@ impl HomeviewApp {
             new_display,
             persisted,
             weather_synced: false,
+            weather_expected: None,
             osk_enabled: flags.osk.unwrap_or(cfg!(target_os = "linux")) || flags.script.is_some(),
             script: flags
                 .script
@@ -839,17 +844,16 @@ impl HomeviewApp {
 
     fn current_prefs(&self) -> PersistedPrefs {
         // Until the weather service has reported, keep the city list that was loaded from disk.
-        let (weather_cities, active_city) = if self.weather_synced {
-            (
-                self.snapshot.weather.saved_locations.clone(),
-                Some(self.snapshot.weather.location.name.clone()),
-            )
-        } else {
-            (
-                self.persisted.weather_cities.clone(),
-                self.persisted.active_city.clone(),
-            )
-        };
+        let (weather_cities, active_city) = setup::cities_to_save(
+            self.weather_expected.as_ref(),
+            self.weather_synced.then(|| {
+                (
+                    &self.snapshot.weather.saved_locations,
+                    &self.snapshot.weather.location.name,
+                )
+            }),
+            (&self.persisted.weather_cities, &self.persisted.active_city),
+        );
         PersistedPrefs {
             system: self.prefs.clone(),
             reduce_motion: self.access.reduce_motion,
@@ -997,6 +1001,8 @@ impl HomeviewApp {
                     self.doorbell_timer_held = false;
                     self.bus.send_command(HomeCommand::DismissDoorbell);
                 } else if !matches!(self.active_modal, ActiveModal::None) {
+                    // Exactly as closing it by touch: a Wi-Fi card tidies up after itself.
+                    self.system_card_closing();
                     self.close_modal();
                 } else if self.setup_page().is_some() {
                     return self.handle_setup_message(SetupMessage::Back);
@@ -1476,7 +1482,9 @@ impl HomeviewApp {
         "settings_update_rolled_back",
         "settings_general_update_badge",
         "settings_restart_confirm",
+        "settings_language",
         "settings_erase_confirm",
+        "settings_general_end",
         "home_update_prompt",
         "home_update_waiting",
         // Settings: integrations in each state of setup
@@ -1522,10 +1530,7 @@ impl HomeviewApp {
         "weather_large_text",
         "home_high_contrast",
         "weather_high_contrast",
-        "home_1080p",
-        "weather_1080p",
-        "keyboard_weather",
-        // The Setup Assistant
+        // The Setup Assistant, at the panel's size (before the 1080p stages)
         "setup_hello",
         "setup_language",
         "setup_appearance",
@@ -1543,6 +1548,10 @@ impl HomeviewApp {
         "setup_devices_found",
         "setup_device_hue",
         "setup_welcome",
+        // Another screen size
+        "home_1080p",
+        "weather_1080p",
+        "keyboard_weather",
     ];
 
     /// Puts the app into the state the current smoke stage wants to photograph.
@@ -1784,6 +1793,12 @@ impl HomeviewApp {
                     homeview_system::power::PowerAction::Restart,
                 ));
             }
+            "settings_general_end" => {
+                // The bottom of General, where Erase All Content and Settings is.
+                settings(self, SettingsPane::General);
+                return iced::advanced::widget::operate(ToTheEnd).discard();
+            }
+            "settings_language" => settings(self, SettingsPane::Language),
             "settings_erase_confirm" => {
                 settings(self, SettingsPane::General);
                 self.open_modal(ActiveModal::ConfirmErase);
@@ -2175,6 +2190,14 @@ impl HomeviewApp {
                 // Keep smoke-test deterministic once past stage 0
                 // Screenshot runs use their own fixed-time forecasts.
                 if !self.smoke_test.enabled {
+                    // A report still listing the cities from before a new list was given is
+                    // out of date: the one with the new list follows.
+                    if let Some((expected, _)) = &self.weather_expected {
+                        if !setup::lists_the_cities(expected, &report.saved_locations) {
+                            return;
+                        }
+                        self.weather_expected = None;
+                    }
                     self.snapshot.weather = *report;
                     self.weather_synced = true;
                 }
@@ -2416,6 +2439,7 @@ impl HomeviewApp {
                     snapshot: &self.snapshot,
                     demo: self.is_demo(),
                     system: &self.sys,
+                    in_setup: false,
                     access,
                 },
             )),
@@ -2545,6 +2569,31 @@ fn rgba_to_rounded_handle(frame: &RgbaFrame, radius: f32) -> image::Handle {
     }
 
     image::Handle::from_rgba(w, h, bytes)
+}
+
+/// Moves every list on screen to its end, for a picture of the bottom of a long pane.
+struct ToTheEnd;
+
+impl iced::advanced::widget::Operation for ToTheEnd {
+    fn container(
+        &mut self,
+        _id: Option<&iced::advanced::widget::Id>,
+        _bounds: iced::Rectangle,
+        operate_on_children: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
+    ) {
+        operate_on_children(self);
+    }
+
+    fn scrollable(
+        &mut self,
+        state: &mut dyn iced::advanced::widget::operation::Scrollable,
+        _id: Option<&iced::advanced::widget::Id>,
+        _bounds: iced::Rectangle,
+        _content_bounds: iced::Rectangle,
+        _translation: iced::Vector,
+    ) {
+        state.snap_to(iced::advanced::widget::operation::scrollable::RelativeOffset::END);
+    }
 }
 
 /// `--capture` takes its picture this long after starting, once the first data has arrived.

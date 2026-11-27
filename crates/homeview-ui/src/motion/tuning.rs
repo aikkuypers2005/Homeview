@@ -95,5 +95,11 @@ pub const HELLO_PEN_STEPS: u32 = 8;
 pub const HELLO_HINT_DIMMEST: f32 = 0.35;
 pub const HELLO_HINT_BREATH_SECS: f64 = 2.6;
 pub const HELLO_HINT_FADE_IN_SECS: f64 = 0.8;
+/// How long Hello waits before the first stroke, so the greeting is written once the screen
+/// has finished arriving (after Erase it opens like an app) and not while it is still moving.
+pub const HELLO_START_DELAY_SECS: f64 = 0.6;
+/// How a full-screen layer with nothing to shrink into fades away (Get Started): its opacity
+/// is bent by this power so its dark surface thins at the pace the eye sees.
+pub const APP_FADE_CURVE: f32 = 2.2;
 /// How lively the glow behind the greetings is (0 still, 1 the doorbell's urgency).
 pub const HELLO_GLOW_ENERGY: f32 = 0.30;

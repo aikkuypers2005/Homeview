@@ -336,6 +336,7 @@ impl Hub {
             HomeCommand::ChooseFoundDevice { app, device } => self.choose_device(app, device),
             HomeCommand::CancelSetup { app } => self.cancel_setup(app),
             HomeCommand::SignOutApp { app } => self.sign_out(app),
+            HomeCommand::ForgetEverything => self.forget_everything(),
         }
     }
 

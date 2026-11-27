@@ -682,6 +682,25 @@ fn handle_command(
                 state: SetupState::Idle,
             });
         }
+        HomeCommand::ForgetEverything => {
+            // The sample home keeps no keys; signing every family out is all there is.
+            for app in IntegrationApp::ALL {
+                handle_command(
+                    HomeCommand::SignOutApp { app },
+                    cfg,
+                    bus,
+                    state,
+                    track_idx,
+                    active_doorbell,
+                    accounts,
+                    accounts_path,
+                    lan_ip,
+                    pairing,
+                    portal_active,
+                    camera_preview,
+                );
+            }
+        }
         HomeCommand::SignOutApp { app } => {
             let store_snap = {
                 let mut guard = accounts.lock().expect("account store poisoned");

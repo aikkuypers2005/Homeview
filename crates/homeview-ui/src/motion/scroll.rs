@@ -6,6 +6,7 @@
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Renderer as _};
+use iced::advanced::widget::operation::scrollable::{AbsoluteOffset, RelativeOffset, Scrollable};
 use iced::advanced::widget::{tree, Operation, Tree, Widget};
 use iced::advanced::{overlay, Clipboard, Shell};
 use iced::{event, mouse, touch, window};
@@ -229,6 +230,25 @@ impl State {
     }
 }
 
+/// A list's scroll position as an operation sees it.
+struct Reach<'a> {
+    offset: &'a mut f32,
+    furthest: f32,
+}
+
+impl Scrollable for Reach<'_> {
+    fn snap_to(&mut self, offset: RelativeOffset) {
+        *self.offset = (offset.y * self.furthest).clamp(0.0, self.furthest);
+    }
+
+    fn scroll_to(&mut self, offset: AbsoluteOffset) {
+        *self.offset = offset.y.clamp(0.0, self.furthest);
+    }
+
+    fn scroll_by(&mut self, offset: AbsoluteOffset, _bounds: Rectangle, _content: Rectangle) {
+        *self.offset = (*self.offset + offset.y).clamp(0.0, self.furthest);
+    }
+}
 impl<Message> MomentumScroll<'_, Message> {
     /// How far the content can scroll, and the height of the list.
     fn range(layout: Layout<'_>) -> (f32, f32) {
@@ -291,6 +311,24 @@ impl<Message> Widget<Message, Theme, Renderer> for MomentumScroll<'_, Message> {
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
+        let (furthest, _) = Self::range(layout);
+        let content_bounds = layout
+            .children()
+            .next()
+            .map_or(layout.bounds(), |content| content.bounds());
+        let state = tree.state.downcast_mut::<State>();
+        let translation = Vector::new(0.0, state.offset);
+        // Lets an operation move the list (the screenshot run shows the end of a long pane).
+        operation.scrollable(
+            &mut Reach {
+                offset: &mut state.offset,
+                furthest,
+            },
+            None,
+            layout.bounds(),
+            content_bounds,
+            translation,
+        );
         operation.container(None, layout.bounds(), &mut |operation| {
             if let Some(content) = layout.children().next() {
                 self.content.as_widget().operate(

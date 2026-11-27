@@ -46,6 +46,38 @@ async fn signed_out_events(hub: &mut TestHub, app: IntegrationApp) {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn forgetting_everything_signs_every_family_out_and_leaves_no_key_or_id() {
+    // Keys and an ID on disk, as a display that was set up and signed out of Spotify has.
+    let mut hub = HubSetup::new("forget-everything")
+        .secrets(homeview_core::secrets::Secrets {
+            hue_app_key: Some("hue-key".into()),
+            spotify_client_id: Some("client-id".into()),
+            spotify_tokens: Some(homeview_core::secrets::OAuthTokens {
+                access_token: "access".into(),
+                refresh_token: "refresh".into(),
+                expires_at_unix: 4_000_000_000,
+            }),
+        })
+        .spawn();
+
+    hub.send_marked(HomeCommand::ForgetEverything);
+    hub.events
+        .accounts("AccountsUpdated with nothing connected", WAIT, |s| {
+            s.connected_count() == 0
+        })
+        .await;
+    let secrets = hub
+        .wait_for_secrets("nothing at all", WAIT, |s| {
+            *s == homeview_core::secrets::Secrets::default()
+        })
+        .await;
+    assert_eq!(
+        secrets.spotify_client_id, None,
+        "the Client ID is forgotten too"
+    );
+    assert_eq!(hub.store().connected_count(), 0);
+}
 /// Takes about 7 s: it watches longer than the 5 s between polls for a poll that must not come.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn signing_out_of_hue_forgets_the_key_empties_the_lights_and_stops_polling() {

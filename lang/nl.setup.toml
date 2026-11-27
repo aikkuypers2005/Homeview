@@ -94,11 +94,11 @@
 "The speaker did not answer." = "De speaker reageerde niet."
 
 "Erase This Display?" = "Dit scherm wissen?"
-"Every device is signed out and every setting goes back to how it was when the display was new. The Wi-Fi network is kept. Setup then starts again." = "Alle apparaten worden afgemeld en alle instellingen gaan terug naar hoe ze waren toen het scherm nieuw was. Het wifi-netwerk blijft bewaard. Daarna begint de configuratie opnieuw."
+"Every device is signed out and every setting goes back to how it was when the display was new. The Wi-Fi network is kept. Setup then starts again." = "Alle apparaten worden uitgelogd en alle instellingen gaan terug naar hoe ze waren toen het scherm nieuw was. Het wifi-netwerk blijft bewaard. Daarna begint het instellen opnieuw."
 "Erase" = "Wis"
 "Language" = "Taal"
 "Erase All Content and Settings" = "Wis alle inhoud en instellingen"
-"Signs out every device and starts setup again. The Wi-Fi network is kept." = "Meldt alle apparaten af en begint de configuratie opnieuw. Het wifi-netwerk blijft bewaard."
+"Signs out every device and starts setup again. The Wi-Fi network is kept." = "Logt alle apparaten uit en begint het instellen opnieuw. Het wifi-netwerk blijft bewaard."
 
 [plural]
 "{n} bridge found" = { one = "{n} bridge gevonden", other = "{n} bridges gevonden" }

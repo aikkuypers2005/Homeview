@@ -3,7 +3,6 @@
 //! The first half only decides, and is tested on its own; the second half (`impl
 //! HomeviewApp`) carries the decisions out.
 
-use homeview_climate::weather_api::WeatherServiceHandle;
 use homeview_core::accounts::{
     AccountStore, IntegrationApp, SystemPreferences, TempUnit, TextSize,
 };
@@ -18,8 +17,8 @@ use homeview_system::update::AutomaticUpdates;
 use iced::Task;
 
 use super::{ActiveModal, ActiveScreen, HomeviewApp, Message, SystemMessage};
-use crate::motion::clock;
 use crate::motion::pager::Direction;
+use crate::motion::{clock, tuning};
 use crate::theme::UiAccessSettings;
 use crate::views;
 use crate::views::keyboard::{KeyboardState, KeyboardTarget};
@@ -216,7 +215,7 @@ impl SetupAssistant {
             typed_room: String::new(),
             city: None,
             time_zone: None,
-            hello_since: now,
+            hello_since: now + tuning::HELLO_START_DELAY_SECS,
             searched: false,
         }
     }
@@ -305,6 +304,45 @@ pub fn refetch_on_language_change() -> &'static [Refetch] {
     &[Refetch::Weather, Refetch::Home]
 }
 
+/// The weather cities to save, and the one shown: a list just handed to the weather service
+/// wins until it reports it; then what it reports; before its first report, what was loaded.
+pub fn cities_to_save(
+    expected: Option<&(Vec<SavedLocation>, Option<String>)>,
+    reported: Option<(&Vec<SavedLocation>, &String)>,
+    loaded: (&Vec<SavedLocation>, &Option<String>),
+) -> (Vec<SavedLocation>, Option<String>) {
+    match (expected, reported) {
+        (Some((cities, active)), _) => (cities.clone(), active.clone()),
+        (None, Some((cities, active))) => (cities.clone(), Some(active.clone())),
+        (None, None) => (loaded.0.clone(), loaded.1.clone()),
+    }
+}
+
+/// Whether a weather report lists exactly the cities that were asked for (an empty request
+/// meaning the built-in ones), so a report from before the request can be told apart.
+pub fn lists_the_cities(asked: &[SavedLocation], reported: &[SavedLocation]) -> bool {
+    let built_in;
+    let asked = if asked.is_empty() {
+        built_in = SavedLocation::default_presets();
+        &built_in[..]
+    } else {
+        asked
+    };
+    asked.len() == reported.len()
+        && asked
+            .iter()
+            .zip(reported)
+            .all(|(a, b)| a.name.eq_ignore_ascii_case(&b.name))
+}
+
+/// The display's name again after a language change, when its room was chosen from the list
+/// (a typed name stays as typed).
+pub fn name_in_new_language(room: Option<Room>) -> Option<String> {
+    match room {
+        Some(Room::Other) | None => None,
+        Some(room) => Some(display_name(room.name())),
+    }
+}
 /// Whether a display starts with the assistant.
 pub fn needs_setup(settings_file_exists: bool, saved: Option<bool>, forced: bool) -> bool {
     forced
@@ -346,12 +384,17 @@ pub fn sign_everything_out(accounts: &mut AccountStore) -> Vec<IntegrationApp> {
 
 /// The settings of an erased display: those of a new one, with setup due again. `new_display`
 /// is what a display starts with when it has no settings file at all.
+///
+/// The display's name is made now, in the language speaking at this moment (English, after
+/// erasing has switched back to it), not kept from when the program started.
 pub fn erased(new_display: &PersistedPrefs) -> PersistedPrefs {
-    PersistedPrefs {
+    let mut fresh = PersistedPrefs {
         setup_done: Some(false),
         language: None,
         ..new_display.clone()
-    }
+    };
+    fresh.system.device_name = SystemPreferences::default().device_name;
+    fresh
 }
 
 /// Messages that would open something other than the assistant (Settings, an app, a card
@@ -373,7 +416,12 @@ pub(super) fn opens_something_else(message: &Message) -> bool {
             | Message::OpenSpotifyFromSettings
             | Message::OpenSonosFromSettings
             | Message::OpenEufyFromSettings
-            | Message::System(SystemMessage::Install(_) | SystemMessage::OpenSoftwareUpdate)
+            | Message::AskErase
+            | Message::System(
+                SystemMessage::Install(_)
+                    | SystemMessage::OpenSoftwareUpdate
+                    | SystemMessage::AskPower(_)
+            )
     )
 }
 
@@ -426,6 +474,7 @@ impl HomeviewApp {
                 snapshot: &self.snapshot,
                 demo: self.is_demo(),
                 system: &self.sys,
+                in_setup: true,
                 access,
             },
             city_query: &self.weather_search_query,
@@ -529,6 +578,8 @@ impl HomeviewApp {
                     self.osk.target = None;
                     self.dismiss_cards();
                     self.active_screen = ActiveScreen::Home;
+                    // At once, so losing power now does not bring setup back.
+                    self.save_prefs_if_changed();
                 }
             }
         }
@@ -541,12 +592,54 @@ impl HomeviewApp {
     /// The display speaks another language from now on: whatever was written in the old one
     /// when it arrived is fetched again.
     pub(super) fn language_changed(&mut self) {
+        // A room chosen from the list gives the display its name in the new language too.
+        if let Some(name) = self
+            .assistant
+            .as_ref()
+            .and_then(|assistant| name_in_new_language(assistant.room))
+        {
+            self.prefs.device_name = name;
+        }
         for refetch in refetch_on_language_change() {
             match refetch {
-                Refetch::Weather => self.weather_service.refresh(),
+                Refetch::Weather => {
+                    // The built-in cities carry their countries' names; they are made again
+                    // in the new language. A list of the owner's own is only fetched again.
+                    if self.cities_are_built_in() {
+                        let shown = self
+                            .weather_synced
+                            .then(|| self.snapshot.weather.location.name.clone());
+                        self.replace_weather_cities(Vec::new(), shown);
+                    } else {
+                        self.weather_service.refresh();
+                    }
+                }
                 Refetch::Home => self.bus.send_command(HomeCommand::RequestSnapshot),
             }
         }
+    }
+
+    /// The display still has the built-in list of cities.
+    fn cities_are_built_in(&self) -> bool {
+        let (cities, _) = cities_to_save(
+            self.weather_expected.as_ref(),
+            self.weather_synced.then(|| {
+                (
+                    &self.snapshot.weather.saved_locations,
+                    &self.snapshot.weather.location.name,
+                )
+            }),
+            (&self.persisted.weather_cities, &self.persisted.active_city),
+        );
+        cities.is_empty() || lists_the_cities(&[], &cities)
+    }
+
+    /// Gives the weather service a new list of cities, and remembers it until the service
+    /// reports it.
+    fn replace_weather_cities(&mut self, cities: Vec<SavedLocation>, active: Option<String>) {
+        self.weather_service
+            .replace_cities(cities.clone(), active.clone());
+        self.weather_expected = Some((cities, active));
     }
 
     fn setup_forward(&mut self, to: Page) -> bool {
@@ -557,12 +650,13 @@ impl HomeviewApp {
 
     /// What arriving at a page sets going.
     fn setup_arrived(&mut self) {
-        // The keyboard belongs to a field on the page just left.
+        // The keyboard and the city search belong to the page just left.
         self.osk.target = None;
+        self.clear_searches();
         match self.setup_page() {
             Some(Page::Step(SetupStep::Hello)) => {
                 if let Some(assistant) = self.assistant.as_mut() {
-                    assistant.hello_since = clock::now();
+                    assistant.hello_since = clock::now() + tuning::HELLO_START_DELAY_SECS;
                 }
             }
             Some(Page::Step(SetupStep::Wifi)) => {
@@ -603,14 +697,7 @@ impl HomeviewApp {
     /// what a display has when Location is skipped), brings its country's units and clock,
     /// and (on the Raspberry Pi) its time zone.
     fn choose_setup_city(&mut self, city: SavedLocation) {
-        // The weather task keeps its own list of cities, so a fresh one is started with just
-        // this city; the old one stops when its handle is dropped here.
-        self.weather_service = WeatherServiceHandle::spawn(
-            self.bus.clone(),
-            !self.is_scripted(),
-            vec![city.clone()],
-            Some(city.name.clone()),
-        );
+        self.replace_weather_cities(vec![city.clone()], Some(city.name.clone()));
         if let Some(code) = city.country_code.as_deref() {
             let (unit, clock_24h) = units_for(code);
             self.prefs.temp_unit = unit;
@@ -668,13 +755,20 @@ impl HomeviewApp {
         self.dismiss_cards();
         self.osk.target = None;
         self.confirm_sign_out = None;
+        self.clear_searches();
+        self.settings_search.clear();
+        self.weather_editing_cities = false;
         if !self.is_demo() {
             sign_everything_out(&mut self.accounts);
-            // The hub keeps the keys; tell it about every family, whatever this copy knew.
+            // The hub keeps the keys and IDs; it forgets all of them, whatever this copy knew.
+            self.bus.send_command(HomeCommand::ForgetEverything);
             for app in IntegrationApp::ALL {
-                self.bus.send_command(HomeCommand::SignOutApp { app });
                 self.setup.remove(&app);
             }
+            // English first, so the new display's settings (its name among them) are made in
+            // the language a new display speaks.
+            self.language = None;
+            homeview_i18n::set_language("en");
             let fresh = erased(&self.new_display);
             let SystemPreferences {
                 lan_ip,
@@ -690,8 +784,9 @@ impl HomeviewApp {
             self.sys.first_seen = fresh.update_first_seen.clone();
             self.sys.asked = fresh.update_asked.clone();
             self.sys.room_sensor = fresh.room_sensor.clone();
-            self.language = None;
-            homeview_i18n::set_language("en");
+            // A new display's cities, before the language change asks for fresh weather, so
+            // nothing reported for the old list is shown or saved again.
+            self.replace_weather_cities(fresh.weather_cities.clone(), fresh.active_city.clone());
             self.language_changed();
             self.graphics_in_force = crate::graphics::resolve(self.prefs.graphics);
             crate::graphics::apply(self.graphics_in_force);
@@ -702,20 +797,21 @@ impl HomeviewApp {
                 .set_brightness_percent(self.prefs.brightness_percent);
             self.backlight
                 .set_idle_timeout_secs(self.prefs.idle_dim_seconds);
-            // The weather task keeps its own list of cities; a new one starts from a new
-            // display's. The old one stops when its handle is dropped here.
-            self.weather_service = WeatherServiceHandle::spawn(
-                self.bus.clone(),
-                true,
-                fresh.weather_cities.clone(),
-                fresh.active_city.clone(),
-            );
-            self.weather_synced = false;
         }
         self.setup_done = Some(false);
         self.active_screen = ActiveScreen::Home;
         self.assistant = Some(SetupAssistant::new(clock::now()));
         self.assistant_leaving = false;
+        // At once: a display that loses power straight after erasing must not come back as it
+        // was.
+        self.save_prefs_if_changed();
+    }
+
+    /// Empties the city search, so nothing typed on one screen turns up on another.
+    fn clear_searches(&mut self) {
+        self.weather_search_query.clear();
+        self.weather_search_results.clear();
+        self.weather_search_pending = false;
     }
 
     /// Puts the assistant in the state a screenshot stage photographs.
@@ -965,6 +1061,15 @@ mod tests {
     }
 
     #[test]
+    fn the_first_greeting_waits_until_hello_has_finished_arriving() {
+        let setup = SetupAssistant::new(10.0);
+        assert_eq!(setup.hello_since, 10.0 + tuning::HELLO_START_DELAY_SECS);
+        // Before its start nothing is written.
+        let early = crate::views::setup::hello::greeting_at(10.0 - setup.hello_since, false);
+        assert_eq!(early.written, 0.0);
+    }
+
+    #[test]
     fn continue_without_wifi_asks_first() {
         let setup = at(step(SetupStep::Wifi));
         assert_eq!(setup.next(OFFLINE), Next::AskAboutWifi);
@@ -1059,6 +1164,95 @@ mod tests {
     }
 
     #[test]
+    fn a_city_list_just_given_is_what_is_saved_until_the_weather_service_reports_it() {
+        let old = vec![
+            SavedLocation::default_amsterdam(),
+            SavedLocation::default_presets()[2].clone(),
+        ];
+        let old_active = "Amsterdam".to_string();
+        let loaded = (&old, &Some(old_active.clone()));
+        // Erasing asks for a new display's list (none, meaning the built-in cities).
+        let erased_list = erased(&PersistedPrefs::default());
+        let expected = (
+            erased_list.weather_cities.clone(),
+            erased_list.active_city.clone(),
+        );
+        let saved = cities_to_save(Some(&expected), Some((&old, &old_active)), loaded);
+        assert_eq!(saved, (Vec::new(), None), "the new display's list, at once");
+        // A late report with the old list is not the one asked for; the built-in list is.
+        assert!(!lists_the_cities(&expected.0, &old));
+        assert!(lists_the_cities(
+            &expected.0,
+            &SavedLocation::default_presets()
+        ));
+        // Once reported, the report is what is saved.
+        let presets = SavedLocation::default_presets();
+        let shown = "Amsterdam".to_string();
+        let saved = cities_to_save(None, Some((&presets, &shown)), loaded);
+        assert_eq!(saved.0.len(), presets.len());
+        // Before any report, what was loaded.
+        assert_eq!(cities_to_save(None, None, loaded).0.len(), 2);
+    }
+
+    #[test]
+    fn an_erased_display_is_named_in_the_language_speaking_when_it_is_erased() {
+        // The settings a new display starts with, made while the display spoke Dutch.
+        let made_in_dutch = homeview_i18n::with_language("nl", PersistedPrefs::default);
+        assert_eq!(made_in_dutch.system.device_name, "Woonkamer Homeview");
+        // Erasing switches to English first; the name follows.
+        let after = homeview_i18n::with_language("en", || erased(&made_in_dutch));
+        assert_eq!(after.system.device_name, "Living Room Homeview");
+    }
+
+    #[test]
+    fn after_a_language_change_a_listed_room_names_the_display_in_the_new_language() {
+        let dutch =
+            homeview_i18n::with_language("nl", || name_in_new_language(Some(Room::Kitchen)));
+        assert_eq!(dutch.as_deref(), Some("Keuken Homeview"));
+        assert_eq!(
+            name_in_new_language(Some(Room::Other)),
+            None,
+            "a typed name stays"
+        );
+        assert_eq!(name_in_new_language(None), None);
+    }
+
+    #[test]
+    fn the_built_in_cities_are_told_apart_from_a_chosen_one() {
+        assert!(lists_the_cities(&[], &SavedLocation::default_presets()));
+        // Their countries are named in the language speaking when they are made, the cities
+        // themselves are not, so the list is still recognised after a language change.
+        let dutch = homeview_i18n::with_language("nl", SavedLocation::default_presets);
+        assert!(lists_the_cities(&[], &dutch));
+        assert!(!lists_the_cities(
+            &[],
+            &[SavedLocation::default_amsterdam()]
+        ));
+    }
+
+    #[test]
+    fn while_setup_shows_nothing_behind_it_can_be_opened() {
+        for message in [
+            Message::OpenSettings,
+            Message::OpenWeatherApp,
+            Message::OpenLightsFromSettings,
+            Message::OpenSpotifyFromSettings,
+            Message::OpenSonosFromSettings,
+            Message::OpenEufyFromSettings,
+            Message::AskErase,
+            Message::System(SystemMessage::OpenSoftwareUpdate),
+        ] {
+            assert!(opens_something_else(&message), "{message:?}");
+        }
+        for message in [
+            Message::Setup(SetupMessage::Continue),
+            Message::System(SystemMessage::WifiOther),
+            Message::StartDiscovery(IntegrationApp::PhilipsHue),
+        ] {
+            assert!(!opens_something_else(&message), "{message:?}");
+        }
+    }
+    #[test]
     fn erasing_leaves_no_device_connected_and_setup_due_again() {
         let mut accounts = AccountStore::default();
         for app in [
@@ -1080,14 +1274,15 @@ mod tests {
         assert_eq!(accounts.connected_count(), 0);
         assert!(accounts.wiz_bulbs.is_empty());
 
-        let new_display = PersistedPrefs::default();
+        let new_display = homeview_i18n::with_language("en", PersistedPrefs::default);
         let mut used = new_display.clone();
         used.setup_done = Some(true);
         used.language = Some("nl".into());
         used.system.device_name = "Kitchen Homeview".into();
         used.high_contrast = true;
-        let after = erased(&new_display);
-        assert_eq!(after.system, new_display.system);
+        let after = homeview_i18n::with_language("en", || erased(&new_display));
+        let english = homeview_i18n::with_language("en", PersistedPrefs::default);
+        assert_eq!(after.system, english.system);
         assert!(!after.high_contrast);
         assert_eq!(after.language, None);
         assert_eq!(after.setup_done, Some(false));

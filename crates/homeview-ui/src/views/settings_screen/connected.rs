@@ -50,7 +50,10 @@ pub(super) fn sections<'a>(
         ));
     }
 
-    sections.push(group(vec![shortcut_row(app, ctx.snapshot, access)], access));
+    // Inside the Setup Assistant nothing else can open, so the way to the app is left out.
+    if !ctx.in_setup {
+        sections.push(group(vec![shortcut_row(app, ctx.snapshot, access)], access));
+    }
 
     if app == IntegrationApp::Wiz {
         sections.push(section(
