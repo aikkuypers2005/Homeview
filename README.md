@@ -246,22 +246,22 @@ cargo run -p homeview-ui -- --filmstrip target/film
 .\scripts\make-logo.ps1
 ```
 
-The smoke run captures all screens, cards, the doorbell, the on-screen keyboard, and the
-Text Size (Default, Medium, Large), Increase Contrast and 1080p variants. Like the filmstrip
-and the benchmark it uses the sample home with fixed data, opens no network port and leaves
-saved settings alone.
+The smoke run captures all screens, cards, the doorbell, the on-screen keyboard, the
+Large text size, Increase Contrast and 1080p variants, and every step of the Setup Assistant.
+Like the filmstrip and the benchmark it uses the sample home with fixed data, opens no network
+port and leaves saved settings alone.
 
 `cargo run` builds with optimisation (see `[profile.dev]` in `Cargo.toml`), so the app runs
 at a realistic speed while developing. The first build takes a few minutes.
 
 The logo is drawn by the display from the numbers in
 [`crates/homeview-ui/src/widgets/logo.rs`](crates/homeview-ui/src/widgets/logo.rs);
-`scripts/make-logo.ps1` draws the same numbers from `assets/logo/source.png` into
-`assets/logo/homeview.svg` and `homeview-1024.png`, `-256.png`, `-180.png`, and `-32.png`
-(used by the phone pages, the window, and this page). Run `.\scripts\make-logo.ps1 -Compare`
-to check the drawn shape against `assets/logo/source.png`. To look at the Wi-Fi phone page in
-a browser, run `cargo test -p homeview-system -- --ignored written_out` and open the files it
-writes to `target/phone_pages`.
+`scripts/make-logo.ps1` draws the same numbers into `assets/logo/homeview.svg` and
+`homeview-1024.png`, `-256.png`, `-180.png`, and `-32.png` (used by the phone pages, the
+window, and this page). `assets/logo/source.png` is the picture the shape was traced from, and
+`.\scripts\make-logo.ps1 -Compare` checks the drawing against it. To look at the Wi-Fi phone
+page in a browser, run `cargo test -p homeview-system -- --ignored written_out` and open the
+files it writes to `target/phone_pages`.
 
 Workspace layout:
 
@@ -316,7 +316,13 @@ Raspberry Pi OS 12 (Bookworm), which manages its network with NetworkManager, an
    sudo systemctl enable --now homeview.service
    ```
    `deploy/50-homeview-time.rules` allows Homeview to set the display's time zone when a city
-   is chosen during setup.
+   is chosen during setup. Software Update replaces only the program and does not copy rules
+   files, so a display installed before this version needs `deploy/50-homeview-time.rules`
+   copied once by hand (without it, the time zone stays as it is and setup says so):
+   ```bash
+   sudo cp deploy/50-homeview-time.rules /etc/polkit-1/rules.d/
+   sudo systemctl restart polkit
+   ```
 4. Check the speed on the Pi itself, over SSH with the service stopped:
    ```bash
    cd /opt/homeview && cage -s -- ./homeview --fullscreen --bench /tmp/bench.txt; cat /tmp/bench.txt
