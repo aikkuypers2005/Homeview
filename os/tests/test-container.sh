@@ -112,16 +112,32 @@ width, height = struct.unpack(">II", data[16:24])
 print(f"Captured PNG dimensions: {width}x{height} ({len(data)} bytes)")
 assert width >= 800 and height >= 600, f"Unexpectedly small capture: {width}x{height}"
 assert len(data) > 5000, f"Captured PNG is suspiciously tiny ({len(data)} bytes)"
+
+# Check that IDAT chunks do not decompress to uniform bytes (all-black/blank screen).
+pos = 8
+idat = bytearray()
+while pos < len(data):
+    length = struct.unpack(">I", data[pos:pos+4])[0]
+    ctype = data[pos+4:pos+8]
+    if ctype == b"IDAT":
+        idat.extend(data[pos+8:pos+8+length])
+    pos += 12 + length
+raw = zlib.decompress(bytes(idat))
+assert len(set(raw[:65536])) > 4, "Captured PNG appears uniform/blank"
 PY
 
 # Generate a sample homeos-report.txt from inside the running container.
+# Write under /var/lib/homeview (on the container rootfs, unlike container /tmp
+# which is a separate tmpfs invisible to the host).
 if ! systemd-run --machine="$CONTAINER_NAME" --pipe --wait \
-    /usr/local/bin/homeos-report.sh --output /tmp/sample-homeos-report.txt; then
+    /usr/local/bin/homeos-report.sh --output /var/lib/homeview/sample-homeos-report.txt; then
     echo "Warning: systemd-run failed; retrying report generation via nsenter" >&2
     LEADER_PID="$(machinectl show "$CONTAINER_NAME" -p Leader --value)"
     nsenter --target "$LEADER_PID" --mount --uts --ipc --net --pid \
-        /usr/local/bin/homeos-report.sh --output /tmp/sample-homeos-report.txt
+        /usr/local/bin/homeos-report.sh --output /var/lib/homeview/sample-homeos-report.txt
 fi
-cp "$ROOTFS/tmp/sample-homeos-report.txt" "$ARTIFACTS/homeos-report.txt"
+cp "$ROOTFS/var/lib/homeview/sample-homeos-report.txt" "$ARTIFACTS/homeos-report.txt"
+grep -q "=== 1. Raspberry Pi & Bootloader ===" "$ARTIFACTS/homeos-report.txt"
+grep -q "=== 10. Last 100 Lines from Homeview & Cage ===" "$ARTIFACTS/homeos-report.txt"
 
 echo "Container test succeeded! Artifacts saved to $ARTIFACTS"
