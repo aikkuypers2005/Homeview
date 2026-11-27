@@ -12,6 +12,7 @@ use std::net::UdpSocket;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use homeview_i18n::{tr, trf};
 use qrcode::{Color as QrColor, QrCode};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -359,7 +360,7 @@ async fn handle_http_connection(
     let unknown = || {
         (
             "404 Not Found",
-            render_message_html("Unknown integration", ""),
+            render_message_html(tr("Unknown integration"), ""),
         )
     };
 
@@ -410,8 +411,8 @@ async fn handle_http_connection(
         _ => (
             "404 Not Found",
             render_message_html(
-                "Homeview setup",
-                "Open Settings on your Homeview display and scan the code shown there.",
+                tr("Homeview setup"),
+                tr("Open Settings on your Homeview display and scan the code shown there."),
             ),
         ),
     };
@@ -427,7 +428,7 @@ async fn ask_hub(
 ) -> PortalReply {
     let (reply, verdict) = oneshot::channel();
     let unavailable = || PortalReply::Failed {
-        message: "The display did not answer. Try again.".into(),
+        message: tr("The display did not answer. Try again.").into(),
     };
     if requests.send(PortalRequest { app, fields, reply }).is_err() {
         return unavailable();
@@ -561,11 +562,12 @@ a{color:#0a84ff;}
 
 fn page(title: &str, body: &str) -> String {
     format!(
-        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+        "<!DOCTYPE html><html lang=\"{lang}\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
          <title>{}</title>{icon}<style>{PAGE_STYLE}</style></head>\
          <body><div class=\"wrap\">{header}{body}</div></body></html>",
         html_escape(title),
+        lang = html_escape(homeview_i18n::current().code),
         icon = homeview_system::brand::icon_link(),
         header = homeview_system::brand::page_header(),
     )
@@ -585,12 +587,12 @@ fn render_message_html(heading: &str, detail: &str) -> String {
 fn render_code_problem_html(check: CodeCheck) -> String {
     let (heading, detail) = match check {
         CodeCheck::Expired => (
-            "This code has expired",
-            "Tap New QR Code on your Homeview display, then scan again.",
+            tr("This code has expired"),
+            tr("Tap New QR Code on your Homeview display, then scan again."),
         ),
         _ => (
-            "This code isn't valid",
-            "Scan the QR code currently shown on your Homeview display.",
+            tr("This code isn't valid"),
+            tr("Scan the QR code currently shown on your Homeview display."),
         ),
     };
     render_message_html(heading, detail)
@@ -638,8 +640,9 @@ fn render_form_html(
         IntegrationApp::Sonos | IntegrationApp::Eufy => ("#0A84FF", "#FFFFFF"),
     };
     let form = |intro: &str, inner: &str, button: &str, foot: &str| {
+        let title_text = trf!("Set Up {app}", app = app.title());
         page(
-            &format!("Set Up {}", app.title()),
+            &title_text,
             &format!(
                 "<h1>{title}</h1><p class=\"sub\">{intro}</p>{error}\
                  <form method=\"POST\" action=\"/pair/{slug}/submit\">\
@@ -647,9 +650,11 @@ fn render_form_html(
                  <button type=\"submit\" style=\"background:{accent};color:{on_accent}\">{button}</button>\
                  </form><div class=\"foot\">{foot}</div>",
                 title = html_escape(app.title()),
+                intro = html_escape(intro),
                 slug = app.slug(),
                 code = html_escape(code),
                 error = error_banner(error),
+                button = html_escape(button),
             ),
         )
     };
@@ -660,74 +665,97 @@ fn render_form_html(
                 "<div class=\"card\">{}</div>",
                 text_field(label, "address", placeholder, "", MAX_FIELD_CHARS)
             ),
-            "Connect",
+            tr("Connect"),
             foot,
         )
     };
 
     match app {
         IntegrationApp::Spotify => form(
-            "Homeview signs in with your own Spotify developer app, so only you have access.",
+            tr("Homeview signs in with your own Spotify developer app, so only you have access."),
             &format!(
-                "<div class=\"group-label\">One-time preparation</div><div class=\"card\"><ol>\
-                 <li>Open <a href=\"https://developer.spotify.com/dashboard\" target=\"_blank\" rel=\"noopener\">developer.spotify.com/dashboard</a> and create an app. Choose <b>Web API</b>.</li>\
-                 <li>Add this Redirect URI exactly: <code>{SPOTIFY_REDIRECT_URI}</code></li>\
-                 <li>Copy the app's <b>Client ID</b> and paste it below.</li></ol></div>\
-                 <div class=\"group-label\">Client ID</div><div class=\"card\">{}</div>",
-                text_field(
-                    "Spotify Client ID",
+                "<div class=\"group-label\">{prep_label}</div><div class=\"card\"><ol>\
+                 <li>{step1}</li>\
+                 <li>{step2}</li>\
+                 <li>{step3}</li></ol></div>\
+                 <div class=\"group-label\">{client_id_label}</div><div class=\"card\">{field}</div>",
+                prep_label = html_escape(tr("One-time preparation")),
+                step1 = trf!(
+                    "Open {link} and create an app. Choose {web_api}.",
+                    link = "<a href=\"https://developer.spotify.com/dashboard\" target=\"_blank\" rel=\"noopener\">developer.spotify.com/dashboard</a>",
+                    web_api = "<b>Web API</b>",
+                ),
+                step2 = trf!(
+                    "Add this Redirect URI exactly: {uri}",
+                    uri = format!("<code>{SPOTIFY_REDIRECT_URI}</code>"),
+                ),
+                step3 = trf!(
+                    "Copy the app's {client_id} and paste it below.",
+                    client_id = format!("<b>{}</b>", html_escape(tr("Client ID"))),
+                ),
+                client_id_label = html_escape(tr("Client ID")),
+                field = text_field(
+                    tr("Spotify Client ID"),
                     "client_id",
-                    "32 letters and digits",
+                    tr("32 letters and digits"),
                     "",
                     MAX_FIELD_CHARS
                 )
             ),
-            "Continue",
-            "Leave the box empty to reuse a client ID you entered before. \
-             Your Spotify password is typed only on Spotify's own page.",
+            tr("Continue"),
+            &html_escape(tr(
+                "Leave the box empty to reuse a client ID you entered before. \
+                 Your Spotify password is typed only on Spotify's own page.",
+            )),
         ),
         IntegrationApp::Sonos => address_form(
-            "Type the IP address of the speaker this display should control.",
-            "Speaker IP Address",
+            tr("Type the IP address of the speaker this display should control."),
+            tr("Speaker IP Address"),
             "192.168.1.60",
-            "You can find the address in the Sonos app under Settings, System, About My System.",
+            &html_escape(tr(
+                "You can find the address in the Sonos app under Settings, System, About My System.",
+            )),
         ),
         IntegrationApp::PhilipsHue => address_form(
-            "Type the IP address of your Hue Bridge. You will then be asked to press the round button on the bridge.",
-            "Bridge IP Address",
+            tr("Type the IP address of your Hue Bridge. You will then be asked to press the round button on the bridge."),
+            tr("Bridge IP Address"),
             "192.168.1.50",
-            "You can find the address in the Hue app under Settings, My Hue System, your bridge.",
+            &html_escape(tr(
+                "You can find the address in the Hue app under Settings, My Hue System, your bridge.",
+            )),
         ),
         IntegrationApp::Eufy => address_form(
-            "Type the address of the eufy-security-ws helper. If it runs on the display itself, keep the suggested address.",
-            "Helper Address",
+            tr("Type the address of the eufy-security-ws helper. If it runs on the display itself, keep the suggested address."),
+            tr("Helper Address"),
             "ws://127.0.0.1:3000",
-            "The helper holds your Eufy sign-in. Homeview never sees your Eufy password.",
+            &html_escape(tr(
+                "The helper holds your Eufy sign-in. Homeview never sees your Eufy password.",
+            )),
         ),
         IntegrationApp::Wiz => {
             if wiz_bulbs.is_empty() {
                 return render_message_html(
-                    "No lights yet",
-                    "Tap Find Lights on your Homeview display first, then scan the code again.",
+                    tr("No lights yet"),
+                    tr("Tap Find Lights on your Homeview display first, then scan the code again."),
                 );
             }
             let rows: String = wiz_bulbs
                 .iter()
                 .map(|bulb| {
                     format!(
-                        "<div class=\"group-label\">Light {}</div><div class=\"card\">{}{}</div>",
-                        html_escape(&bulb.ip),
+                        "<div class=\"group-label\">{}</div><div class=\"card\">{}{}</div>",
+                        html_escape(&trf!("Light {ip}", ip = bulb.ip)),
                         text_field(
-                            "Name",
+                            tr("Name"),
                             &format!("name_{}", html_escape(&bulb.mac)),
-                            "Kitchen Island",
+                            tr("Kitchen Island"),
                             &bulb.name,
                             MAX_FIELD_CHARS
                         ),
                         text_field(
-                            "Room",
+                            tr("Room"),
                             &format!("room_{}", html_escape(&bulb.mac)),
-                            "Kitchen",
+                            tr("Kitchen"),
                             &bulb.room,
                             MAX_FIELD_CHARS
                         ),
@@ -735,10 +763,12 @@ fn render_form_html(
                 })
                 .collect();
             form(
-                "Give each light a name and a room so you can tell them apart on the display.",
+                tr("Give each light a name and a room so you can tell them apart on the display."),
                 &rows,
-                "Save",
-                "Not sure which light is which? Switch one on at the display and see which one lights up.",
+                tr("Save"),
+                &html_escape(tr(
+                    "Not sure which light is which? Switch one on at the display and see which one lights up.",
+                )),
             )
         }
     }
@@ -746,32 +776,155 @@ fn render_form_html(
 
 /// Spotify's second page: the sign-in link and the box for the address Spotify redirects to.
 fn render_spotify_login_html(code: &str, authorize_url: &str, error: Option<&str>) -> String {
+    let heading = tr("Sign In to Spotify");
     page(
-        "Sign In to Spotify",
+        heading,
         &format!(
-            "<h1>Sign In to Spotify</h1><p class=\"sub\">Three short steps. Keep this page open.</p>{error}\
+            "<h1>{heading}</h1><p class=\"sub\">{sub}</p>{error}\
              <div class=\"card\"><ol>\
-             <li>Tap the green button and agree on Spotify's page.</li>\
-             <li>Your phone then shows a page that cannot be opened. That is expected. \
-             Copy the whole address of that page from the address bar.</li>\
-             <li>Come back to this page, paste the address below and tap Finish.</li></ol></div>\
-             <a class=\"btn\" style=\"background:#1ED760;color:#08100A\" href=\"{url}\" target=\"_blank\" rel=\"noopener\">Open Spotify Sign-In</a>\
+             <li>{step1}</li>\
+             <li>{step2}</li>\
+             <li>{step3}</li></ol></div>\
+             <a class=\"btn\" style=\"background:#1ED760;color:#08100A\" href=\"{url}\" target=\"_blank\" rel=\"noopener\">{open_btn}</a>\
              <form method=\"POST\" action=\"/pair/spotify/submit\">\
              <input type=\"hidden\" name=\"code\" value=\"{code}\">\
-             <div class=\"group-label\">Address you were sent to</div>\
+             <div class=\"group-label\">{dest_label}</div>\
              <div class=\"card\">{field}</div>\
-             <button type=\"submit\" style=\"background:#0A84FF;color:#fff\">Finish</button></form>\
-             <div class=\"foot\">The address starts with <code>http://127.0.0.1:8900/callback</code>.</div>",
+             <button type=\"submit\" style=\"background:#0A84FF;color:#fff\">{finish_btn}</button></form>\
+             <div class=\"foot\">{foot}</div>",
+            heading = html_escape(heading),
+            sub = html_escape(tr("Three short steps. Keep this page open.")),
             error = error_banner(error),
+            step1 = html_escape(tr("Tap the green button and agree on Spotify's page.")),
+            step2 = html_escape(tr(
+                "Your phone then shows a page that cannot be opened. That is expected. \
+                 Copy the whole address of that page from the address bar.",
+            )),
+            step3 = html_escape(tr(
+                "Come back to this page, paste the address below and tap Finish.",
+            )),
             url = html_escape(authorize_url),
+            open_btn = html_escape(tr("Open Spotify Sign-In")),
             code = html_escape(code),
+            dest_label = html_escape(tr("Address you were sent to")),
             field = text_field(
-                "Pasted address",
+                tr("Pasted address"),
                 "redirect",
                 "http://127.0.0.1:8900/callback?code=…",
                 "",
                 MAX_LONG_FIELD_CHARS
             ),
+            finish_btn = html_escape(tr("Finish")),
+            foot = trf!(
+                "The address starts with {prefix}.",
+                prefix = format!("<code>{SPOTIFY_REDIRECT_URI}</code>"),
+            ),
         ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct RestoreEnglish;
+
+    impl Drop for RestoreEnglish {
+        fn drop(&mut self) {
+            homeview_i18n::set_language("en");
+        }
+    }
+
+    /// Writes every phone setup page in English and Dutch into `target/phone_pages`, for looking
+    /// at in a browser: `cargo test -p homeview-core -- --ignored phone_pages_written_out`.
+    #[test]
+    #[ignore = "writes files for looking at"]
+    fn phone_pages_written_out_for_looking_at() {
+        let _restore = RestoreEnglish;
+        let folder =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/phone_pages");
+        std::fs::create_dir_all(&folder).unwrap();
+
+        let bulbs = vec![SavedWizBulb {
+            mac: "a8bb50d4a1b2".into(),
+            ip: "192.168.1.77".into(),
+            name: "Kitchen Island".into(),
+            room: "Kitchen".into(),
+            module_name: None,
+        }];
+        let authorize_url = "https://accounts.spotify.com/authorize?client_id=abc&state=xyz";
+
+        for lang in ["en", "nl"] {
+            assert!(homeview_i18n::set_language(lang), "unknown language {lang}");
+            let pages: [(&str, String); 13] = [
+                (
+                    "spotify",
+                    render_form_html(IntegrationApp::Spotify, "123456", &[], None),
+                ),
+                (
+                    "spotify_login",
+                    render_spotify_login_html("123456", authorize_url, None),
+                ),
+                (
+                    "spotify_login_error",
+                    render_spotify_login_html(
+                        "123456",
+                        authorize_url,
+                        Some("That address has no code in it."),
+                    ),
+                ),
+                (
+                    "sonos",
+                    render_form_html(IntegrationApp::Sonos, "123456", &[], None),
+                ),
+                (
+                    "sonos_error",
+                    render_form_html(
+                        IntegrationApp::Sonos,
+                        "123456",
+                        &[],
+                        Some("No speaker answered at that address."),
+                    ),
+                ),
+                (
+                    "hue",
+                    render_form_html(IntegrationApp::PhilipsHue, "123456", &[], None),
+                ),
+                (
+                    "eufy",
+                    render_form_html(IntegrationApp::Eufy, "123456", &[], None),
+                ),
+                (
+                    "wiz",
+                    render_form_html(IntegrationApp::Wiz, "123456", &bulbs, None),
+                ),
+                (
+                    "wiz_empty",
+                    render_form_html(IntegrationApp::Wiz, "123456", &[], None),
+                ),
+                ("expired", render_code_problem_html(CodeCheck::Expired)),
+                ("invalid", render_code_problem_html(CodeCheck::Wrong)),
+                (
+                    "done",
+                    render_done_html(
+                        tr("Demo"),
+                        &trf!(
+                            "{app} is shown as connected with sample data.",
+                            app = IntegrationApp::Sonos.title()
+                        ),
+                    ),
+                ),
+                (
+                    "not_found",
+                    render_message_html(
+                        tr("Homeview setup"),
+                        tr("Open Settings on your Homeview display and scan the code shown there."),
+                    ),
+                ),
+            ];
+            for (name, html) in pages {
+                std::fs::write(folder.join(format!("{name}_{lang}.html")), html).unwrap();
+            }
+        }
+    }
 }
