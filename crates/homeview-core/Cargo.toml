@@ -8,6 +8,7 @@ license.workspace = true
 anyhow.workspace = true
 homeview-system.workspace = true
 chrono.workspace = true
+homeview-i18n.workspace = true
 qrcode.workspace = true
 serde.workspace = true
 serde_json.workspace = true

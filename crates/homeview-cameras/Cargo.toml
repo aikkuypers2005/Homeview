@@ -8,6 +8,7 @@ license.workspace = true
 anyhow.workspace = true
 futures.workspace = true
 homeview-core.workspace = true
+homeview-i18n.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

@@ -20,6 +20,7 @@ homeview-cameras.workspace = true
 homeview-climate.workspace = true
 homeview-core.workspace = true
 homeview-hub.workspace = true
+homeview-i18n.workspace = true
 homeview-lighting.workspace = true
 iced.workspace = true
 iced_wgpu.workspace = true

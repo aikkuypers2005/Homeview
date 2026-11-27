@@ -26,6 +26,20 @@ fn main() {
         check.keys.contexts.len()
     );
 
+    if !check.keys.non_literals.is_empty() {
+        println!();
+        println!(
+            "Non-literal calls ({} — these cannot be extracted for translators):",
+            check.keys.non_literals.len()
+        );
+        for item in &check.keys.non_literals {
+            println!(
+                "  - {}:{}: {} ({})",
+                item.file, item.line, item.call, item.reason
+            );
+        }
+    }
+
     if check.reports.is_empty() {
         println!("No language files found in lang/.");
         return;

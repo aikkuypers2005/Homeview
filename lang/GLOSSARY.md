@@ -2,15 +2,16 @@
 
 All Dutch translators must use the exact terms below so Homeview feels consistent across every screen.
 
-**Tone and style**
-- Follow **Apple's Dutch** on iPhone and iPad.
-- Always use the informal **"je"** / **"jouw"** (never "u").
-- Use sentence case in Dutch (capitalize the first word of a label or sentence, not every word like English title case).
-- Write Wi-Fi as **Wifi** in Dutch, matching Apple's Dutch on iPhone and iPad.
+**Rules**
+- Follow **Apple's Dutch** on iPhone and iPad, with informal **"je"** and **"jouw"** (never "u").
+- Use **imperatives** for buttons and actions (for example *Verbind*, *Wis*, *Herstart*, *Pauzeer*, *Demp*).
+- Use **sentence case** (capitalize only the first word of a label or sentence, not every word).
+- Write **wifi** in lower case inside a sentence (and **Wifi** at the start of a label).
+- **Never translate** device and brand names: Philips Hue, WiZ, Sonos, Spotify, Eufy, Homeview, GitHub, Raspberry Pi.
 
 ---
 
-## Core Settings & System (required baseline)
+## Core Settings & System
 
 | English | Dutch | Notes |
 | --- | --- | --- |
@@ -21,9 +22,17 @@ All Dutch translators must use the exact terms below so Homeview feels consisten
 | Done | Gereed | |
 | Cancel | Annuleer | |
 | Back | Terug | |
-| Join | Verbind | For joining a Wi-Fi network |
+| Join | Verbind | Joining a Wi-Fi network |
 | Software Update | Software-update | |
 | Display & Brightness | Scherm en helderheid | |
+| Sounds & Chime | Geluiden en deurbel | |
+| Climate & Sensors | Klimaat en sensoren | |
+| Home Screen | Beginscherm | |
+| Language | Taal | |
+| Text Size | Tekstgrootte | |
+| Appearance | Weergave | |
+| Data & Privacy | Gegevens en privacy | |
+| display | scherm | The Homeview device |
 | Set Up Later in Settings | Stel later in via Instellingen | |
 | Get Started | Aan de slag | |
 | Forget This Network | Vergeet dit netwerk | |
@@ -33,15 +42,34 @@ All Dutch translators must use the exact terms below so Homeview feels consisten
 
 ---
 
+## Setup Assistant & Welcome
+
+| English | Dutch | Notes |
+| --- | --- | --- |
+| Welcome to Homeview | Welkom bij Homeview | |
+| Tap to begin | Tik om te beginnen | |
+| Choose a Wi-Fi Network | Kies een wifi-netwerk | |
+| Continue Without Wi-Fi | Ga door zonder wifi | |
+| Set Up from Your Phone | Stel in vanaf je telefoon | |
+| Name This Display | Geef dit scherm een naam | |
+| Add Your Devices | Voeg je apparaten toe | |
+| Keep Your Display Up to Date | Houd je scherm up-to-date | |
+| Try Again | Probeer opnieuw | |
+| Later | Later | |
+| Set Up | Stel in | |
+
+---
+
 ## General Navigation & Status
 
 | English | Dutch | Notes |
 | --- | --- | --- |
-| Home | Thuis | Or screen title where appropriate |
+| Home | Thuis | |
 | Edit | Wijzig | |
 | Dismiss | Sluit | |
 | Close | Sluit | |
-| Open | Open | Use `[context]` when meaning "Open" (adjective, e.g. Wi-Fi) vs "Openen" (verb) |
+| Open (network) | Open | `[context]` key `"wifi\|Open"` |
+| Open (action) | Openen | `[context]` key `"action\|Open"` |
 | Remove | Verwijder | |
 | Sign Out | Log uit | |
 | Signed In As | Ingelogd als | |
@@ -54,12 +82,10 @@ All Dutch translators must use the exact terms below so Homeview feels consisten
 | Version | Versie | |
 | Stable | Stabiel | Update channel |
 | Experimental | Experimenteel | Update channel |
-| Sounds & Chime | Geluid en deurbel | Or "Geluiden en bel" — keep consistent across settings |
-| Climate & Sensors | Klimaat en sensoren | |
 
 ---
 
-## Lights (Verlichting)
+## Lights
 
 | English | Dutch | Notes |
 | --- | --- | --- |
@@ -83,25 +109,25 @@ All Dutch translators must use the exact terms below so Homeview feels consisten
 
 ---
 
-## Music & Speakers (Muziek en speakers)
+## Music & Speakers
 
 | English | Dutch | Notes |
 | --- | --- | --- |
 | Music | Muziek | |
 | Speaker | Speaker | |
 | Speakers | Speakers | |
-| Now Playing | Nu aan het afspelen | |
+| Now Playing | Speelt nu | |
 | Playing | Speelt af | |
 | Paused | Gepauzeerd | |
 | Stopped | Gestopt | |
-| Nothing Playing | Niets aan het afspelen | |
+| Nothing Playing | Er speelt niets | |
 | Play | Speel af | |
 | Pause | Pauzeer | |
 | Next | Volgende | |
 | Previous | Vorige | |
 | Volume | Volume | |
+| Mute | Demp | |
 | Muted | Gedempt | |
-| Mute | Dempen | |
 | Track | Nummer | |
 | Artist | Artiest | |
 | Album | Album | |
@@ -112,7 +138,7 @@ All Dutch translators must use the exact terms below so Homeview feels consisten
 
 ---
 
-## Cameras & Doorbell (Camera's en deurbel)
+## Cameras & Doorbell
 
 | English | Dutch | Notes |
 | --- | --- | --- |
@@ -123,16 +149,16 @@ All Dutch translators must use the exact terms below so Homeview feels consisten
 | Live | Live | |
 | Battery | Batterij | |
 | Rang at | Aangebeld om | |
-| Keep Open | Houd geopend | |
+| Keep Open | Houd open | |
 | Resume Countdown | Hervat aftellen | |
-| Stays open until dismissed | Blijft open tot je sluit | |
+| Stays open until dismissed | Blijft open tot je het sluit | |
 | Closes in | Sluit over | |
 | No camera is linked to this doorbell | Er is geen camera gekoppeld aan deze deurbel | |
 | No cameras have been reported yet. | Er zijn nog geen camera's gemeld. | |
 
 ---
 
-## Weather & Climate (Weer en klimaat)
+## Weather & Climate
 
 | English | Dutch | Notes |
 | --- | --- | --- |
@@ -162,13 +188,15 @@ All Dutch translators must use the exact terms below so Homeview feels consisten
 
 ---
 
-## Updates, Setup & Wi-Fi (Updates, configuratie en wifi)
+## Updates & Wi-Fi
 
 | English | Dutch | Notes |
 | --- | --- | --- |
 | Check for Updates | Zoek naar updates | |
 | Checking for Update… | Zoeken naar update… | |
 | Up to Date | Up-to-date | |
+| Update Now | Werk nu bij | |
+| Install | Installeer | |
 | Download and Install | Download en installeer | |
 | Downloading | Downloaden | |
 | Installing | Installeren | |
@@ -186,4 +214,3 @@ All Dutch translators must use the exact terms below so Homeview feels consisten
 | QR Code | QR-code | |
 | New QR Code | Nieuwe QR-code | |
 | Code | Code | |
-| Set Up | Stel in | |

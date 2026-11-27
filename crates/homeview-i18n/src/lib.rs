@@ -1018,6 +1018,35 @@ short_date_and_time = "{day} {month_short} {year} · {time}"
             keys.plurals.get("{n} item").map(String::as_str),
             Some("{n} items")
         );
+        assert!(
+            keys.non_literals.is_empty(),
+            "unexpected non-literals: {:?}",
+            keys.non_literals
+        );
+    }
+
+    #[test]
+    fn source_scanner_reports_non_literal_translation_calls_with_file_and_line() {
+        let sample = "\
+fn bad(label: &str, count: usize) {
+    let _ = tr(label);
+    let _ = tr_as(\"wifi\", MY_CONST);
+    let _ = trf!(format!(\"Hi {}\", label), name = label);
+    let _ = trn!(count, SINGULAR, \"{n} items\");
+}
+";
+        let mut keys = CollectedKeys::default();
+        scan_source(sample, &mut keys);
+
+        assert_eq!(keys.non_literals.len(), 4, "got: {:?}", keys.non_literals);
+        assert_eq!(keys.non_literals[0].line, 2);
+        assert_eq!(keys.non_literals[0].call, "tr");
+        assert_eq!(keys.non_literals[1].line, 3);
+        assert_eq!(keys.non_literals[1].call, "tr_as");
+        assert_eq!(keys.non_literals[2].line, 4);
+        assert_eq!(keys.non_literals[2].call, "trf!");
+        assert_eq!(keys.non_literals[3].line, 5);
+        assert_eq!(keys.non_literals[3].call, "trn!");
     }
 
     #[test]
@@ -1028,6 +1057,12 @@ short_date_and_time = "{day} {month_short} {year} · {time}"
             .parent()
             .unwrap();
         let report = check_workspace(workspace_root).expect("workspace check succeeds");
+
+        assert!(
+            report.keys.non_literals.is_empty(),
+            "Found non-literal translation calls that the scanner cannot extract: {:#?}",
+            report.keys.non_literals
+        );
 
         for lang in &report.reports {
             println!(

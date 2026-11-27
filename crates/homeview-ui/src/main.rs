@@ -23,6 +23,26 @@ fn main() -> iced::Result {
 
     let mut cfg = HomeviewConfig::load_or_default();
     let args: Vec<String> = std::env::args().collect();
+    if let Some(pos) = args.iter().position(|a| a == "--language") {
+        let known: Vec<&str> = homeview_i18n::languages().iter().map(|l| l.code).collect();
+        match args.get(pos + 1) {
+            Some(code) if homeview_i18n::set_language(code) => {}
+            Some(code) => {
+                eprintln!(
+                    "Unknown language \"{code}\". Available languages: {}",
+                    known.join(", ")
+                );
+                std::process::exit(1);
+            }
+            None => {
+                eprintln!(
+                    "Missing language code after --language. Available languages: {}",
+                    known.join(", ")
+                );
+                std::process::exit(1);
+            }
+        }
+    }
     if args.iter().any(|a| a == "--fullscreen") {
         cfg.display.fullscreen = true;
     }

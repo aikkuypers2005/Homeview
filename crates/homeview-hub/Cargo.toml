@@ -11,6 +11,7 @@ homeview-audio.workspace = true
 homeview-cameras.workspace = true
 homeview-climate.workspace = true
 homeview-core.workspace = true
+homeview-i18n.workspace = true
 homeview-lighting.workspace = true
 tokio.workspace = true
 tracing.workspace = true

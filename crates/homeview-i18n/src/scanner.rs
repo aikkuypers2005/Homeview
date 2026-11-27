@@ -9,6 +9,15 @@ use unic_langid::LanguageIdentifier;
 
 use crate::format::{load_lang_dir, MergedLanguage, PluralCategory};
 
+/// A call to `tr`, `tr_as`, `trf!`, or `trn!` whose text argument is not a string literal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NonLiteralCall {
+    pub file: String,
+    pub line: usize,
+    pub call: String,
+    pub reason: String,
+}
+
 /// Every translatable key discovered in the workspace's Rust source files.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CollectedKeys {
@@ -18,6 +27,8 @@ pub struct CollectedKeys {
     pub contexts: BTreeSet<(String, String)>,
     /// Map from `singular` -> `plural` passed to `trn!(count, singular, plural, ...)`.
     pub plurals: BTreeMap<String, String>,
+    /// Calls whose text argument was not a string literal (missed by static extraction).
+    pub non_literals: Vec<NonLiteralCall>,
 }
 
 /// Missing and unused items for one language file set.
@@ -44,10 +55,17 @@ enum Token {
     Delim(char),
 }
 
+#[derive(Debug, Clone)]
+struct LocatedToken {
+    token: Token,
+    line: usize,
+}
+
 struct Lexer<'a> {
     src: &'a str,
     bytes: &'a [u8],
     pos: usize,
+    line: usize,
 }
 
 impl<'a> Lexer<'a> {
@@ -56,6 +74,7 @@ impl<'a> Lexer<'a> {
             src,
             bytes: src.as_bytes(),
             pos: 0,
+            line: 1,
         }
     }
 
@@ -67,17 +86,29 @@ impl<'a> Lexer<'a> {
         self.bytes.get(self.pos + offset).copied()
     }
 
+    fn bump_byte(&mut self) -> Option<u8> {
+        let b = self.bytes.get(self.pos).copied()?;
+        self.pos += 1;
+        if b == b'\n' {
+            self.line += 1;
+        }
+        Some(b)
+    }
+
     fn next_char(&mut self) -> Option<char> {
         let rest = &self.src[self.pos..];
         let ch = rest.chars().next()?;
         self.pos += ch.len_utf8();
+        if ch == '\n' {
+            self.line += 1;
+        }
         Some(ch)
     }
 
     fn skip_line_comment(&mut self) {
-        self.pos += 2;
-        while let Some(b) = self.peek_byte() {
-            self.pos += 1;
+        self.bump_byte();
+        self.bump_byte();
+        while let Some(b) = self.bump_byte() {
             if b == b'\n' {
                 break;
             }
@@ -85,24 +116,27 @@ impl<'a> Lexer<'a> {
     }
 
     fn skip_block_comment(&mut self) {
-        self.pos += 2;
+        self.bump_byte();
+        self.bump_byte();
         let mut depth = 1usize;
         while self.pos < self.bytes.len() && depth > 0 {
             if self.peek_byte() == Some(b'/') && self.peek_byte_at(1) == Some(b'*') {
                 depth += 1;
-                self.pos += 2;
+                self.bump_byte();
+                self.bump_byte();
             } else if self.peek_byte() == Some(b'*') && self.peek_byte_at(1) == Some(b'/') {
                 depth -= 1;
-                self.pos += 2;
+                self.bump_byte();
+                self.bump_byte();
             } else {
-                self.pos += 1;
+                self.bump_byte();
             }
         }
     }
 
     fn read_normal_string(&mut self) -> Option<String> {
         // Consume opening '"'
-        self.pos += 1;
+        self.bump_byte();
         let mut out = String::new();
         while let Some(ch) = self.next_char() {
             match ch {
@@ -129,7 +163,7 @@ impl<'a> Lexer<'a> {
                         }
                         'u' => {
                             if self.peek_byte() == Some(b'{') {
-                                self.pos += 1;
+                                self.bump_byte();
                                 let mut hex = String::new();
                                 while let Some(c) = self.next_char() {
                                     if c == '}' {
@@ -150,7 +184,7 @@ impl<'a> Lexer<'a> {
                             self.skip_line_continuation_whitespace();
                         }
                         '\r' if self.peek_byte() == Some(b'\n') => {
-                            self.pos += 1;
+                            self.bump_byte();
                             self.skip_line_continuation_whitespace();
                         }
                         other => out.push(other),
@@ -165,15 +199,15 @@ impl<'a> Lexer<'a> {
     fn skip_line_continuation_whitespace(&mut self) {
         while let Some(b) = self.peek_byte() {
             if matches!(b, b' ' | b'\t' | b'\n' | b'\r') {
-                self.pos += 1;
+                self.bump_byte();
             } else {
                 break;
             }
         }
     }
 
-    fn try_read_raw_string(&mut self, start_pos: usize) -> Option<String> {
-        let mut idx = start_pos;
+    fn try_read_raw_string(&mut self, prefix_len: usize) -> Option<String> {
+        let mut idx = self.pos + prefix_len;
         let mut hashes = 0usize;
         while self.bytes.get(idx) == Some(&b'#') {
             hashes += 1;
@@ -192,7 +226,10 @@ impl<'a> Lexer<'a> {
                 }
                 if matched == hashes {
                     let s = self.src[content_start..idx].to_string();
-                    self.pos = idx + 1 + hashes;
+                    let target_pos = idx + 1 + hashes;
+                    while self.pos < target_pos {
+                        self.bump_byte();
+                    }
                     return Some(s);
                 }
             }
@@ -202,14 +239,14 @@ impl<'a> Lexer<'a> {
     }
 
     fn skip_char_or_lifetime(&mut self) -> Token {
+        let start_pos = self.pos;
+        let start_line = self.line;
         // Consume opening '\''
-        let start = self.pos;
-        self.pos += 1;
+        self.bump_byte();
         let Some(first) = self.next_char() else {
             return Token::Punct('\'');
         };
         if first == '\\' {
-            // Escaped char literal: consume until closing '\''
             while let Some(c) = self.next_char() {
                 if c == '\\' {
                     let _ = self.next_char();
@@ -220,21 +257,21 @@ impl<'a> Lexer<'a> {
             return Token::Punct('\'');
         }
         if first != '\'' && self.peek_byte() == Some(b'\'') {
-            // Single-character literal like '"' or 'a'
-            self.pos += 1;
+            self.bump_byte();
             return Token::Punct('\'');
         }
-        // Otherwise it's a lifetime like `'static`; rewind to after '\'' so ident follows cleanly
-        self.pos = start + 1;
+        // Otherwise it is a lifetime like `'static`; rewind to right after '\''.
+        self.pos = start_pos + 1;
+        self.line = start_line;
         Token::Punct('\'')
     }
 
-    fn tokenize(mut self) -> Vec<Token> {
+    fn tokenize(mut self) -> Vec<LocatedToken> {
         let mut tokens = Vec::new();
         while self.pos < self.bytes.len() {
             let b = self.bytes[self.pos];
             if b.is_ascii_whitespace() {
-                self.pos += 1;
+                self.bump_byte();
                 continue;
             }
             if b == b'/' && self.peek_byte_at(1) == Some(b'/') {
@@ -245,32 +282,49 @@ impl<'a> Lexer<'a> {
                 self.skip_block_comment();
                 continue;
             }
+            let tok_line = self.line;
             if b == b'"' {
                 if let Some(s) = self.read_normal_string() {
-                    tokens.push(Token::Str(s));
+                    tokens.push(LocatedToken {
+                        token: Token::Str(s),
+                        line: tok_line,
+                    });
                 }
                 continue;
             }
             if b == b'\'' {
-                tokens.push(self.skip_char_or_lifetime());
+                let token = self.skip_char_or_lifetime();
+                tokens.push(LocatedToken {
+                    token,
+                    line: tok_line,
+                });
                 continue;
             }
             if b == b'r' {
-                if let Some(s) = self.try_read_raw_string(self.pos + 1) {
-                    tokens.push(Token::Str(s));
+                if let Some(s) = self.try_read_raw_string(1) {
+                    tokens.push(LocatedToken {
+                        token: Token::Str(s),
+                        line: tok_line,
+                    });
                     continue;
                 }
             }
             if b == b'b' {
                 if self.peek_byte_at(1) == Some(b'"') {
-                    self.pos += 1;
+                    self.bump_byte();
                     let _ = self.read_normal_string();
-                    tokens.push(Token::Punct('b'));
+                    tokens.push(LocatedToken {
+                        token: Token::Punct('b'),
+                        line: tok_line,
+                    });
                     continue;
                 }
                 if self.peek_byte_at(1) == Some(b'r') {
-                    if self.try_read_raw_string(self.pos + 2).is_some() {
-                        tokens.push(Token::Punct('b'));
+                    if self.try_read_raw_string(2).is_some() {
+                        tokens.push(LocatedToken {
+                            token: Token::Punct('b'),
+                            line: tok_line,
+                        });
                         continue;
                     }
                 }
@@ -288,11 +342,20 @@ impl<'a> Lexer<'a> {
                         break;
                     }
                 }
-                tokens.push(Token::Ident(ident));
+                tokens.push(LocatedToken {
+                    token: Token::Ident(ident),
+                    line: tok_line,
+                });
             } else if matches!(ch, '(' | ')' | '[' | ']' | '{' | '}') {
-                tokens.push(Token::Delim(ch));
+                tokens.push(LocatedToken {
+                    token: Token::Delim(ch),
+                    line: tok_line,
+                });
             } else {
-                tokens.push(Token::Punct(ch));
+                tokens.push(LocatedToken {
+                    token: Token::Punct(ch),
+                    line: tok_line,
+                });
             }
         }
         tokens
@@ -316,30 +379,64 @@ fn matching_close(open: char) -> char {
     }
 }
 
+fn token_at(tokens: &[LocatedToken], idx: usize) -> Option<&Token> {
+    tokens.get(idx).map(|t| &t.token)
+}
+
 /// Checks if `tokens[i..]` starts with `#[cfg(test)]` and returns the index right after `]`.
-fn match_cfg_test_attr(tokens: &[Token], i: usize) -> Option<usize> {
-    if tokens.get(i) != Some(&Token::Punct('#'))
-        || tokens.get(i + 1) != Some(&Token::Delim('['))
-        || tokens.get(i + 2) != Some(&Token::Ident("cfg".to_string()))
-        || tokens.get(i + 3) != Some(&Token::Delim('('))
-        || tokens.get(i + 4) != Some(&Token::Ident("test".to_string()))
-        || tokens.get(i + 5) != Some(&Token::Delim(')'))
-        || tokens.get(i + 6) != Some(&Token::Delim(']'))
+fn match_cfg_test_attr(tokens: &[LocatedToken], i: usize) -> Option<usize> {
+    if token_at(tokens, i) != Some(&Token::Punct('#'))
+        || token_at(tokens, i + 1) != Some(&Token::Delim('['))
+        || token_at(tokens, i + 2) != Some(&Token::Ident("cfg".to_string()))
+        || token_at(tokens, i + 3) != Some(&Token::Delim('('))
+        || token_at(tokens, i + 4) != Some(&Token::Ident("test".to_string()))
+        || token_at(tokens, i + 5) != Some(&Token::Delim(')'))
+        || token_at(tokens, i + 6) != Some(&Token::Delim(']'))
     {
         return None;
     }
     Some(i + 7)
 }
 
+/// Checks if `tokens[i..]` starts with `macro_rules! name <delim>` and returns the index after it.
+fn skip_macro_rules(tokens: &[LocatedToken], i: usize) -> Option<usize> {
+    if token_at(tokens, i) != Some(&Token::Ident("macro_rules".to_string()))
+        || token_at(tokens, i + 1) != Some(&Token::Punct('!'))
+    {
+        return None;
+    }
+    if !matches!(token_at(tokens, i + 2), Some(Token::Ident(_))) {
+        return None;
+    }
+    let Some(Token::Delim(open @ ('(' | '[' | '{'))) = token_at(tokens, i + 3) else {
+        return None;
+    };
+    let close = matching_close(*open);
+    let mut idx = i + 4;
+    let mut depth = 1usize;
+    while idx < tokens.len() && depth > 0 {
+        match &tokens[idx].token {
+            Token::Delim(c) if *c == *open => depth += 1,
+            Token::Delim(c) if *c == close => depth -= 1,
+            _ => {}
+        }
+        idx += 1;
+    }
+    if token_at(tokens, idx) == Some(&Token::Punct(';')) {
+        idx += 1;
+    }
+    Some(idx)
+}
+
 /// Skips the item annotated by `#[cfg(test)]` (for example `mod tests { ... }` or `fn foo() { ... }`).
-fn skip_item(tokens: &[Token], mut i: usize) -> usize {
+fn skip_item(tokens: &[LocatedToken], mut i: usize) -> usize {
     while i < tokens.len() {
-        match &tokens[i] {
+        match &tokens[i].token {
             Token::Delim('{') => {
                 let mut depth = 1usize;
                 i += 1;
                 while i < tokens.len() && depth > 0 {
-                    match tokens[i] {
+                    match tokens[i].token {
                         Token::Delim('{') => depth += 1,
                         Token::Delim('}') => depth -= 1,
                         _ => {}
@@ -356,7 +453,12 @@ fn skip_item(tokens: &[Token], mut i: usize) -> usize {
 }
 
 /// Scans a single Rust source string for `tr`, `tr_as`, `trf!`, and `trn!` calls.
+/// Used directly in tests; workspace scans use `scan_source_for_file` so diagnostics carry paths.
 pub fn scan_source(src: &str, out: &mut CollectedKeys) {
+    scan_source_for_file("<inline>", src, out);
+}
+
+fn scan_source_for_file(file: &str, src: &str, out: &mut CollectedKeys) {
     let tokens = Lexer::new(src).tokenize();
     let mut i = 0usize;
 
@@ -365,15 +467,20 @@ pub fn scan_source(src: &str, out: &mut CollectedKeys) {
             i = skip_item(&tokens, after_attr);
             continue;
         }
+        if let Some(after_macro) = skip_macro_rules(&tokens, i) {
+            i = after_macro;
+            continue;
+        }
 
-        let Token::Ident(name) = &tokens[i] else {
+        let Token::Ident(name) = &tokens[i].token else {
             i += 1;
             continue;
         };
+        let call_line = tokens[i].line;
 
         let preceded_by_dot_or_fn = i > 0
-            && (matches!(&tokens[i - 1], Token::Punct('.'))
-                || matches!(&tokens[i - 1], Token::Ident(prev) if prev == "fn"));
+            && (matches!(&tokens[i - 1].token, Token::Punct('.'))
+                || matches!(&tokens[i - 1].token, Token::Ident(prev) if prev == "fn"));
         if preceded_by_dot_or_fn {
             i += 1;
             continue;
@@ -381,42 +488,85 @@ pub fn scan_source(src: &str, out: &mut CollectedKeys) {
 
         match name.as_str() {
             "tr" => {
-                if tokens.get(i + 1) == Some(&Token::Delim('(')) {
-                    if let Some(Token::Str(english)) = tokens.get(i + 2) {
-                        out.texts.insert(english.clone());
+                if token_at(&tokens, i + 1) == Some(&Token::Delim('(')) {
+                    match (token_at(&tokens, i + 2), token_at(&tokens, i + 3)) {
+                        (
+                            Some(Token::Str(english)),
+                            Some(Token::Delim(')') | Token::Punct(',')),
+                        ) => {
+                            out.texts.insert(english.clone());
+                        }
+                        _ => out.non_literals.push(NonLiteralCall {
+                            file: file.to_string(),
+                            line: call_line,
+                            call: "tr".to_string(),
+                            reason: "text argument must be a string literal in quotes".to_string(),
+                        }),
                     }
                 }
             }
             "tr_as" => {
-                if tokens.get(i + 1) == Some(&Token::Delim('(')) {
-                    if let (
-                        Some(Token::Str(ctx)),
-                        Some(Token::Punct(',')),
-                        Some(Token::Str(english)),
-                    ) = (tokens.get(i + 2), tokens.get(i + 3), tokens.get(i + 4))
-                    {
-                        out.contexts.insert((ctx.clone(), english.clone()));
+                if token_at(&tokens, i + 1) == Some(&Token::Delim('(')) {
+                    match (
+                        token_at(&tokens, i + 2),
+                        token_at(&tokens, i + 3),
+                        token_at(&tokens, i + 4),
+                        token_at(&tokens, i + 5),
+                    ) {
+                        (
+                            Some(Token::Str(ctx)),
+                            Some(Token::Punct(',')),
+                            Some(Token::Str(english)),
+                            Some(Token::Delim(')') | Token::Punct(',')),
+                        ) => {
+                            out.contexts.insert((ctx.clone(), english.clone()));
+                        }
+                        _ => out.non_literals.push(NonLiteralCall {
+                            file: file.to_string(),
+                            line: call_line,
+                            call: "tr_as".to_string(),
+                            reason:
+                                "context and text arguments must both be string literals in quotes"
+                                    .to_string(),
+                        }),
                     }
                 }
             }
             "trf" => {
-                if tokens.get(i + 1) == Some(&Token::Punct('!')) {
-                    if let Some(Token::Delim(open @ ('(' | '[' | '{'))) = tokens.get(i + 2) {
-                        let _ = open;
-                        if let Some(Token::Str(template)) = tokens.get(i + 3) {
-                            out.texts.insert(template.clone());
+                if token_at(&tokens, i + 1) == Some(&Token::Punct('!')) {
+                    if let Some(Token::Delim(open @ ('(' | '[' | '{'))) = token_at(&tokens, i + 2) {
+                        let close = matching_close(*open);
+                        match (token_at(&tokens, i + 3), token_at(&tokens, i + 4)) {
+                            (Some(Token::Str(template)), Some(next))
+                                if *next == Token::Punct(',') || *next == Token::Delim(close) =>
+                            {
+                                out.texts.insert(template.clone());
+                            }
+                            _ => out.non_literals.push(NonLiteralCall {
+                                file: file.to_string(),
+                                line: call_line,
+                                call: "trf!".to_string(),
+                                reason: "template argument must be a string literal in quotes"
+                                    .to_string(),
+                            }),
                         }
                     }
                 }
             }
             "trn" => {
-                if tokens.get(i + 1) == Some(&Token::Punct('!')) {
-                    if let Some(Token::Delim(open @ ('(' | '[' | '{'))) = tokens.get(i + 2) {
+                if token_at(&tokens, i + 1) == Some(&Token::Punct('!')) {
+                    if let Some(Token::Delim(open @ ('(' | '[' | '{'))) = token_at(&tokens, i + 2) {
                         let close = matching_close(*open);
-                        if let Some((singular, plural)) =
-                            extract_trn_strings(&tokens, i + 3, *open, close)
-                        {
-                            out.plurals.insert(singular, plural);
+                        match extract_trn_strings(&tokens, i + 3, *open, close) {
+                            Some((singular, plural)) => {
+                                out.plurals.insert(singular, plural);
+                            }
+                            None => out.non_literals.push(NonLiteralCall {
+                                file: file.to_string(),
+                                line: call_line,
+                                call: "trn!".to_string(),
+                                reason: "singular and plural arguments must both be string literals in quotes".to_string(),
+                            }),
                         }
                     }
                 }
@@ -429,7 +579,7 @@ pub fn scan_source(src: &str, out: &mut CollectedKeys) {
 }
 
 fn extract_trn_strings(
-    tokens: &[Token],
+    tokens: &[LocatedToken],
     mut idx: usize,
     open: char,
     close: char,
@@ -437,7 +587,7 @@ fn extract_trn_strings(
     // Advance past `count_expr,` at top-level delimiter depth.
     let mut depth = 1usize;
     while idx < tokens.len() && depth > 0 {
-        match &tokens[idx] {
+        match &tokens[idx].token {
             Token::Delim(c) if *c == open => depth += 1,
             Token::Delim(c) if *c == close => {
                 depth -= 1;
@@ -456,15 +606,20 @@ fn extract_trn_strings(
         idx += 1;
     }
 
-    let Token::Str(singular) = tokens.get(idx)? else {
+    let Some(Token::Str(singular)) = token_at(tokens, idx) else {
         return None;
     };
-    if tokens.get(idx + 1) != Some(&Token::Punct(',')) {
+    if token_at(tokens, idx + 1) != Some(&Token::Punct(',')) {
         return None;
     }
-    let Token::Str(plural) = tokens.get(idx + 2)? else {
+    let Some(Token::Str(plural)) = token_at(tokens, idx + 2) else {
         return None;
     };
+    match token_at(tokens, idx + 3) {
+        Some(Token::Punct(',')) => {}
+        Some(Token::Delim(c)) if *c == close => {}
+        _ => return None,
+    }
     Some((singular.clone(), plural.clone()))
 }
 
@@ -509,7 +664,12 @@ pub fn scan_workspace(workspace_root: &Path) -> Result<CollectedKeys, String> {
     for path in rs_files {
         let content = fs::read_to_string(&path)
             .map_err(|err| format!("Could not read {}: {err}", path.display()))?;
-        scan_source(&content, &mut keys);
+        let rel = path
+            .strip_prefix(workspace_root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        scan_source_for_file(&rel, &content, &mut keys);
     }
 
     Ok(keys)

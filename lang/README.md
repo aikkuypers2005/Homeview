@@ -101,3 +101,10 @@ cargo run -p homeview-i18n --example check
 ```
 
 This prints, for each language, which phrases are still missing and which old translations are no longer used in the app. When a language has `complete = true`, automated tests also check that nothing is missing.
+
+## For Programmers
+
+The source scanner collects translatable phrases directly from the Rust source so translators never miss a string. An automated test fails if any call slips past it, so follow these two rules whenever you call `tr`, `tr_as`, `trf!`, or `trn!`:
+
+1. **Always write the text in quotes right at the call site.** Pass a string literal directly inside `tr("...")`, `tr_as("...", "...")`, `trf!("...", ...)`, and `trn!(count, "...", "...")`—never a variable, a `const`, or a `format!` result.
+2. **Turn a `const` display text into a small function.** Because a `const` holds a fixed string that never switches when the language changes—and cannot be picked up by the scanner at the call site—replace `const TITLE: &str = "Settings";` with `fn title() -> &'static str { tr("Settings") }`.
