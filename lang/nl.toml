@@ -1,0 +1,37 @@
+# Dutch translation for Homeview.
+# See lang/README.md for how translations work and lang/GLOSSARY.md for shared Dutch words.
+
+name = "Nederlands"
+code = "nl"
+decimal_mark = ","
+complete = false
+
+[dates]
+weekdays = [
+    "maandag",
+    "dinsdag",
+    "woensdag",
+    "donderdag",
+    "vrijdag",
+    "zaterdag",
+    "zondag",
+]
+weekdays_short = ["ma", "di", "wo", "do", "vr", "za", "zo"]
+months = [
+    "januari",
+    "februari",
+    "maart",
+    "april",
+    "mei",
+    "juni",
+    "juli",
+    "augustus",
+    "september",
+    "oktober",
+    "november",
+    "december",
+]
+months_short = ["jan", "feb", "mrt", "apr", "mei", "jun", "jul", "aug", "sep", "okt", "nov", "dec"]
+weekday_day_month = "{weekday} {day} {month}"
+day_month_at_time = "{day} {month} om {time}"
+short_date_and_time = "{day} {month_short} {year} · {time}"
