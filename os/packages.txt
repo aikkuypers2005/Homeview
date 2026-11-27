@@ -1,0 +1,53 @@
+# HomeOS explicit Debian 13 (Trixie) package list, with the reason for each package.
+#
+# Base packages installed by Rugix core layers/recipes before this list:
+# - mmdebstrap Debian Trixie base (via core/debian-trixie)
+# - rugix-ctrl, fdisk/sfdisk (via core/rugix-ctrl)
+# - raspi-firmware, linux-image-rpi-v8 (Pi 4 kernel + 1-Wire drivers),
+#   linux-image-rpi-2712 (Pi 5 kernel + 1-Wire drivers), initramfs-tools (via core/rpi-debian-setup;
+#   linux-headers-* are purged afterwards because no compilers/headers belong in HomeOS)
+#
+# Installed with --no-install-recommends so nothing unrelated is pulled in.
+
+# --- Init, system services, time, and identity ---
+systemd                  # Init system, service manager, journald, timedatectl, systemd-analyze
+systemd-sysv             # /sbin/init, reboot, and poweroff commands
+systemd-timesyncd        # Network time sync (SNTP) for TLS, weather, and scheduled updates
+dbus-broker              # Lightweight D-Bus system bus needed by systemd, NetworkManager, polkitd, timedatectl
+udev                     # Device hotplug, /dev/dri, input devices, /sys/class/backlight, and 1-Wire sysfs
+libpam-systemd           # systemd-logind session integration for D-Bus and seat/power actions
+tzdata                   # Time zone database used by timedatectl --no-ask-password set-timezone
+ca-certificates          # TLS root certificates for Open-Meteo weather, GitHub updates, and Spotify
+
+# --- Display compositor and Vulkan/DRM graphics (Pi 4 V3D + Pi 5 V3D) ---
+cage                     # Full-screen Wayland kiosk compositor hosting Homeview alone
+seatd                    # Minimal Wayland seat daemon so cage opens DRM/input without console login
+mesa-vulkan-drivers      # Mesa Vulkan ICDs (Broadcom V3DV for Pi 4/5 hardware, plus lavapipe for CI)
+libvulkan1               # Vulkan loader library used by Homeview (wgpu)
+libgl1-mesa-dri          # Mesa DRI drivers used by wlroots/cage for DRM/KMS buffer management
+libegl-mesa0             # Mesa EGL library used by wlroots/cage
+libwayland-client0       # Wayland client library used by Homeview
+libxkbcommon0            # Keyboard/keymap library used by Homeview and cage
+
+# --- Wi-Fi, hotspot setup network, and regulatory data ---
+network-manager          # NetworkManager daemon and nmcli used by Homeview Wi-Fi UI
+wpasupplicant            # Wi-Fi client authentication and AP mode backend for NetworkManager
+dnsmasq-base             # DHCP and DNS server for NetworkManager's temporary "Homeview Setup" hotspot
+nftables                 # Firewall/NAT backend for NetworkManager's ipv4.method=shared hotspot
+firmware-brcm80211       # Broadcom/Cypress Wi-Fi firmware for Pi 4 and Pi 5
+wireless-regdb           # Wi-Fi regulatory database (country channels and power limits)
+iw                       # Wi-Fi device and regulatory country inspection for homeos-report.txt
+iproute2                 # Basic network interface tooling used by NetworkManager/diagnostics
+
+# --- Permissions, media, and audio ---
+polkitd                  # PolicyKit daemon enforcing 50-homeview-*.rules (Wi-Fi, power, timezone)
+ffmpeg                   # Video stream decoding and camera snapshots used by Homeview
+alsa-utils               # ALSA tools (amixer/aplay) to unmute audio and report sound devices
+libasound2t64            # ALSA shared library used by Homeview for sound chimes
+
+# --- Boot logo, Raspberry Pi diagnostics, storage, kernel modules, optional SSH ---
+rpi-splash-screen-support # Initramfs hook bundling the kernel fullscreen boot splash TGA
+raspi-utils-core         # vcgencmd to read Raspberry Pi bootloader version/date in homeos-report.txt
+dosfstools               # FAT32 filesystem utilities for the Windows-readable config partition
+kmod                     # Kernel module loader (w1-gpio, w1-therm, vc4, v3d, brcmfmac, snd_bcm2835)
+openssh-server           # SSH server (kept off unless a public key is placed on the config partition)

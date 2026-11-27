@@ -1,0 +1,25 @@
+[Unit]
+Description=Homeview smart home display
+After=systemd-user-sessions.service seatd.service dbus-broker.service sound.target homeos-timezone-restore.service
+Wants=seatd.service
+
+[Service]
+Type=simple
+User=homeview
+Group=homeview
+SupplementaryGroups=video render input audio
+WorkingDirectory=/var/lib/homeview
+RuntimeDirectory=homeview-run
+RuntimeDirectoryMode=0700
+Environment=XDG_RUNTIME_DIR=/run/homeview-run
+Environment=WLR_LIBINPUT_NO_DEVICES=1
+Environment=RUST_LOG=info,homeview=debug
+Environment=WGPU_BACKEND=vulkan
+ExecStart=/usr/bin/cage -s -- /usr/local/bin/homeview --fullscreen
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

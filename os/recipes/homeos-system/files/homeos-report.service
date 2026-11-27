@@ -1,0 +1,7 @@
+[Unit]
+Description=Write HomeOS diagnostic report to the config partition
+After=homeview.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/homeos-report.sh

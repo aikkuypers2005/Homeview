@@ -1,0 +1,4 @@
+description = "Install HomeOS boot splash into initramfs and configure quiet Pi 4/5 boot files."
+category = "HomeOS"
+priority = -2000
+dependencies = ["core/rpi-debian-setup", "homeos-system", "homeos-app"]

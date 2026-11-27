@@ -1,0 +1,11 @@
+# Run the diagnostic report shortly after startup without delaying boot or Homeview.
+[Unit]
+Description=Delayed HomeOS start-up report writer
+
+[Timer]
+OnStartupSec=12s
+AccuracySec=1s
+Unit=homeos-report.service
+
+[Install]
+WantedBy=timers.target

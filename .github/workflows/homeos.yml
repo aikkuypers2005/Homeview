@@ -1,0 +1,115 @@
+name: HomeOS Image
+
+on:
+  push:
+    branches: ["homeos"]
+    paths:
+      - "os/**"
+      - ".github/workflows/homeos.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: homeos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build HomeOS image and run checks
+    runs-on: ubuntu-22.04-arm
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Read version from Cargo.toml
+        id: version
+        run: |
+          version="$(sed -n '/^\[workspace\.package\]/,/^\[workspace\.dependencies\]/s/^version *= *"\(.*\)"/\1/p' Cargo.toml)"
+          if [ -z "$version" ]; then
+            echo "::error::Could not read version from Cargo.toml"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install build and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --assume-yes --no-install-recommends \
+            build-essential pkg-config libasound2-dev libwayland-dev libxkbcommon-dev libvulkan-dev \
+            mtools squashfs-tools initramfs-tools systemd-container xz-utils fdisk file
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Build Homeview for Raspberry Pi (arm64)
+        env:
+          HOMEVIEW_UPDATE_REPOSITORY: ${{ github.repository }}
+        run: |
+          cargo build --release --locked -p homeview-ui
+          ldd target/release/homeview
+
+      - name: Stage HomeOS build inputs
+        run: |
+          chmod +x os/stage-inputs.sh os/run-bakery os/tests/check-image.py os/tests/test-container.sh
+          ./os/stage-inputs.sh
+
+      - name: Build HomeOS system image with Rugix Bakery
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          cd os
+          ./run-bakery bake image homeos --release-version "$VERSION"
+          ls -lh build/homeos/
+
+      - name: Check image layout and contents (os/tests/check-image.py)
+        run: |
+          mkdir -p artifacts
+          python3 os/tests/check-image.py \
+            --image os/build/homeos/system.img \
+            --repo-root . \
+            --artifacts artifacts
+
+      - name: Boot system in container and capture Homeview (os/tests/test-container.sh)
+        run: |
+          sudo os/tests/test-container.sh \
+            --image os/build/homeos/system.img \
+            --artifacts artifacts
+          sudo chown -R "$(id -u):$(id -g)" artifacts
+
+      - name: Compress image and compute sha256
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          out="artifacts/HomeOS-${VERSION}.img.xz"
+          xz -T0 -6 -c os/build/homeos/system.img > "$out"
+          (cd artifacts && sha256sum "HomeOS-${VERSION}.img.xz" > "HomeOS-${VERSION}.img.xz.sha256")
+          ls -lh artifacts/
+          cat "artifacts/HomeOS-${VERSION}.img.xz.sha256"
+
+          xz_bytes="$(stat -c%s "$out")"
+          xz_mib="$(( (xz_bytes + 1048575) / 1048576 ))"
+          echo "Compressed image size: ${xz_mib} MiB (limit 512 MiB)"
+          if [ "$xz_mib" -gt 512 ]; then
+            echo "::error::Compressed image (${xz_mib} MiB) exceeds 512 MiB limit"
+            exit 1
+          fi
+
+      - name: Upload HomeOS image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: homeos-image-${{ steps.version.outputs.version }}
+          path: |
+            artifacts/HomeOS-${{ steps.version.outputs.version }}.img.xz
+            artifacts/HomeOS-${{ steps.version.outputs.version }}.img.xz.sha256
+
+      - name: Upload package list, container capture, and sample report
+        uses: actions/upload-artifact@v4
+        with:
+          name: homeos-checks-${{ steps.version.outputs.version }}
+          path: |
+            artifacts/packages.txt
+            artifacts/homeview-capture.png
+            artifacts/homeos-report.txt

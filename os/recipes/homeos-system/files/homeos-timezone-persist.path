@@ -1,0 +1,8 @@
+[Unit]
+Description=Watch /etc/localtime for time zone changes
+
+[Path]
+PathChanged=/etc/localtime
+
+[Install]
+WantedBy=multi-user.target

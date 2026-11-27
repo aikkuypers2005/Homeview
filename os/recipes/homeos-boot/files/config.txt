@@ -1,0 +1,27 @@
+# HomeOS Raspberry Pi 4 and Pi 5 boot configuration.
+
+# Run both Pi 4 (BCM2711) and Pi 5 (BCM2712) in 64-bit mode.
+arm_64bit=1
+
+# Load the matching initramfs (initramfs8 on Pi 4, initramfs_2712 on Pi 5) for
+# SquashFS root mounting and the early kernel boot splash logo.
+auto_initramfs=1
+
+# Suppress the Raspberry Pi rainbow test square on power-on.
+disable_splash=1
+
+# Enable DRM VC4/V3D KMS graphics (HDMI display and Vulkan).
+dtoverlay=vc4-kms-v3d
+max_framebuffers=2
+
+# Let the Linux kernel KMS driver set the HDMI display mode.
+disable_fw_kms_setup=1
+
+# Enable audio output (HDMI audio and Pi 4 analog output).
+dtparam=audio=on
+
+# Enable 1-Wire on default GPIO 4 for DS18B20 temperature sensors.
+dtoverlay=w1-gpio
+
+# Keep serial UART disabled so boot is never delayed or cluttered.
+enable_uart=0

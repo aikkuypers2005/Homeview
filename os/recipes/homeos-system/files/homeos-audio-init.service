@@ -1,0 +1,11 @@
+[Unit]
+Description=Unmute HomeOS ALSA audio playback channels
+After=sound.target
+Before=homeview.service
+
+[Service]
+Type=oneshot
+ExecStart=-/usr/local/bin/homeos-audio-init.sh
+
+[Install]
+WantedBy=multi-user.target

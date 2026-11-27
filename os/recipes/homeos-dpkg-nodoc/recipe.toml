@@ -1,0 +1,3 @@
+description = "Exclude Debian documentation, man pages, and extra locales from package installs."
+category = "HomeOS"
+priority = 800000

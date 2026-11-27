@@ -1,0 +1,10 @@
+# HomeOS image definition for Rugix Bakery (single ARM64 image for Raspberry Pi 4 and Pi 5).
+#
+# Uses Rugix's native rpi-tryboot A/B partition layout with a SquashFS read-only root
+# (system-a). On first start, rugix-ctrl creates system-b and grows the data partition
+# to fill the rest of the SD card.
+[systems.homeos]
+layer = "homeos"
+architecture = "arm64"
+target = "rpi-tryboot"
+options = { use-squashfs = {} }

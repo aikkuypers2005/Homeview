@@ -1,0 +1,24 @@
+parent = "core/debian-trixie"
+
+recipes = [
+    "homeos-dpkg-nodoc",
+    "core/rpi-debian-setup",
+    "core/set-hostname",
+    "homeos-system",
+    "homeos-app",
+    "homeos-boot",
+    "core/pkg-cleanup",
+]
+
+[parameters."core/rpi-debian-setup"]
+# Enable non-free-firmware archive, but skip unrelated vendor firmwares (we install
+# only firmware-brcm80211 in os/packages.txt).
+with_nonfree = "true"
+with_firmware = "false"
+with_squashfs = "true"
+
+[parameters."core/set-hostname"]
+hostname = "homeview"
+
+[parameters."core/pkg-cleanup"]
+autoremove = true
