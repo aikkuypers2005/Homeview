@@ -169,16 +169,14 @@ impl Default for ClimateConfig {
     }
 }
 
-impl ClimateConfig {
-    /// Returns the room sensor label for display: translates the built-in default (or an empty
-    /// label) into the active language, while keeping any custom name as typed.
-    pub fn display_pi_sensor_label(&self) -> &str {
-        let trimmed = self.pi_sensor_label.trim();
-        if trimmed.is_empty() || trimmed == "This Room" {
-            tr("This Room")
-        } else {
-            trimmed
-        }
+/// Returns the room sensor label as it should appear on screen: translates the built-in default
+/// `"This Room"` (or an empty label) into the active language, leaving any custom name untouched.
+pub fn room_sensor_label(label: &str) -> &str {
+    let trimmed = label.trim();
+    if trimmed.is_empty() || trimmed == "This Room" {
+        tr("This Room")
+    } else {
+        label
     }
 }
 
@@ -188,26 +186,18 @@ mod tests {
 
     #[test]
     fn default_or_empty_room_sensor_label_is_translated_while_custom_names_stay_as_typed() {
-        let default_cfg = ClimateConfig::default();
-        let empty_cfg = ClimateConfig {
-            pi_sensor_label: "   ".to_string(),
-            ..ClimateConfig::default()
-        };
-        let custom_cfg = ClimateConfig {
-            pi_sensor_label: "Attic".to_string(),
-            ..ClimateConfig::default()
-        };
-
         homeview_i18n::with_language("en", || {
-            assert_eq!(default_cfg.display_pi_sensor_label(), "This Room");
-            assert_eq!(empty_cfg.display_pi_sensor_label(), "This Room");
-            assert_eq!(custom_cfg.display_pi_sensor_label(), "Attic");
+            assert_eq!(room_sensor_label("This Room"), "This Room");
+            assert_eq!(room_sensor_label(""), "This Room");
+            assert_eq!(room_sensor_label("   "), "This Room");
+            assert_eq!(room_sensor_label("Attic"), "Attic");
         });
 
         homeview_i18n::with_language("nl", || {
-            assert_eq!(default_cfg.display_pi_sensor_label(), "Deze kamer");
-            assert_eq!(empty_cfg.display_pi_sensor_label(), "Deze kamer");
-            assert_eq!(custom_cfg.display_pi_sensor_label(), "Attic");
+            assert_eq!(room_sensor_label("This Room"), "Deze kamer");
+            assert_eq!(room_sensor_label(""), "Deze kamer");
+            assert_eq!(room_sensor_label("   "), "Deze kamer");
+            assert_eq!(room_sensor_label("Attic"), "Attic");
         });
     }
 }
