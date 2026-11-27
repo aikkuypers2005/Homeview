@@ -1,6 +1,7 @@
 use homeview_core::accounts::{AccountStore, IntegrationApp};
 use homeview_core::models::{HomeStateSnapshot, LightDevice};
 use homeview_core::setup::LinkStatus;
+use homeview_i18n::{tr, trf};
 use iced::widget::{button, column, container, row, stack, text, Space};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
@@ -38,11 +39,10 @@ pub fn view<'a>(
             empty_state(
                 IconKind::Lightbulb,
                 LIGHT_YELLOW,
-                "No Lights Yet",
-                "Connect a Philips Hue Bridge or WiZ lights in Settings and they appear here, \
-                 grouped by room.",
+                tr("No Lights Yet"),
+                tr("Connect a Philips Hue Bridge or WiZ lights in Settings and they appear here, grouped by room."),
                 Some((
-                    "Set Up Lights",
+                    tr("Set Up Lights"),
                     Message::OpenAppSettings(IntegrationApp::PhilipsHue)
                 )),
                 access,
@@ -56,11 +56,10 @@ pub fn view<'a>(
             empty_state(
                 IconKind::Lightbulb,
                 theme::TEXT_TERTIARY,
-                "No Lights Found",
-                "Lighting is set up, but no lights have been reported yet. Check that the lights \
-                 have power and are on the same Wi-Fi as this display.",
+                tr("No Lights Found"),
+                tr("Lighting is set up, but no lights have been reported yet. Check that the lights have power and are on the same Wi-Fi as this display."),
                 Some((
-                    "Lighting Settings",
+                    tr("Lighting Settings"),
                     Message::OpenAppSettings(IntegrationApp::PhilipsHue)
                 )),
                 access,
@@ -104,7 +103,7 @@ fn capsule<'a>(
 /// Title, how many lights are on, and the whole-home switches. With `lights` absent only the
 /// title and Done are shown.
 fn header<'a>(lights: Option<&'a [LightDevice]>, access: UiAccessSettings) -> Element<'a, Message> {
-    let mut title = column![text("Lighting")
+    let mut title = column![text(tr("Lighting"))
         .size(access.px(type_scale::TITLE - 4.0))
         .font(theme::FONT_BOLD)
         .color(theme::TEXT_PRIMARY)]
@@ -122,21 +121,25 @@ fn header<'a>(lights: Option<&'a [LightDevice]>, access: UiAccessSettings) -> El
     if let Some(lights) = lights {
         let on_count = lights.iter().filter(|l| l.on).count();
         title = title.push(
-            text(format!("{on_count} of {} on", lights.len()))
-                .size(access.px(type_scale::FOOTNOTE))
-                .color(theme::TEXT_SECONDARY),
+            text(trf!(
+                "{on} of {total} on",
+                on = on_count,
+                total = lights.len()
+            ))
+            .size(access.px(type_scale::FOOTNOTE))
+            .color(theme::TEXT_SECONDARY),
         );
         bar = bar
             .push(title)
             .push(Space::with_width(Length::Fill))
             .push(capsule(
-                "All On",
+                tr("All On"),
                 false,
                 Message::SetRoomPower("All".to_string(), true),
                 access,
             ))
             .push(capsule(
-                "All Off",
+                tr("All Off"),
                 false,
                 Message::SetRoomPower("All".to_string(), false),
                 access,
@@ -144,7 +147,7 @@ fn header<'a>(lights: Option<&'a [LightDevice]>, access: UiAccessSettings) -> El
     } else {
         bar = bar.push(title).push(Space::with_width(Length::Fill));
     }
-    bar.push(capsule("Done", true, Message::CloseModal, access))
+    bar.push(capsule(tr("Done"), true, Message::CloseModal, access))
         .into()
 }
 
@@ -208,18 +211,22 @@ fn rooms<'a>(lights: &'a [LightDevice], access: UiAccessSettings) -> Element<'a,
                 .font(theme::FONT_SEMIBOLD)
                 .color(theme::TEXT_PRIMARY),
             text(match on_count {
-                0 => "All off".to_string(),
-                n if n == group.len() => "All on".to_string(),
-                n => format!("{n} on"),
+                0 => tr("All off").to_string(),
+                n if n == group.len() => tr("All on").to_string(),
+                n => trf!("{count} on", count = n),
             })
             .size(access.px(type_scale::FOOTNOTE))
             .color(theme::TEXT_SECONDARY),
             Space::with_width(Length::Fill),
             button(
-                text(if any_on { "Turn Off" } else { "Turn On" })
-                    .size(access.px(type_scale::FOOTNOTE))
-                    .font(theme::FONT_SEMIBOLD)
-                    .color(theme::SYSTEM_BLUE),
+                text(if any_on {
+                    tr("Turn Off")
+                } else {
+                    tr("Turn On")
+                })
+                .size(access.px(type_scale::FOOTNOTE))
+                .font(theme::FONT_SEMIBOLD)
+                .color(theme::SYSTEM_BLUE),
             )
             .padding([space::S, space::M])
             .style(theme::settings_nav_back_button)
@@ -285,11 +292,11 @@ fn light_tile<'a>(light: &'a LightDevice, access: UiAccessSettings) -> Element<'
     .on_press(Message::OpenLightModal(light.id.clone()));
 
     let state = if !light.reachable {
-        "Not responding".to_string()
+        tr("Not responding").to_string()
     } else if light.on {
-        format!("On · {}%", light.brightness)
+        trf!("On · {percent}%", percent = light.brightness)
     } else {
-        "Off".to_string()
+        tr("Off").to_string()
     };
 
     let content = column![
@@ -365,9 +372,9 @@ const HOME_TILE_HEIGHT: f32 = 156.0;
 pub fn home_card<'a>(lights: &'a [LightDevice], access: UiAccessSettings) -> Element<'a, Message> {
     let on_count = lights.iter().filter(|light| light.on).count();
     let summary = match (lights.len(), on_count) {
-        (0, _) => "None set up".to_string(),
-        (_, 0) => "All off".to_string(),
-        (total, on) => format!("{on} of {total} on"),
+        (0, _) => tr("None set up").to_string(),
+        (_, 0) => tr("All off").to_string(),
+        (total, on) => trf!("{on} of {total} on", on = on, total = total),
     };
     let mut header = row![
         icon_badge(
@@ -378,7 +385,7 @@ pub fn home_card<'a>(lights: &'a [LightDevice], access: UiAccessSettings) -> Ele
             LIGHT_YELLOW,
         ),
         column![
-            text("Lights")
+            text(tr("Lights"))
                 .size(access.px(type_scale::HEADLINE + 2.0))
                 .font(theme::FONT_BOLD)
                 .color(theme::TEXT_PRIMARY),
@@ -392,55 +399,56 @@ pub fn home_card<'a>(lights: &'a [LightDevice], access: UiAccessSettings) -> Ele
     .spacing(space::M)
     .align_y(Alignment::Center);
 
-    let body: Element<'a, Message> =
-        if lights.is_empty() {
-            container(
-                column![
-                text("Connect a Philips Hue Bridge or WiZ lights in Settings and they appear here.")
-                    .size(access.px(type_scale::BODY))
-                    .color(theme::TEXT_SECONDARY),
+    let body: Element<'a, Message> = if lights.is_empty() {
+        container(
+            column![
+                text(tr(
+                    "Connect a Philips Hue Bridge or WiZ lights in Settings and they appear here."
+                ))
+                .size(access.px(type_scale::BODY))
+                .color(theme::TEXT_SECONDARY),
                 capsule(
-                    "Set Up Lights",
+                    tr("Set Up Lights"),
                     true,
                     Message::OpenAppSettings(IntegrationApp::PhilipsHue),
                     access,
                 ),
             ]
-                .spacing(space::L)
-                .align_x(Alignment::Center),
-            )
-            .center(Length::Fill)
-            .into()
-        } else {
-            if on_count > 0 {
-                header = header.push(capsule(
-                    "All Off",
-                    false,
-                    Message::SetRoomPower("All".to_string(), false),
-                    access,
-                ));
-            }
-            // The full list grows out of this button.
-            header = header.push(source_named(
-                "home_lights_by_room",
-                capsule("By Room", false, Message::OpenLightsOverview, access),
+            .spacing(space::L)
+            .align_x(Alignment::Center),
+        )
+        .center(Length::Fill)
+        .into()
+    } else {
+        if on_count > 0 {
+            header = header.push(capsule(
+                tr("All Off"),
+                false,
+                Message::SetRoomPower("All".to_string(), false),
+                access,
             ));
+        }
+        // The full list grows out of this button.
+        header = header.push(source_named(
+            "home_lights_by_room",
+            capsule(tr("By Room"), false, Message::OpenLightsOverview, access),
+        ));
 
-            let mut grid = column![].spacing(space::M);
-            for chunk in lights.chunks(HOME_COLUMNS) {
-                let mut tiles = row![]
-                    .spacing(space::M)
-                    .height(Length::Fixed(access.px(HOME_TILE_HEIGHT)));
-                for light in chunk {
-                    tiles = tiles.push(light_tile(light, access));
-                }
-                for _ in chunk.len()..HOME_COLUMNS {
-                    tiles = tiles.push(Space::with_width(Length::FillPortion(1)));
-                }
-                grid = grid.push(tiles);
+        let mut grid = column![].spacing(space::M);
+        for chunk in lights.chunks(HOME_COLUMNS) {
+            let mut tiles = row![]
+                .spacing(space::M)
+                .height(Length::Fixed(access.px(HOME_TILE_HEIGHT)));
+            for light in chunk {
+                tiles = tiles.push(light_tile(light, access));
             }
-            momentum_scroll(grid).height(Length::Fill).into()
-        };
+            for _ in chunk.len()..HOME_COLUMNS {
+                tiles = tiles.push(Space::with_width(Length::FillPortion(1)));
+            }
+            grid = grid.push(tiles);
+        }
+        momentum_scroll(grid).height(Length::Fill).into()
+    };
 
     container(column![header, body].spacing(space::L))
         .width(Length::Fill)

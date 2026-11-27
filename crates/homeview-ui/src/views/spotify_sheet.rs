@@ -9,6 +9,7 @@ use homeview_core::models::{
     TransportState,
 };
 use homeview_core::setup::LinkStatus;
+use homeview_i18n::{tr, trf, trn};
 use iced::widget::{button, column, container, image, row, stack, text, Column, Space};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Theme};
 
@@ -135,19 +136,15 @@ fn is_current_track(track: &SpotifyTrack, player: &SonosState) -> bool {
 
 /// "1 song", "42 songs".
 fn song_count_label(count: u32) -> String {
-    if count == 1 {
-        "1 song".to_string()
-    } else {
-        format!("{count} songs")
-    }
+    trn!(count, "{n} song", "{n} songs")
 }
 
 /// The line under the title: who is signed in and where music will start.
 fn account_line(account_label: &str, target_speaker: &str) -> String {
     let target = if target_speaker.trim().is_empty() {
-        "Plays on the Spotify device that is active".to_string()
+        tr("Plays on the Spotify device that is active").to_string()
     } else {
-        format!("Plays on {}", target_speaker.trim())
+        trf!("Plays on {speaker}", speaker = target_speaker.trim())
     };
     if account_label.trim().is_empty() {
         target
@@ -174,10 +171,14 @@ pub fn view<'a>(
         SheetState::Offline(reason) => status_sheet("Spotify", offline(reason, access), access),
         SheetState::Connecting => status_sheet(
             "Spotify",
-            container(waiting("Connecting to Spotify…".to_string(), None, access))
-                .width(Length::Fill)
-                .height(Length::Fixed(280.0))
-                .into(),
+            container(waiting(
+                tr("Connecting to Spotify…").to_string(),
+                None,
+                access,
+            ))
+            .width(Length::Fill)
+            .height(Length::Fixed(280.0))
+            .into(),
             access,
         ),
         SheetState::Ready => {
@@ -196,10 +197,10 @@ fn not_signed_in<'a>(access: UiAccessSettings) -> Element<'a, Message> {
     empty_state(
         IconKind::SpotifyWaves,
         SPOTIFY_GREEN,
-        "Spotify Is Not Connected",
-        "Sign in to Spotify in Settings to browse your playlists and start music from here.",
+        tr("Spotify Is Not Connected"),
+        tr("Sign in to Spotify in Settings to browse your playlists and start music from here."),
         Some((
-            "Open Spotify Settings",
+            tr("Open Spotify Settings"),
             Message::OpenAppSettings(IntegrationApp::Spotify),
         )),
         access,
@@ -211,10 +212,10 @@ fn offline<'a>(reason: &'a str, access: UiAccessSettings) -> Element<'a, Message
     empty_state(
         IconKind::Alert,
         theme::SYSTEM_ORANGE,
-        "Spotify Not Reachable",
+        tr("Spotify Not Reachable"),
         reason,
         Some((
-            "Open Spotify Settings",
+            tr("Open Spotify Settings"),
             Message::OpenAppSettings(IntegrationApp::Spotify),
         )),
         access,
@@ -252,7 +253,7 @@ fn browser<'a>(
     );
 
     let search = search_field(
-        "Search songs, artists or albums",
+        tr("Search songs, artists or albums"),
         typed,
         KeyboardTarget::SpotifySearch,
         access.keyboard,
@@ -273,7 +274,10 @@ fn browser<'a>(
         Browse::Library => scrolling(library(catalog, player, covers, access), list_height),
         Browse::Results { query, tracks } => scrolling(
             column![
-                section_title(format!("Results for “{}”", ellipsize(query, 40)), access),
+                section_title(
+                    trf!("Results for “{query}”", query = ellipsize(query, 40)),
+                    access
+                ),
                 track_list(tracks, player, covers, access),
             ]
             .spacing(space::M)
@@ -281,7 +285,10 @@ fn browser<'a>(
             list_height,
         ),
         Browse::Searching => container(waiting(
-            format!("Searching for “{}”…", ellipsize(typed.trim(), 40)),
+            trf!(
+                "Searching for “{query}”…",
+                query = ellipsize(typed.trim(), 40)
+            ),
             None,
             access,
         ))
@@ -291,11 +298,14 @@ fn browser<'a>(
         Browse::NoResults => container(
             container(
                 column![
-                    text(format!("No results for “{}”", ellipsize(typed.trim(), 40)))
-                        .size(access.px(type_scale::HEADLINE))
-                        .font(theme::FONT_SEMIBOLD)
-                        .color(theme::TEXT_PRIMARY),
-                    text("Check the spelling or try other words.")
+                    text(trf!(
+                        "No results for “{query}”",
+                        query = ellipsize(typed.trim(), 40)
+                    ))
+                    .size(access.px(type_scale::HEADLINE))
+                    .font(theme::FONT_SEMIBOLD)
+                    .color(theme::TEXT_PRIMARY),
+                    text(tr("Check the spelling or try other words."))
                         .size(access.px(type_scale::BODY))
                         .color(theme::TEXT_SECONDARY),
                 ]
@@ -356,7 +366,7 @@ fn library<'a>(
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
     let playlists: Element<'a, Message> = if catalog.playlists.is_empty() {
-        empty_group("No playlists yet", access)
+        empty_group(tr("No playlists yet"), access)
     } else {
         let mut grid = Column::new().spacing(PLAYLIST_GAP);
         for shelf in catalog.playlists.chunks(PLAYLIST_COLUMNS) {
@@ -369,16 +379,16 @@ fn library<'a>(
         grid.into()
     };
     let recent: Element<'a, Message> = if catalog.tracks.is_empty() {
-        empty_group("Nothing played recently", access)
+        empty_group(tr("Nothing played recently"), access)
     } else {
         track_list(&catalog.tracks, player, covers, access)
     };
 
     column![
-        section_title("Playlists".to_string(), access),
+        section_title(tr("Playlists").to_string(), access),
         playlists,
         Space::with_height(Length::Fixed(space::M)),
-        section_title("Recently Played".to_string(), access),
+        section_title(tr("Recently Played").to_string(), access),
         recent,
     ]
     .spacing(space::M)

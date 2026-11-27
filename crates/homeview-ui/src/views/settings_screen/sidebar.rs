@@ -1,6 +1,7 @@
 //! The left-hand column of Settings: the way back, search, and the list of panes.
 
 use homeview_core::accounts::IntegrationApp;
+use homeview_i18n::tr;
 use iced::widget::{button, column, container, row, text, Space};
 use iced::{Alignment, Color, Element, Length, Padding};
 
@@ -21,38 +22,40 @@ const HAIRLINE_INSET: f32 = 4.0 + space::M + BADGE + space::M;
 
 /// The system panes in the order they are listed, each with its icon, icon colour and the
 /// extra words that search should find it by.
-const SYSTEM_PANES: [(SettingsPane, IconKind, Color, &str); 5] = [
-    (
-        SettingsPane::General,
-        IconKind::Gear,
-        Color::from_rgb(0.557, 0.557, 0.576),
-        "about name version clock time 24-hour accessibility motion contrast text",
-    ),
-    (
-        SettingsPane::WifiNetwork,
-        IconKind::Wifi,
-        Color::from_rgb(0.039, 0.518, 1.0),
-        "wi-fi wifi ip address phone setup page port",
-    ),
-    (
-        SettingsPane::DisplayBrightness,
-        IconKind::SunBrightness,
-        Color::from_rgb(0.039, 0.518, 1.0),
-        "backlight dim idle screen",
-    ),
-    (
-        SettingsPane::SoundsChime,
-        IconKind::SpeakerWave,
-        Color::from_rgb(1.0, 0.176, 0.333),
-        "doorbell ring volume test",
-    ),
-    (
-        SettingsPane::ClimateSensors,
-        IconKind::Thermometer,
-        Color::from_rgb(1.0, 0.624, 0.039),
-        "temperature thermostat celsius fahrenheit unit",
-    ),
-];
+fn system_panes() -> [(SettingsPane, IconKind, Color, &'static str); 5] {
+    [
+        (
+            SettingsPane::General,
+            IconKind::Gear,
+            Color::from_rgb(0.557, 0.557, 0.576),
+            tr("about name version clock time 24-hour accessibility motion contrast text"),
+        ),
+        (
+            SettingsPane::WifiNetwork,
+            IconKind::Wifi,
+            Color::from_rgb(0.039, 0.518, 1.0),
+            tr("wi-fi wifi ip address phone setup page port"),
+        ),
+        (
+            SettingsPane::DisplayBrightness,
+            IconKind::SunBrightness,
+            Color::from_rgb(0.039, 0.518, 1.0),
+            tr("backlight dim idle screen"),
+        ),
+        (
+            SettingsPane::SoundsChime,
+            IconKind::SpeakerWave,
+            Color::from_rgb(1.0, 0.176, 0.333),
+            tr("doorbell ring volume test"),
+        ),
+        (
+            SettingsPane::ClimateSensors,
+            IconKind::Thermometer,
+            Color::from_rgb(1.0, 0.624, 0.039),
+            tr("temperature thermostat celsius fahrenheit unit"),
+        ),
+    ]
+}
 
 /// True when a row should stay in the list for what has been typed into search.
 fn matches_search(query: &str, title: &str, keywords: &str) -> bool {
@@ -70,7 +73,7 @@ pub(super) fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
         button(
             row![
                 icon(IconKind::ChevronLeft, 20.0, theme::SYSTEM_BLUE),
-                text("Home")
+                text(tr("Home"))
                     .size(access.px(type_scale::BODY))
                     .font(theme::FONT_SEMIBOLD)
                     .color(theme::SYSTEM_BLUE),
@@ -84,13 +87,13 @@ pub(super) fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
         !access.reduce_motion,
     );
 
-    let title = text("Settings")
+    let title = text(tr("Settings"))
         .size(access.px(type_scale::LARGE_TITLE))
         .font(theme::FONT_BOLD)
         .color(theme::TEXT_PRIMARY);
 
     let search = crate::views::search_field(
-        "Search",
+        tr("Search"),
         ctx.search,
         crate::views::keyboard::KeyboardTarget::SettingsSearch,
         access.keyboard,
@@ -101,7 +104,7 @@ pub(super) fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
         theme::settings_search_input,
     );
 
-    let system_rows: Vec<Element<'a, Message>> = SYSTEM_PANES
+    let system_rows: Vec<Element<'a, Message>> = system_panes()
         .into_iter()
         .filter(|(pane, _, _, keywords)| matches_search(ctx.search, pane.title(), keywords))
         .map(|(pane, glyph, tint, _)| {
@@ -158,7 +161,7 @@ pub(super) fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
     if system_rows.is_empty() && app_rows.is_empty() {
         list = list.push(
             container(
-                text("No Results")
+                text(tr("No Results"))
                     .size(access.px(type_scale::BODY))
                     .color(theme::IOS_GRAY),
             )
@@ -172,7 +175,7 @@ pub(super) fn view<'a>(ctx: Context<'a>) -> Element<'a, Message> {
     }
     if !app_rows.is_empty() {
         list = list.push(section(
-            Some("Integrations"),
+            Some(tr("Integrations")),
             row_list(app_rows, access),
             None,
             access,
@@ -326,7 +329,7 @@ fn status_mark<'a>(
     // On the blue of the selected row a white ring keeps the dot's colour readable.
     let ring = selected.then_some(Color::WHITE);
     match status {
-        AppStatus::NotSetUp => text("Set Up")
+        AppStatus::NotSetUp => text(tr("Set Up"))
             .size(access.px(type_scale::FOOTNOTE))
             .color(on_row(theme::IOS_GRAY, selected))
             .into(),
@@ -359,7 +362,7 @@ mod tests {
 
     #[test]
     fn every_system_pane_can_be_found_by_its_own_title() {
-        for (pane, _, _, keywords) in SYSTEM_PANES {
+        for (pane, _, _, keywords) in system_panes() {
             assert!(matches_search(pane.title(), pane.title(), keywords));
         }
     }

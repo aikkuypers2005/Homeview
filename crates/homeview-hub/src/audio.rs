@@ -806,6 +806,7 @@ impl Hub {
                     Ok(library) => {
                         let plan = match library.profile.product.as_str() {
                             "premium" => "Premium".to_string(),
+                            "free" => tr("Free").to_string(),
                             "" => tr("Unknown").to_string(),
                             other => {
                                 let mut chars = other.chars();
