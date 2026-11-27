@@ -1,6 +1,6 @@
 # Homeview
 
-<img src="assets/logo/homeview-180.png" width="96" alt="The Homeview logo: a house with a screen in it">
+<img src="assets/logo/homeview-180.png" width="96" alt="The Homeview logo: a white house with a chimney and three sliders on a glowing tile">
 
 A full-screen smart-home touch interface written in Rust (`iced` + `wgpu`), designed for a
 10.1" 1920×1200 touchscreen on a Raspberry Pi 4 and developed on Windows.
@@ -35,6 +35,8 @@ cargo run -p homeview-ui
 |---|---|
 | `--fullscreen` | Start full screen (kiosk). |
 | `--demo` | Show a sample home instead of connecting to real devices. Wi-Fi and Software Update show sample networks and versions and change nothing. Nothing is saved. |
+| `--setup` | Open the first-start Setup Assistant even if this display has already been set up. Add `--demo` to try it without saving anything. |
+| `--language <code>` | Use that language for this run without saving the choice (for example `--language nl`). Exits with an error if the code is unknown. |
 | `--osk` / `--no-osk` | Force the on-screen keyboard on or off. It is on by default on Linux, where the panel has no keyboard. |
 | `--start-screen weather\|settings` | Open on that screen. |
 | `--capture <file>` | Save one picture of the real screen after five seconds, and exit. |
@@ -45,6 +47,54 @@ cargo run -p homeview-ui
 
 Copy `config/homeview.example.toml` to `config/homeview.toml` to change the display size and
 first-run defaults.
+
+## First start
+
+A new display starts in the **Setup Assistant**, which walks through ten steps:
+
+1. **Hello** — greetings written in several languages over a slow glow; tap anywhere to begin.
+2. **Language** — choose a language under its own name (`English`, `Nederlands`, …); tapping one switches straight away.
+3. **Appearance** — choose a Text Size (**Default**, **Medium**, or **Large**) with live tile previews.
+4. **Choose a Wi-Fi Network** — join a network on the display or from a phone, or choose **Continue Without Wi-Fi** (which asks first).
+5. **Data & Privacy** — explains that everything stays on the display and which services it talks to (your devices, Open-Meteo, GitHub).
+6. **Where Is This Display?** — search for your city; sets the weather city, °C or °F, 12- or 24-hour clock, and (on the Pi) the time zone.
+7. **Name This Display** — pick a room (*Living Room*, *Kitchen*, *Hallway*, *Bedroom*, *Office*, or type another) so the display gets a name such as *Kitchen Homeview*.
+8. **Keep Your Display Up to Date** — choose whether **Automatic Updates** should install new versions at night (off unless switched on).
+9. **Add Your Devices** — searches for Philips Hue, WiZ, and Sonos, lets you set up any device family right away, or tap **Set Up Later in Settings**.
+10. **Welcome to Homeview** — confirms the display is ready; tap **Get Started** to open the Home Screen.
+
+Each choice is saved as it is made. If setup is interrupted before **Get Started**, the next
+start opens at **Hello** again with the choices made so far kept. Displays that were already
+set up before this version existed (an existing `config/preferences.json` without a saved setup
+flag) skip the assistant; pass `--setup` to open it anyway, or `--demo --setup` to try it
+without saving anything.
+
+**Settings → General → Erase All Content and Settings** signs every device family out (and tells
+the hub to forget their keys and IDs), returns all settings to a new display's defaults,
+switches back to English, and starts setup again from **Hello**. The Wi-Fi network is kept so
+the display stays reachable.
+
+## Languages
+
+Homeview includes **English** (`en`) and **Dutch** (`nl`). Switch anytime under **Settings →
+General → Language**, or start one run in another language with `--language <code>`.
+
+To add a new language without changing any Rust code:
+
+```powershell
+cargo run -p homeview-i18n --example new_language -- de Deutsch
+```
+
+Fill in the generated `lang/de.toml` file, then check for missing or unused texts with:
+
+```powershell
+cargo run -p homeview-i18n --example check
+```
+
+Languages written left-to-right in Latin, Greek, or Cyrillic letters work by adding a file in
+`lang/`. Other scripts need a matching typeface added to the app because the interface uses
+Inter, and right-to-left languages are not supported yet. See [`lang/README.md`](lang/README.md)
+for the file format and [`lang/GLOSSARY.md`](lang/GLOSSARY.md) for the shared Dutch terms.
 
 ## Setting up devices
 
@@ -197,32 +247,37 @@ cargo run -p homeview-ui -- --filmstrip target/film
 ```
 
 The smoke run captures all screens, cards, the doorbell, the on-screen keyboard, and the
-Larger Text, Increase Contrast and 1080p variants. Like the filmstrip and the benchmark it
-uses the sample home with fixed data, opens no network port and leaves saved settings alone.
+Text Size (Default, Medium, Large), Increase Contrast and 1080p variants. Like the filmstrip
+and the benchmark it uses the sample home with fixed data, opens no network port and leaves
+saved settings alone.
 
 `cargo run` builds with optimisation (see `[profile.dev]` in `Cargo.toml`), so the app runs
 at a realistic speed while developing. The first build takes a few minutes.
 
 The logo is drawn by the display from the numbers in
 [`crates/homeview-ui/src/widgets/logo.rs`](crates/homeview-ui/src/widgets/logo.rs);
-`scripts/make-logo.ps1` draws the same numbers into the files in `assets/logo` that the phone
-pages, the window and this page use. To look at the Wi-Fi phone page in a browser, run
-`cargo test -p homeview-system -- --ignored written_out` and open the files it writes to
-`target/phone_pages`.
+`scripts/make-logo.ps1` draws the same numbers from `assets/logo/source.png` into
+`assets/logo/homeview.svg` and `homeview-1024.png`, `-256.png`, `-180.png`, and `-32.png`
+(used by the phone pages, the window, and this page). Run `.\scripts\make-logo.ps1 -Compare`
+to check the drawn shape against `assets/logo/source.png`. To look at the Wi-Fi phone page in
+a browser, run `cargo test -p homeview-system -- --ignored written_out` and open the files it
+writes to `target/phone_pages`.
 
 Workspace layout:
 
 | Crate | Purpose |
 |---|---|
 | `homeview-core` | Models, events, the sample home, weather model, preferences, phone setup page. |
+| `homeview-i18n` | Language tables (`lang/*.toml`), plural and date formatting, and translation checks. |
 | `homeview-hub` | Runs the real devices: discovery, setup, and keeping the screen up to date. |
 | `homeview-system` | What reaches the computer itself: Wi-Fi, software updates, restarting, the Wi-Fi phone page. Its `examples/` hold the two tools for signing releases. |
 | `homeview-lighting`, `homeview-audio`, `homeview-cameras`, `homeview-climate` | Clients for Hue and WiZ; Sonos, Spotify and the chime; Eufy and RTSP; Open-Meteo and DS18B20. |
 | `homeview-ui` | The application. `src/motion` holds the springs, the stage that runs transitions, and the scrolling list; `src/compositor` holds the pictures and blur. |
 | `vendor/iced_wgpu` | The patched renderer (not a workspace member). |
 
-The interface uses the [Inter](https://rsms.me/inter/) typeface, bundled under the SIL Open
-Font License (`crates/homeview-ui/assets/fonts/Inter-LICENSE.txt`).
+The interface uses the [Inter](https://rsms.me/inter/) typeface (`crates/homeview-ui/assets/fonts/Inter-LICENSE.txt`),
+and the **Hello** greeting uses [Borel](https://github.com/RosaWagner/Borel) (`crates/homeview-ui/assets/fonts/Borel-LICENSE.txt`),
+both bundled under the SIL Open Font License.
 
 ## Deploying to a Raspberry Pi 4
 
@@ -250,16 +305,18 @@ Raspberry Pi OS 12 (Bookworm), which manages its network with NetworkManager, an
    sudo install -m 755 deploy/homeview-guard.sh /opt/homeview/homeview-guard.sh
    sudo chown -R pi:pi /opt/homeview
    ```
-3. Install the kiosk service, the backlight rule, and the two rules that let Homeview choose
-   the Wi-Fi network and restart or shut down the display:
+3. Install the kiosk service, the backlight rule, and the three rules that let Homeview choose
+   the Wi-Fi network, restart or shut down the display, and set the time zone during setup:
    ```bash
    sudo apt install cage ffmpeg
    sudo cp deploy/99-backlight.rules /etc/udev/rules.d/
-   sudo cp deploy/50-homeview-network.rules deploy/50-homeview-power.rules /etc/polkit-1/rules.d/
+   sudo cp deploy/50-homeview-network.rules deploy/50-homeview-power.rules deploy/50-homeview-time.rules /etc/polkit-1/rules.d/
    sudo systemctl restart polkit
    sudo cp deploy/homeview.service /etc/systemd/system/
    sudo systemctl enable --now homeview.service
    ```
+   `deploy/50-homeview-time.rules` allows Homeview to set the display's time zone when a city
+   is chosen during setup.
 4. Check the speed on the Pi itself, over SSH with the service stopped:
    ```bash
    cd /opt/homeview && cage -s -- ./homeview --fullscreen --bench /tmp/bench.txt; cat /tmp/bench.txt

@@ -4,7 +4,7 @@
 name = "Nederlands"
 code = "nl"
 decimal_mark = ","
-complete = false
+complete = true
 
 [dates]
 weekdays = [
