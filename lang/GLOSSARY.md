@@ -71,6 +71,8 @@ All Dutch translators must use the exact terms below so Homeview feels consisten
 | Open (network) | Open | `[context]` key `"wifi\|Open"` |
 | Open (action) | Openen | `[context]` key `"action\|Open"` |
 | Remove | Verwijder | |
+| Sign In | Log in | Verb: log in / inloggen |
+| sign-in | login | Noun: de Spotify-login (never "aanmelding") |
 | Sign Out | Log uit | |
 | Signed In As | Ingelogd als | |
 | Online | Online | |
@@ -134,6 +136,7 @@ All Dutch translators must use the exact terms below so Homeview feels consisten
 | Playlists | Afspeellijsten | |
 | Recently Played | Onlangs afgespeeld | |
 | Plays On | Speelt af op | |
+| client ID | Client ID | Written as Spotify writes it: je Spotify Client ID (never "client-ID") |
 | Search songs, artists or albums | Zoek nummers, artiesten of albums | |
 
 ---
@@ -145,6 +148,7 @@ All Dutch translators must use the exact terms below so Homeview feels consisten
 | Camera | Camera | |
 | Cameras | Camera's | |
 | Doorbell | Deurbel | |
+| helper | hulpprogramma | The Eufy helper = Het Eufy-hulpprogramma (never "helper") |
 | Front Door | Voordeur | |
 | Live | Live | |
 | Battery | Batterij | |
