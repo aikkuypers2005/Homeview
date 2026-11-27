@@ -21,21 +21,25 @@ use homeview_core::setup::{FoundDevice, LinkStatus, SetupState};
 use homeview_core::simulator::{build_initial_snapshot, spawn_simulator};
 use homeview_core::weather::{build_simulated_weather, build_simulated_weather_at, SavedLocation};
 use homeview_hub::{spawn_live_hub, HubPaths};
+use homeview_i18n::tr;
 use iced::keyboard;
 use iced::widget::{image, shader, stack, Space};
 use iced::{Element, Length, Subscription, Task, Theme};
 use tokio::sync::broadcast;
 
 mod script;
+mod setup;
 mod system;
 
 pub use script::ScriptKind;
+pub use setup::{Page, Room, SetupAssistant, SetupMessage, SetupStep, TimeZone};
+use setup::opens_something_else;
 pub use system::{SystemMessage, SystemUi};
 
 use crate::backlight::BacklightController;
 use crate::motion::overlay::{self, Edge};
 use crate::motion::stage::{Layer, LayerKey, Presentation, Stage};
-use crate::motion::tuning;
+use crate::motion::{clock, tuning};
 use crate::theme::UiAccessSettings;
 use crate::views;
 use crate::views::dashboard::WeatherAvailability;
@@ -68,6 +72,8 @@ pub enum ActiveModal {
     ConfirmPower(homeview_system::power::PowerAction),
     /// "A new version is ready: Update Now or Later".
     UpdatePrompt,
+    /// "Continue Without Wi-Fi?", asked by the Setup Assistant.
+    SetupSkipWifi,
 }
 
 // Names of the layers on the stage. A layer keeps its name for as long as it is on screen,
@@ -76,6 +82,7 @@ const HOME_LAYER: LayerKey = 1;
 const WEATHER_LAYER: LayerKey = 2;
 const SETTINGS_LAYER: LayerKey = 3;
 const DOORBELL_LAYER: LayerKey = 4;
+const SETUP_LAYER: LayerKey = 5;
 
 impl ActiveScreen {
     fn layer_key(self) -> LayerKey {
@@ -101,6 +108,7 @@ impl ActiveModal {
             Self::WifiPhone => Some(16),
             Self::ConfirmPower(_) => Some(17),
             Self::UpdatePrompt => Some(18),
+            Self::SetupSkipWifi => Some(19),
             // One name per light (FNV-1a of its id), kept clear of the fixed names above.
             Self::LightDetail(id) => Some(
                 id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
@@ -205,6 +213,16 @@ pub enum Message {
     OpenSonosFromSettings,
     OpenEufyFromSettings,
 
+    /// The Setup Assistant.
+    Setup(SetupMessage),
+    /// Settings > General > Language: speak this language from now on.
+    // Sent by the Language row in Settings, which arrives with that pane's next round.
+    #[allow(dead_code)]
+    SetLanguage(&'static str),
+    /// Erase All Content and Settings, once it has been confirmed: every device family
+    /// signed out, the settings of a new display, and the Setup Assistant from Hello.
+    EraseAllContent,
+
     CloseModal,
     DismissToast,
     /// A layer that was leaving (a card, an app, the doorbell) is out of sight.
@@ -246,6 +264,10 @@ pub struct RunFlags {
     pub script: Option<ScriptKind>,
     /// `--only TEXT`: the scripted run keeps just the transitions whose names contain TEXT.
     pub script_only: Option<String>,
+    /// `--setup`: show the Setup Assistant even on a display that has been set up.
+    pub setup: bool,
+    /// `--language CODE` was given; it wins over the language in the saved settings.
+    pub language_given: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -320,6 +342,12 @@ pub struct HomeviewApp {
     setup_done: Option<bool>,
     /// The chosen language code, exactly as loaded, kept here for the same reason.
     language: Option<String>,
+    /// The Setup Assistant, while it is on screen (and while it falls away after Get Started).
+    assistant: Option<SetupAssistant>,
+    /// Get Started was tapped: the assistant is leaving and takes no more taps.
+    assistant_leaving: bool,
+    /// The settings a display starts with when it has none, for Erase All Content and Settings.
+    new_display: PersistedPrefs,
     /// False until the weather service has reported its city list for the first time.
     weather_synced: bool,
     flags: RunFlags,
@@ -371,14 +399,31 @@ impl HomeviewApp {
             PersistedPrefs::default()
         };
         let mut prefs = persisted.system.clone();
+        // What a display with no settings file starts with: the config file's chime and
+        // dimming, everything else as it comes.
+        let mut first_run = SystemPreferences::default();
+        first_run.chime_enabled = cfg.audio.chime.enabled;
+        first_run.chime_volume_percent =
+            (cfg.audio.chime.volume.clamp(0.0, 1.0) * 100.0).round() as u8;
+        first_run.idle_dim_seconds = cfg.display.idle_dim_seconds;
+        let new_display = PersistedPrefs {
+            system: first_run.clone(),
+            ..PersistedPrefs::default()
+        };
         if !has_saved_prefs {
-            prefs.chime_enabled = cfg.audio.chime.enabled;
-            prefs.chime_volume_percent =
-                (cfg.audio.chime.volume.clamp(0.0, 1.0) * 100.0).round() as u8;
-            prefs.idle_dim_seconds = cfg.display.idle_dim_seconds;
+            prefs = first_run;
         }
         prefs.lan_ip = lan_ip.clone();
         prefs.portal_port = portal_port;
+
+        // The saved language, unless one was asked for on the command line.
+        if !flags.language_given {
+            if let Some(code) = &persisted.language {
+                if !homeview_i18n::set_language(code) {
+                    tracing::warn!("The saved language \"{code}\" is not known; using English");
+                }
+            }
+        }
 
         let graphics_in_force = crate::graphics::resolve(prefs.graphics);
         crate::graphics::apply(graphics_in_force);
@@ -483,6 +528,20 @@ impl HomeviewApp {
             spawn_live_hub(cfg, bus.clone(), cmd_rx, shared_accounts, paths, lan_ip);
         }
 
+        // The Setup Assistant: on a new display, on one whose setup was interrupted or erased,
+        // or when asked for with --setup. The sample home shows it only when asked.
+        let show_setup = if demo {
+            flags.setup
+        } else {
+            setup::needs_setup(prefs_path.exists(), persisted.setup_done, flags.setup)
+        };
+        let mut setup_done = persisted.setup_done;
+        if show_setup && !flags.setup {
+            // Marked as not finished at once, so a display that loses power half-way starts
+            // the assistant again, with what was already chosen kept.
+            setup_done = Some(false);
+        }
+
         let app = Self {
             bus,
             bus_rx,
@@ -524,8 +583,11 @@ impl HomeviewApp {
                 text_size: persisted.text_size,
                 ..UiAccessSettings::default()
             },
-            setup_done: persisted.setup_done,
+            setup_done,
             language: persisted.language.clone(),
+            assistant: show_setup.then(|| SetupAssistant::new(clock::now())),
+            assistant_leaving: false,
+            new_display,
             persisted,
             weather_synced: false,
             osk_enabled: flags.osk.unwrap_or(cfg!(target_os = "linux")) || flags.script.is_some(),
@@ -708,6 +770,16 @@ impl HomeviewApp {
                     KeyboardTarget::WifiName | KeyboardTarget::WifiPassword => {
                         matches!(self.active_modal, ActiveModal::WifiPassword)
                     }
+                    KeyboardTarget::SetupCity => {
+                        self.setup_page() == Some(Page::Step(SetupStep::Location))
+                    }
+                    KeyboardTarget::SetupRoom => {
+                        self.setup_page() == Some(Page::Step(SetupStep::Name))
+                            && self
+                                .assistant
+                                .as_ref()
+                                .is_some_and(|assistant| assistant.room == Some(Room::Other))
+                    }
                 };
             if !field_visible {
                 self.osk.target = None;
@@ -725,15 +797,20 @@ impl HomeviewApp {
     /// Opens the LAN pairing portal only while a setup screen is showing, and closes it
     /// (invalidating every code) as soon as the user leaves.
     fn sync_pairing_portal(&mut self) {
-        let desired = match (self.active_screen, self.settings_pane) {
-            // WiZ keeps its page after setup too: that is where lights are named.
-            (ActiveScreen::Settings, SettingsPane::App(app))
-                if !self.accounts.is_connected(app) || app == IntegrationApp::Wiz =>
-            {
-                Some(app)
-            }
+        let in_settings = match (self.active_screen, self.settings_pane) {
+            (ActiveScreen::Settings, SettingsPane::App(app)) => Some(app),
             _ => None,
         };
+        // A device family's own setup, opened from the Setup Assistant, needs it just as much.
+        let in_assistant = match self.setup_page() {
+            Some(Page::Device(app)) => Some(app),
+            Some(_) => None,
+            None => in_settings,
+        };
+        let desired = in_assistant.filter(|app| {
+            // WiZ keeps its page after setup too: that is where lights are named.
+            !self.accounts.is_connected(*app) || *app == IntegrationApp::Wiz
+        });
         if desired == self.pairing_target {
             return;
         }
@@ -856,7 +933,9 @@ impl HomeviewApp {
         self.weather_search_results.clear();
         self.weather_search_pending = query.trim().chars().count() >= 2;
         self.weather_search_query = query.clone();
-        self.weather_service.search_city(query, "en");
+        // Place names come back in the language the display speaks ("Nederland").
+        self.weather_service
+            .search_city(query, homeview_i18n::current().code);
     }
 
     /// Applies a key from the on-screen (or hardware) keyboard to the field being edited.
@@ -871,6 +950,12 @@ impl HomeviewApp {
             KeyboardTarget::DeviceName => self.prefs.device_name.clone(),
             KeyboardTarget::WifiName => self.sys.entry.name.clone(),
             KeyboardTarget::WifiPassword => self.sys.entry.password.clone(),
+            KeyboardTarget::SetupCity => self.weather_search_query.clone(),
+            KeyboardTarget::SetupRoom => self
+                .assistant
+                .as_ref()
+                .map(|assistant| assistant.typed_room.clone())
+                .unwrap_or_default(),
         };
         let before = text.clone();
         if views::keyboard::apply_key(&mut self.osk, &mut text, key) {
@@ -884,12 +969,19 @@ impl HomeviewApp {
                 KeyboardTarget::DeviceName => self.prefs.device_name = text,
                 KeyboardTarget::WifiName => self.sys.entry.name = text,
                 KeyboardTarget::WifiPassword => self.sys.entry.typed(text),
+                KeyboardTarget::SetupCity => self.set_weather_query(text),
+                KeyboardTarget::SetupRoom => self.type_room(text),
             }
         }
         Task::none()
     }
 
     fn handle_message(&mut self, message: Message) -> Task<Message> {
+        // While the Setup Assistant is on screen nothing else opens: no Settings, no apps, no
+        // cards from the Home Screen. A device family's own setup has links to those.
+        if self.setup_page().is_some() && opens_something_else(&message) {
+            return Task::none();
+        }
         match message {
             Message::NoOp => {}
             Message::WindowResized(size) => self.viewport = size,
@@ -903,6 +995,8 @@ impl HomeviewApp {
                     self.bus.send_command(HomeCommand::DismissDoorbell);
                 } else if !matches!(self.active_modal, ActiveModal::None) {
                     self.close_modal();
+                } else if self.setup_page().is_some() {
+                    return self.handle_setup_message(SetupMessage::Back);
                 } else if self.active_screen != ActiveScreen::Home {
                     self.confirm_sign_out = None;
                     self.weather_search_results.clear();
@@ -950,6 +1044,10 @@ impl HomeviewApp {
                     .retain(|screen| screen.layer_key() != key);
                 if key == DOORBELL_LAYER && self.active_doorbell.is_none() {
                     self.doorbell_shown = None;
+                }
+                if key == SETUP_LAYER && self.assistant_leaving {
+                    self.assistant = None;
+                    self.assistant_leaving = false;
                 }
             }
             Message::KeyboardGone => {
@@ -1291,6 +1389,17 @@ impl HomeviewApp {
                 self.active_screen = ActiveScreen::Home;
                 self.open_modal(ActiveModal::Cameras);
             }
+            Message::Setup(message) => return self.handle_setup_message(message),
+            Message::SetLanguage(code) => {
+                self.backlight.record_activity();
+                if homeview_i18n::set_language(code) {
+                    self.language = Some(code.to_string());
+                }
+            }
+            Message::EraseAllContent => {
+                self.backlight.record_activity();
+                self.erase_all_content();
+            }
             Message::CloseModal => {
                 self.backlight.record_activity();
                 if matches!(self.active_modal, ActiveModal::Cameras) {
@@ -1407,6 +1516,24 @@ impl HomeviewApp {
         "home_1080p",
         "weather_1080p",
         "keyboard_weather",
+        // The Setup Assistant
+        "setup_hello",
+        "setup_language",
+        "setup_appearance",
+        "setup_appearance_large",
+        "setup_wifi",
+        "setup_wifi_online",
+        "setup_wifi_without",
+        "setup_privacy",
+        "setup_location",
+        "setup_location_results",
+        "setup_location_chosen",
+        "setup_name",
+        "setup_updates",
+        "setup_devices_searching",
+        "setup_devices_found",
+        "setup_device_hue",
+        "setup_welcome",
     ];
 
     /// Puts the app into the state the current smoke stage wants to photograph.
@@ -1452,7 +1579,14 @@ impl HomeviewApp {
         self.osk_shown = None;
         self.sys.reset_for_pictures();
         self.prefs.device_name = SystemPreferences::default().device_name;
+        self.prefs.temp_unit = TempUnit::Celsius;
+        self.prefs.use_24h_time = true;
         self.prefs.lan_ip = "192.168.1.42".to_string();
+        self.assistant = None;
+        self.assistant_leaving = false;
+        self.weather_search_query.clear();
+        self.weather_search_results.clear();
+        self.weather_search_pending = false;
         self.osk = KeyboardState::default();
         self.osk_enabled = false;
         self.access = UiAccessSettings::default();
@@ -1862,6 +1996,7 @@ impl HomeviewApp {
                 // Leave time for the debounced search to answer.
                 self.smoke_test.wait_until_frame = self.frame_count + 45;
             }
+            setup_stage if setup_stage.starts_with("setup_") => self.picture_setup(setup_stage),
             _ => {}
         }
         // An integration's pane asks for its QR code when it opens; give it time to arrive.
@@ -2096,6 +2231,17 @@ impl HomeviewApp {
             }
         }
 
+        // The Setup Assistant covers everything but the cards it opens (a Wi-Fi password, a
+        // question) and the doorbell. Get Started lets it fall away the way an app closes.
+        if let Some(assistant) = &self.assistant {
+            stage = stage.layer(Layer {
+                key: SETUP_LAYER,
+                presentation: Presentation::App,
+                present: !self.assistant_leaving,
+                content: views::setup::view(self.setup_context(assistant, access)),
+            });
+        }
+
         let cards = self
             .modal_under
             .iter()
@@ -2146,16 +2292,25 @@ impl HomeviewApp {
             Some(target) => {
                 let (typed, placeholder) = match target {
                     KeyboardTarget::SpotifySearch => {
-                        (self.spotify_search.clone(), "Search Spotify")
+                        (self.spotify_search.clone(), tr("Search Spotify"))
                     }
                     KeyboardTarget::SettingsSearch => {
-                        (self.settings_search.clone(), "Search Settings")
+                        (self.settings_search.clone(), tr("Search Settings"))
                     }
-                    KeyboardTarget::WeatherCity => {
-                        (self.weather_search_query.clone(), "Search for a city")
+                    KeyboardTarget::WeatherCity | KeyboardTarget::SetupCity => {
+                        (self.weather_search_query.clone(), tr("Search for a city"))
                     }
-                    KeyboardTarget::DeviceName => (self.prefs.device_name.clone(), "Name"),
-                    KeyboardTarget::WifiName => (self.sys.entry.name.clone(), "Network Name"),
+                    KeyboardTarget::DeviceName => (self.prefs.device_name.clone(), tr("Name")),
+                    KeyboardTarget::WifiName => {
+                        (self.sys.entry.name.clone(), tr("Network Name"))
+                    }
+                    KeyboardTarget::SetupRoom => (
+                        self.assistant
+                            .as_ref()
+                            .map(|assistant| assistant.typed_room.clone())
+                            .unwrap_or_default(),
+                        tr("Room Name"),
+                    ),
                     // What is being typed is repeated above the keys; a password as dots.
                     KeyboardTarget::WifiPassword => (
                         views::keyboard::masked(
@@ -2163,7 +2318,7 @@ impl HomeviewApp {
                             self.sys.entry.shown,
                             self.sys.entry.reveal_last(),
                         ),
-                        "Password",
+                        tr("Password"),
                     ),
                 };
                 overlay::slide(
@@ -2299,6 +2454,7 @@ impl HomeviewApp {
                 Some(views::system_cards::confirm_power(*action, access))
             }
             ActiveModal::UpdatePrompt => views::system_cards::update_prompt(&self.sys, access),
+            ActiveModal::SetupSkipWifi => Some(views::setup::panes::skip_wifi_card(access)),
         }
     }
 

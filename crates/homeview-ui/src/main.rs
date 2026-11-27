@@ -85,6 +85,8 @@ fn main() -> iced::Result {
         start_screen,
         script,
         script_only: value_of("--only"),
+        setup: args.iter().any(|a| a == "--setup"),
+        language_given: args.iter().any(|a| a == "--language"),
         demo: args.iter().any(|a| a == "--demo"),
         capture: args
             .iter()
@@ -121,6 +123,8 @@ fn main() -> iced::Result {
         .font(include_bytes!("../assets/fonts/Inter-Regular.ttf").as_slice())
         .font(include_bytes!("../assets/fonts/Inter-SemiBold.ttf").as_slice())
         .font(include_bytes!("../assets/fonts/Inter-Bold.ttf").as_slice())
+        // Handwriting, for the greetings on Hello only.
+        .font(include_bytes!("../assets/fonts/Borel-Regular.ttf").as_slice())
         .default_font(theme::FONT_REGULAR)
         .antialiasing(smooth_edges)
         .window(window::Settings {

@@ -12,7 +12,7 @@ use homeview_core::models::DoorbellAlert;
 use iced::window::Screenshot;
 use iced::Task;
 
-use super::{HomeviewApp, Message};
+use super::{HomeviewApp, Message, Page, SetupMessage, SetupStep};
 use crate::motion::probe::{self, Pacing};
 use crate::motion::{clock, source};
 use crate::views::keyboard::{KeyPress, KeyboardTarget};
@@ -42,6 +42,11 @@ enum Act {
     DoorbellOut,
     /// Turns Reduce Motion on or off, then sends the message.
     Reduced(bool, Message),
+    /// Starts Hello's greetings again from the first stroke.
+    GreetFromStart,
+    /// Turns Reduce Motion off and pushes the Setup Assistant on to a page, whatever the
+    /// page showing.
+    SetupTo(Page),
 }
 
 struct Step {
@@ -51,6 +56,9 @@ struct Step {
     act: Act,
     /// Something done part-way through: after this many frames, this.
     then: Option<(u32, Act)>,
+    /// How many screen frames each picture frame stands for: 1 for the usual half-second
+    /// moves, more for something slower (a greeting takes over a second to write).
+    pace: u32,
 }
 
 fn steps() -> Vec<Step> {
@@ -59,7 +67,16 @@ fn steps() -> Vec<Step> {
         press,
         act: Act::Send(message),
         then: None,
+        pace: 1,
     };
+    let act = |name, act| Step {
+        name,
+        press: None,
+        act,
+        then: None,
+        pace: 1,
+    };
+    let setup = Message::Setup;
     vec![
         step(
             "open_spotify",
@@ -108,38 +125,50 @@ fn steps() -> Vec<Step> {
             }),
         ),
         step("banner_out", None, Message::DismissToast),
-        Step {
-            name: "doorbell_in",
-            press: None,
-            act: Act::DoorbellIn,
-            then: None,
-        },
-        Step {
-            name: "doorbell_out",
-            press: None,
-            act: Act::DoorbellOut,
-            then: None,
-        },
+        act("doorbell_in", Act::DoorbellIn),
+        act("doorbell_out", Act::DoorbellOut),
         // Changing one's mind: the card is sent back while it is still growing.
         Step {
             name: "open_sonos_then_close_early",
             press: Some("dock_sonos"),
             act: Act::Send(Message::OpenSonosModal),
             then: Some((6, Act::Send(Message::CloseModal))),
+            pace: 1,
         },
         Step {
             name: "reduce_motion_open_spotify",
             press: Some("dock_spotify"),
             act: Act::Reduced(true, Message::OpenSpotifyDrawer),
             then: None,
+            pace: 1,
         },
+        step("reduce_motion_close_spotify", None, Message::CloseModal),
+        // The Setup Assistant. Erasing opens it at Hello, as the button in Settings will (in
+        // the sample home erasing does nothing else).
+        act("setup_open", Act::Reduced(false, Message::EraseAllContent)),
         Step {
-            name: "reduce_motion_close_spotify",
+            name: "setup_greeting_written",
             press: None,
-            act: Act::Send(Message::CloseModal),
+            act: Act::GreetFromStart,
             then: None,
+            pace: 2,
         },
-    ]
+        step("setup_push_from_hello", None, setup(SetupMessage::Begin)),
+        step(
+            "setup_push_forward",
+            None,
+            setup(SetupMessage::ChooseLanguage("en")),
+        ),
+        step("setup_push_back", None, setup(SetupMessage::Back)),
+        act(
+            "setup_reduce_motion_push",
+            Act::Reduced(true, setup(SetupMessage::ChooseLanguage("en"))),
+        ),
+        act(
+            "setup_push_to_welcome",
+            Act::SetupTo(Page::Step(SetupStep::Welcome)),
+        ),
+        step("setup_get_started", None, setup(SetupMessage::GetStarted)),    ]
 }
 
 enum Phase {
@@ -223,6 +252,19 @@ impl HomeviewApp {
                 self.active_doorbell = None;
                 self.update(Message::NoOp)
             }
+            Act::GreetFromStart => {
+                if let Some(assistant) = self.assistant.as_mut() {
+                    assistant.hello_since = clock::now();
+                }
+                self.update(Message::NoOp)
+            }
+            Act::SetupTo(page) => {
+                self.access.reduce_motion = false;
+                if let Some(assistant) = self.assistant.as_mut() {
+                    assistant.forward(page);
+                }
+                self.update(Message::NoOp)
+            }
         }
     }
 
@@ -291,7 +333,8 @@ impl HomeviewApp {
             run.shot += 1;
             match FILM_FRAMES.get(run.shot) {
                 Some(next) => {
-                    clock::advance(f64::from(next - frame) / 60.0);
+                    let pace = run.steps[run.step].pace.max(1);
+                    clock::advance(f64::from((next - frame) * pace) / 60.0);
                     run.phase = Phase::Draw(DRAW_WAIT);
                 }
                 None => {

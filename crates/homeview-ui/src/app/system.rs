@@ -14,7 +14,9 @@ use homeview_system::update::{self, AutomaticUpdates, Channel};
 use homeview_system::wifi::{self, Secret, SetupNetwork, WifiStatus};
 use iced::widget::image;
 
-use super::{ActiveModal, ActiveScreen, HomeviewApp, Toast};
+use homeview_i18n::tr;
+
+use super::{ActiveModal, ActiveScreen, HomeviewApp, Page, SetupStep, TimeZone, Toast};
 use crate::views::keyboard::{KeyboardState, KeyboardTarget};
 use crate::views::settings_screen::SettingsPane;
 
@@ -253,11 +255,18 @@ impl HomeviewApp {
                 self.sys.updates = status;
                 self.sys.note_offer();
             }
-            SystemEvent::PowerFailed(error) => self.tell("That Did Not Work", error.to_string()),
-            // Nothing asks for a time zone yet; the Setup Assistant will show the outcome.
-            SystemEvent::TimeZoneSet(_) => {}
+            SystemEvent::PowerFailed(error) => self.tell(tr("That Did Not Work"), error.to_string()),
+            // Only the Setup Assistant asks for a time zone, and it shows how that went.
+            SystemEvent::TimeZoneSet(zone) => {
+                if let Some(assistant) = self.assistant.as_mut() {
+                    assistant.time_zone = Some(TimeZone::Set(zone));
+                }
+            }
             SystemEvent::TimeZoneFailed(error) => {
                 tracing::warn!("Could not set time zone: {error}");
+                if let Some(assistant) = self.assistant.as_mut() {
+                    assistant.time_zone = Some(TimeZone::Failed(error.to_string()));
+                }
             }
         }
     }
@@ -275,8 +284,9 @@ impl HomeviewApp {
     /// Once a second: keeps the Wi-Fi list fresh while it is showing, asks once about a new
     /// Stable version, and installs a waiting one in the night if that is switched on.
     pub(super) fn system_tick(&mut self) {
-        let on_wifi_pane = self.active_screen == ActiveScreen::Settings
-            && self.settings_pane == SettingsPane::WifiNetwork;
+        let on_wifi_pane = (self.active_screen == ActiveScreen::Settings
+            && self.settings_pane == SettingsPane::WifiNetwork)
+            || self.setup_page() == Some(Page::Step(SetupStep::Wifi));
         if on_wifi_pane
             && self.sys.joining.is_none()
             && self.sys.setup_network.is_none()
@@ -292,7 +302,9 @@ impl HomeviewApp {
             return;
         };
         let busy = self.sys.updates.installing.is_some() || self.sys.updates.restarting;
+        // Never during setup: the question waits for the Home Screen.
         let at_rest = self.active_screen == ActiveScreen::Home
+            && self.assistant.is_none()
             && matches!(self.active_modal, ActiveModal::None)
             && self.active_doorbell.is_none()
             && !self.backlight.is_dimmed();
@@ -428,8 +440,8 @@ impl HomeviewApp {
                 self.close_modal();
                 if self.is_demo() {
                     self.tell(
-                        "Sample Home",
-                        "The sample home has nothing to restart or switch off.".to_string(),
+                        tr("Sample Home"),
+                        tr("The sample home has nothing to restart or switch off.").to_string(),
                     );
                 } else {
                     self.save_prefs_if_changed();
@@ -441,7 +453,7 @@ impl HomeviewApp {
     }
 
     /// Opens the on-screen keyboard on `target`, where the on-screen keyboard is in use.
-    fn type_into(&mut self, target: KeyboardTarget) {
+    pub(super) fn type_into(&mut self, target: KeyboardTarget) {
         if self.osk_enabled {
             self.osk = KeyboardState {
                 target: Some(target),

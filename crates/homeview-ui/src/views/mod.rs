@@ -5,6 +5,7 @@ pub mod keyboard;
 pub mod light_modal;
 pub mod lights_overview_modal;
 pub mod settings_screen;
+pub mod setup;
 pub mod sonos_modal;
 pub mod spotify_sheet;
 pub mod system_cards;
