@@ -108,7 +108,7 @@ impl SavedLocation {
     pub fn default_amsterdam() -> Self {
         Self {
             name: "Amsterdam".into(),
-            region_or_country: "Netherlands".into(),
+            region_or_country: tr("Netherlands").into(),
             latitude: 52.3676,
             longitude: 4.9041,
             is_current_location: true,
@@ -122,7 +122,7 @@ impl SavedLocation {
             Self::default_amsterdam(),
             Self {
                 name: "Rotterdam".into(),
-                region_or_country: "Netherlands".into(),
+                region_or_country: tr("Netherlands").into(),
                 latitude: 51.9244,
                 longitude: 4.4777,
                 is_current_location: false,
@@ -131,7 +131,7 @@ impl SavedLocation {
             },
             Self {
                 name: "Cupertino".into(),
-                region_or_country: "United States".into(),
+                region_or_country: tr("United States").into(),
                 latitude: 37.3230,
                 longitude: -122.0322,
                 is_current_location: false,
@@ -140,7 +140,7 @@ impl SavedLocation {
             },
             Self {
                 name: "London".into(),
-                region_or_country: "United Kingdom".into(),
+                region_or_country: tr("United Kingdom").into(),
                 latitude: 51.5072,
                 longitude: -0.1276,
                 is_current_location: false,
@@ -149,7 +149,7 @@ impl SavedLocation {
             },
             Self {
                 name: "Tokyo".into(),
-                region_or_country: "Japan".into(),
+                region_or_country: tr("Japan").into(),
                 latitude: 35.6762,
                 longitude: 139.6503,
                 is_current_location: false,
@@ -667,5 +667,24 @@ mod tests {
         let json = serde_json::to_string(&original).expect("serialize SavedLocation");
         let restored: SavedLocation = serde_json::from_str(&json).expect("parse SavedLocation");
         assert_eq!(restored, original);
+    }
+
+    #[test]
+    fn preset_country_names_follow_active_language() {
+        homeview_i18n::with_language("en", || {
+            let presets = SavedLocation::default_presets();
+            assert_eq!(presets[0].region_or_country, "Netherlands");
+            assert_eq!(presets[2].region_or_country, "United States");
+            assert_eq!(presets[3].region_or_country, "United Kingdom");
+            assert_eq!(presets[4].region_or_country, "Japan");
+        });
+
+        homeview_i18n::with_language("nl", || {
+            let presets = SavedLocation::default_presets();
+            assert_eq!(presets[0].region_or_country, "Nederland");
+            assert_eq!(presets[2].region_or_country, "Verenigde Staten");
+            assert_eq!(presets[3].region_or_country, "Verenigd Koninkrijk");
+            assert_eq!(presets[4].region_or_country, "Japan");
+        });
     }
 }
