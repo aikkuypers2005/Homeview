@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 
 use tokio::process::Command;
 
@@ -67,6 +68,8 @@ pub enum TimeZoneError {
     Unknown,
     #[error("Homeview is not allowed to change the time zone. Install deploy/50-homeview-time.rules on the Raspberry Pi.")]
     NotAllowed,
+    #[error("The system did not answer in time, so the time zone was not changed. Try again.")]
+    TimedOut,
     #[error("The time zone could not be changed: {0}")]
     Other(String),
 }
@@ -126,12 +129,43 @@ pub async fn set_time_zone(name: &str) -> Result<(), TimeZoneError> {
     if !cfg!(target_os = "linux") {
         return Err(TimeZoneError::NotOnThisComputer);
     }
-    let output = Command::new("timedatectl")
-        .arg("set-timezone")
-        .arg(name)
+    run_time_zone_tool(
+        "timedatectl",
+        &time_zone_arguments(name),
+        TIME_ZONE_TIME_LIMIT,
+    )
+    .await
+}
+
+/// How long `timedatectl` may take before it is stopped and the attempt counts as failed.
+const TIME_ZONE_TIME_LIMIT: Duration = Duration::from_secs(10);
+
+/// What `timedatectl` is given. The name is an argument of its own, never part of a line a
+/// shell reads. `--no-ask-password` makes it refuse at once when the permission file is
+/// missing, instead of waiting for a password nobody can type.
+fn time_zone_arguments(name: &str) -> [&str; 3] {
+    ["--no-ask-password", "set-timezone", name]
+}
+
+/// Runs `program` with `arguments`, stopping it after `limit`. The system task does one thing
+/// at a time, so a tool that hangs here would hold up Wi-Fi and updates behind it.
+async fn run_time_zone_tool(
+    program: &str,
+    arguments: &[&str],
+    limit: Duration,
+) -> Result<(), TimeZoneError> {
+    let child = Command::new(program)
+        .args(arguments)
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        // Dropped when the time is up, which ends the program rather than leaving it running.
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|err| TimeZoneError::Other(err.to_string()))?;
+    let output = tokio::time::timeout(limit, child.wait_with_output())
         .await
+        .map_err(|_| TimeZoneError::TimedOut)?
         .map_err(|err| TimeZoneError::Other(err.to_string()))?;
     if output.status.success() {
         Ok(())
@@ -230,6 +264,73 @@ mod tests {
             explain_time_zone_error("Failed to connect to bus: No such file\nmore"),
             TimeZoneError::Other("Failed to connect to bus: No such file".to_string())
         );
+        // What timedatectl says with --no-ask-password when the permission file is missing.
+        assert_eq!(
+            explain_time_zone_error(
+                "Failed to set time zone: Interactive authentication required."
+            ),
+            TimeZoneError::NotAllowed
+        );
+    }
+
+    #[test]
+    fn timedatectl_never_asks_for_a_password_and_gets_the_name_as_its_own_argument() {
+        assert_eq!(
+            time_zone_arguments("America/Argentina/Buenos_Aires"),
+            [
+                "--no-ask-password",
+                "set-timezone",
+                "America/Argentina/Buenos_Aires"
+            ]
+        );
+        assert!(TIME_ZONE_TIME_LIMIT <= Duration::from_secs(10));
+    }
+
+    /// A command that takes about five seconds, on this computer's own shell.
+    fn slow_command() -> (&'static str, Vec<&'static str>) {
+        if cfg!(windows) {
+            ("ping", vec!["-n", "6", "127.0.0.1"])
+        } else {
+            ("sleep", vec!["5"])
+        }
+    }
+
+    /// A command that prints a refusal and fails, as timedatectl does.
+    fn refusing_command() -> (&'static str, Vec<&'static str>) {
+        if cfg!(windows) {
+            ("cmd", vec!["/C", "echo Access denied 1>&2 & exit 1"])
+        } else {
+            ("sh", vec!["-c", "echo 'Access denied' >&2; exit 1"])
+        }
+    }
+
+    #[tokio::test]
+    async fn a_time_zone_tool_that_hangs_is_stopped_when_its_time_is_up() {
+        let (program, arguments) = slow_command();
+        let started = std::time::Instant::now();
+        let result = run_time_zone_tool(program, &arguments, Duration::from_millis(300)).await;
+        assert_eq!(result, Err(TimeZoneError::TimedOut));
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "gave up only after {:?}",
+            started.elapsed()
+        );
+        assert!(TimeZoneError::TimedOut
+            .to_string()
+            .contains("did not answer in time"));
+    }
+
+    #[tokio::test]
+    async fn a_time_zone_tool_that_refuses_or_is_missing_is_explained() {
+        let (program, arguments) = refusing_command();
+        assert_eq!(
+            run_time_zone_tool(program, &arguments, Duration::from_secs(10)).await,
+            Err(TimeZoneError::NotAllowed)
+        );
+        assert!(matches!(
+            run_time_zone_tool("homeview-no-such-program", &[], Duration::from_secs(10)).await,
+            Err(TimeZoneError::Other(_))
+        ));
     }
 
     #[cfg(not(target_os = "linux"))]

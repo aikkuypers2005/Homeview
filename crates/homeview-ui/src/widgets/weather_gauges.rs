@@ -14,7 +14,7 @@ use iced::{Color, Font, Point, Rectangle, Renderer, Size, Theme};
 use crate::theme;
 use crate::widgets::cached::Cached;
 
-/// Smallest label size drawn inside a gauge, before the Larger Text multiplier.
+/// Smallest label size drawn inside a gauge, before the Text Size multiplier.
 const MIN_LABEL: f32 = 13.0;
 
 /// Maps a Celsius temperature onto the cold-to-hot forecast gradient.
@@ -378,7 +378,7 @@ pub struct WindCompassGauge {
     pub wind_kph: f32,
     /// Meteorological direction: where the wind comes **from**, in degrees.
     pub direction_deg: u16,
-    /// Larger Text multiplier.
+    /// The Text Size multiplier.
     pub text_scale: f32,
 }
 
@@ -517,7 +517,7 @@ impl<Message> canvas::Program<Message> for WindCompassGauge {
 pub struct PressureDialGauge {
     pub pressure_hpa: f32,
     pub trend: PressureTrend,
-    /// Larger Text multiplier.
+    /// The Text Size multiplier.
     pub text_scale: f32,
 }
 
