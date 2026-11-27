@@ -844,16 +844,8 @@ impl HomeviewApp {
 
     fn current_prefs(&self) -> PersistedPrefs {
         // Until the weather service has reported, keep the city list that was loaded from disk.
-        let (weather_cities, active_city) = setup::cities_to_save(
-            self.weather_expected.as_ref(),
-            self.weather_synced.then(|| {
-                (
-                    &self.snapshot.weather.saved_locations,
-                    &self.snapshot.weather.location.name,
-                )
-            }),
-            (&self.persisted.weather_cities, &self.persisted.active_city),
-        );
+        let (weather_cities, active_city) = self.weather_to_save();
+
         PersistedPrefs {
             system: self.prefs.clone(),
             reduce_motion: self.access.reduce_motion,
@@ -1070,7 +1062,10 @@ impl HomeviewApp {
                 }
             }
             Message::Home(event) => self.apply_home_event(event),
-            Message::BusLagged => self.bus.send_command(HomeCommand::RequestSnapshot),
+            Message::BusLagged => {
+                self.bus.send_command(HomeCommand::RequestSnapshot);
+                self.weather_after_lost_events();
+            }
             Message::UserActivity => self.backlight.record_activity(),
             Message::System(message) => self.handle_system_message(message),
             Message::WakeScreen => self.backlight.wake_immediately(),
