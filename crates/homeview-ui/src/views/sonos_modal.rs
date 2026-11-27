@@ -8,6 +8,7 @@ use homeview_core::models::{
     AudioSourceKind, HomeStateSnapshot, SonosState, TransportAction, TransportState,
 };
 use homeview_core::setup::LinkStatus;
+use homeview_i18n::{tr, trf};
 use iced::font::Weight;
 use iced::widget::{button, canvas, column, container, image, row, text, Space};
 use iced::{
@@ -105,7 +106,7 @@ fn player_state_from<'a>(
             },
             Some(LinkStatus::Online) => PlayerState::Unreachable {
                 app: IntegrationApp::Sonos,
-                reason: "The speaker is not answering.",
+                reason: tr("The speaker is not answering."),
             },
             Some(LinkStatus::Connecting | LinkStatus::NotSetUp) | None => PlayerState::Connecting,
         }
@@ -359,7 +360,7 @@ pub(super) fn round_button<'a>(
 
 /// The Done button that closes a sheet.
 pub(super) fn done_button<'a>(access: UiAccessSettings) -> Element<'a, Message> {
-    Capsule::new("Done").view(Some(Message::CloseModal), access)
+    Capsule::new(tr("Done")).view(Some(Message::CloseModal), access)
 }
 
 /// The top row of a sheet: an optional leading element, a title over an optional subtitle
@@ -519,13 +520,15 @@ pub fn view<'a>(
     let player = &snapshot.sonos;
     let state = player_state(snapshot, accounts);
     match state {
-        PlayerState::NotSetUp => status_sheet("Now Playing", not_set_up(access), access),
-        PlayerState::Connecting => status_sheet("Now Playing", connecting(player, access), access),
+        PlayerState::NotSetUp => status_sheet(tr("Now Playing"), not_set_up(access), access),
+        PlayerState::Connecting => {
+            status_sheet(tr("Now Playing"), connecting(player, access), access)
+        }
         PlayerState::Unreachable { app, reason } => {
-            status_sheet("Now Playing", unreachable(app, reason, access), access)
+            status_sheet(tr("Now Playing"), unreachable(app, reason, access), access)
         }
         PlayerState::NoActiveDevice => {
-            status_sheet("Now Playing", no_active_device(access), access)
+            status_sheet(tr("Now Playing"), no_active_device(access), access)
         }
         PlayerState::Idle | PlayerState::Tv | PlayerState::Track => modal_sheet_frame(
             player_sheet(
@@ -546,11 +549,10 @@ fn not_set_up<'a>(access: UiAccessSettings) -> Element<'a, Message> {
     empty_state(
         IconKind::HomePod,
         theme::TEXT_SECONDARY,
-        "No Speaker Yet",
-        "Connect a Sonos speaker or a Spotify account in Settings to see what is playing \
-         and control it from here.",
+        tr("No Speaker Yet"),
+        tr("Connect a Sonos speaker or a Spotify account in Settings to see what is playing and control it from here."),
         Some((
-            "Open Sonos Settings",
+            tr("Open Sonos Settings"),
             Message::OpenAppSettings(IntegrationApp::Sonos),
         )),
         access,
@@ -560,9 +562,12 @@ fn not_set_up<'a>(access: UiAccessSettings) -> Element<'a, Message> {
 /// The speaker or Spotify has been set up and has not answered yet: a spinner.
 fn connecting<'a>(player: &SonosState, access: UiAccessSettings) -> Element<'a, Message> {
     let label = if player.speaker_name.is_empty() {
-        "Connecting…".to_string()
+        tr("Connecting…").to_string()
     } else {
-        format!("Connecting to {}…", ellipsize(&player.speaker_name, 32))
+        trf!(
+            "Connecting to {speaker}…",
+            speaker = ellipsize(&player.speaker_name, 32)
+        )
     };
     container(waiting(label, None, access))
         .width(Length::Fill)
@@ -577,9 +582,9 @@ fn unreachable<'a>(
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
     let (title, label) = if app == IntegrationApp::Sonos {
-        ("Speaker Not Reachable", "Open Sonos Settings")
+        (tr("Speaker Not Reachable"), tr("Open Sonos Settings"))
     } else {
-        ("Spotify Not Reachable", "Open Spotify Settings")
+        (tr("Spotify Not Reachable"), tr("Open Spotify Settings"))
     };
     empty_state(
         IconKind::Alert,
@@ -596,10 +601,9 @@ fn no_active_device<'a>(access: UiAccessSettings) -> Element<'a, Message> {
     empty_state(
         IconKind::MusicNote,
         SPOTIFY_GREEN,
-        "Nothing Playing",
-        "No Spotify device is active. Open Spotify on a phone, computer or speaker and what \
-         it plays shows up here.",
-        Some(("Browse Spotify", Message::OpenSpotifyDrawer)),
+        tr("Nothing Playing"),
+        tr("No Spotify device is active. Open Spotify on a phone, computer or speaker and what it plays shows up here."),
+        Some((tr("Browse Spotify"), Message::OpenSpotifyDrawer)),
         access,
     )
 }
@@ -614,7 +618,7 @@ fn player_sheet<'a>(
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
     let speaker = if player.speaker_name.is_empty() {
-        "Speaker"
+        tr("Speaker")
     } else {
         &player.speaker_name
     };
@@ -686,7 +690,7 @@ fn browse_spotify_button<'a>(look: CapsuleLook, access: UiAccessSettings) -> Ele
     Capsule {
         glyph: Some(IconKind::SpotifyWaves),
         look,
-        ..Capsule::new("Browse Spotify")
+        ..Capsule::new(tr("Browse Spotify"))
     }
     .view(Some(Message::OpenSpotifyDrawer), access)
 }
@@ -739,7 +743,7 @@ fn track_details<'a>(player: &'a SonosState, access: UiAccessSettings) -> Elemen
 /// Beside the cover while the speaker is on its TV input: no track, no transport, only volume.
 fn tv_details<'a>(player: &'a SonosState, access: UiAccessSettings) -> Element<'a, Message> {
     column![
-        headline("TV", "The speaker is on its TV input.", access),
+        headline(tr("TV"), tr("The speaker is on its TV input."), access),
         Space::with_height(Length::Fill),
         volume_row(player, access),
     ]
@@ -755,12 +759,15 @@ fn idle_details<'a>(
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
     let hint = if can_browse {
-        format!("Choose something to play on {}.", ellipsize(speaker, 28))
+        trf!(
+            "Choose something to play on {speaker}.",
+            speaker = ellipsize(speaker, 28)
+        )
     } else {
-        "Music started from another app shows up here.".to_string()
+        tr("Music started from another app shows up here.").to_string()
     };
     let mut details = column![
-        headline("Nothing Playing", &hint, access),
+        headline(tr("Nothing Playing"), &hint, access),
         Space::with_height(Length::Fill),
     ];
     if can_browse {
@@ -852,7 +859,7 @@ fn volume_row<'a>(player: &'a SonosState, access: UiAccessSettings) -> Element<'
         (IconKind::SpeakerLow, RoundLook::Quiet)
     };
     let level = if player.muted {
-        "Muted".to_string()
+        tr("Muted").to_string()
     } else {
         format!("{}%", player.volume)
     };
@@ -882,7 +889,7 @@ fn volume_row<'a>(player: &'a SonosState, access: UiAccessSettings) -> Element<'
             .size(access.px(type_scale::BODY))
             .font(theme::FONT_SEMIBOLD)
             .color(theme::TEXT_SECONDARY)
-            .width(Length::Fixed(64.0))
+            .width(Length::Fixed(access.px(88.0)))
             .align_x(Alignment::End),
     ]
     .spacing(space::L)

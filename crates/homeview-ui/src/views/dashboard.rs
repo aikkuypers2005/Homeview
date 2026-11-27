@@ -5,6 +5,7 @@ use homeview_core::models::{
     TransportState,
 };
 use homeview_core::weather::{SolarEventKind, WeatherCondition, WeatherReport};
+use homeview_i18n::{date, tr, trf, trn, DatePattern};
 use iced::widget::canvas::{self, Path, Stroke};
 use iced::widget::{button, column, container, row, stack, text, Canvas, Space};
 use iced::{mouse, Alignment, Background, Color, Element, Length, Padding, Point, Rectangle};
@@ -120,12 +121,12 @@ fn now_playing_label(sonos: &SonosState) -> Option<String> {
     let what = if sonos.has_track() {
         shortened(&sonos.track_title, PILL_TITLE_CHARS)
     } else if sonos.source == AudioSourceKind::TvArc && sonos.transport == TransportState::Playing {
-        "TV".to_string()
+        tr("TV").to_string()
     } else {
-        return Some("Not Playing".to_string());
+        return Some(tr("Not Playing").to_string());
     };
     Some(if sonos.muted {
-        format!("{what} · Muted")
+        trf!("{what} · Muted", what = what)
     } else {
         format!("{what} · {}%", sonos.volume)
     })
@@ -146,7 +147,7 @@ fn top_header<'a>(
         now.format("%-I:%M").to_string()
     };
     let meridiem = (!use_24h_time).then(|| now.format("%p").to_string());
-    let date_str = now.format("%A %-d %B").to_string();
+    let date_str = date(DatePattern::WeekdayDayMonth, now.naive_local());
 
     let mut clock = row![text(time_str)
         .size(access.px(64.0))
@@ -171,7 +172,7 @@ fn top_header<'a>(
     }
 
     let heading = column![
-        text("Home")
+        text(tr("Home"))
             .size(access.px(type_scale::HEADLINE))
             .font(theme::FONT_BOLD)
             .color(Color::WHITE),
@@ -190,7 +191,7 @@ fn top_header<'a>(
     if demo {
         bar = bar.push(
             container(
-                text("Sample Home")
+                text(tr("Sample Home"))
                     .size(access.px(type_scale::CAPTION))
                     .font(theme::FONT_SEMIBOLD)
                     .color(theme::TEXT_SECONDARY),
@@ -249,9 +250,8 @@ fn top_header<'a>(
                 theme::TEXT_SECONDARY
             },
             match lights_on {
-                0 => "Lights Off".to_string(),
-                1 => "1 Light On".to_string(),
-                n => format!("{n} Lights On"),
+                0 => tr("Lights Off").to_string(),
+                n => trn!(n, "{n} Light On", "{n} Lights On"),
             },
             Message::OpenLightsOverview,
         ));
@@ -283,7 +283,7 @@ fn weather_placeholder_card<'a>(
     let content: Element<'a, Message> = if state == WeatherAvailability::Loading {
         column![
             spinner(36.0, Color::WHITE, !access.reduce_motion),
-            text("Getting the Forecast")
+            text(tr("Getting the Forecast"))
                 .size(access.px(type_scale::HEADLINE))
                 .font(theme::FONT_SEMIBOLD)
                 .color(Color::WHITE),
@@ -294,15 +294,14 @@ fn weather_placeholder_card<'a>(
     } else {
         column![
             icon(IconKind::WeatherCloudy, 64.0, secondary),
-            text("Weather Unavailable")
+            text(tr("Weather Unavailable"))
                 .size(access.px(type_scale::TITLE - 4.0))
                 .font(theme::FONT_BOLD)
                 .color(Color::WHITE),
             container(
-                text(
-                    "The weather service could not be reached. Homeview tries again every \
-                     half minute and shows the forecast as soon as it answers."
-                )
+                text(tr(
+                    "The weather service could not be reached. Homeview tries again every half minute and shows the forecast as soon as it answers."
+                ))
                 .size(access.px(type_scale::BODY))
                 .color(secondary)
                 .width(Length::Fill)
@@ -376,10 +375,10 @@ fn weather_card<'a>(
                 .size(access.px(type_scale::HEADLINE))
                 .font(theme::FONT_SEMIBOLD)
                 .color(Color::WHITE),
-            text(format!(
-                "H:{}  L:{}",
-                unit.whole(weather.high_c),
-                unit.whole(weather.low_c)
+            text(trf!(
+                "H:{high}  L:{low}",
+                high = unit.whole(weather.high_c),
+                low = unit.whole(weather.low_c)
             ))
             .size(access.px(type_scale::BODY))
             .font(theme::FONT_SEMIBOLD)
@@ -398,9 +397,14 @@ fn weather_card<'a>(
             None => weather_condition_icon(item.condition, item.is_day, 32.0),
         };
         let value = match item.solar_event {
-            Some(SolarEventKind::Sunrise) => "Sunrise".to_string(),
-            Some(SolarEventKind::Sunset) => "Sunset".to_string(),
+            Some(SolarEventKind::Sunrise) => tr("Sunrise").to_string(),
+            Some(SolarEventKind::Sunset) => tr("Sunset").to_string(),
             None => unit.whole(item.temp_c),
+        };
+        let value_size = if item.solar_event.is_some() {
+            access.px(14.0).min(17.5)
+        } else {
+            access.px(18.0)
         };
         hourly = hourly.push(
             column![
@@ -410,7 +414,7 @@ fn weather_card<'a>(
                     .color(secondary),
                 glyph,
                 text(value)
-                    .size(access.px(18.0))
+                    .size(value_size)
                     .font(theme::FONT_SEMIBOLD)
                     .color(Color::WHITE),
             ]
@@ -443,7 +447,7 @@ fn weather_card<'a>(
                         .size(access.px(18.0))
                         .font(theme::FONT_SEMIBOLD)
                         .color(Color::WHITE)
-                        .width(Length::Fixed(access.px(76.0))),
+                        .width(Length::Fixed(access.px(94.0))),
                     row![weather_condition_icon(day.condition, true, 28.0), chance]
                         .spacing(space::S)
                         .align_y(Alignment::Center)
@@ -526,9 +530,9 @@ fn outside_comparison(room_c: f32, outside_c: f32, unit: TempUnit) -> String {
     // screen adds up.
     let difference = (unit.convert(room_c) - unit.convert(outside_c).round()).round() as i32;
     match difference {
-        0 => "The same as outside".to_string(),
-        d if d > 0 => format!("{d}° warmer than outside"),
-        d => format!("{}° cooler than outside", -d),
+        0 => tr("The same as outside").to_string(),
+        d if d > 0 => trf!("{degrees}° warmer than outside", degrees = d),
+        d => trf!("{degrees}° cooler than outside", degrees = -d),
     }
 }
 
@@ -642,9 +646,9 @@ fn room_card<'a>(
 
     let outside_tiles = outside.map(|weather| {
         row![
-            fact_tile("OUTSIDE", unit.whole(weather.current_temp_c), access),
-            fact_tile("FEELS LIKE", unit.whole(weather.feels_like_c), access),
-            fact_tile("HUMIDITY", format!("{}%", weather.humidity_pct), access),
+            fact_tile(tr("OUTSIDE"), unit.whole(weather.current_temp_c), access),
+            fact_tile(tr("FEELS LIKE"), unit.whole(weather.feels_like_c), access),
+            fact_tile(tr("HUMIDITY"), format!("{}%", weather.humidity_pct), access),
         ]
         .spacing(space::L)
         .width(Length::Fill)
@@ -660,7 +664,7 @@ fn room_card<'a>(
                 .color(theme::TEXT_PRIMARY),
             Space::with_width(Length::Fill),
             icon(IconKind::Thermometer, 18.0, cool_blue),
-            text(format!("Updated {}", sensor.updated_at))
+            text(trf!("Updated {time}", time = sensor.updated_at))
                 .size(access.px(type_scale::BODY))
                 .font(theme::FONT_SEMIBOLD)
                 .color(theme::TEXT_SECONDARY),
@@ -690,21 +694,21 @@ fn room_card<'a>(
         let history: Element<'a, Message> = match history_bounds(&climate.history_24h) {
             Some((low, high)) if climate.history_24h.len() >= 3 => column![
                 row![
-                    text("LAST 24 HOURS")
+                    text(tr("LAST 24 HOURS"))
                         .size(access.px(type_scale::CAPTION))
                         .font(theme::FONT_SEMIBOLD)
                         .color(theme::TEXT_SECONDARY),
                     Space::with_width(Length::Fill),
-                    text(format!(
-                        "Low {}  ·  High {}",
-                        unit.format_degree_only(
+                    text(trf!(
+                        "Low {low}  ·  High {high}",
+                        low = unit.format_degree_only(
                             climate
                                 .history_24h
                                 .iter()
                                 .copied()
                                 .fold(f32::INFINITY, f32::min)
                         ),
-                        unit.format_degree_only(
+                        high = unit.format_degree_only(
                             climate
                                 .history_24h
                                 .iter()
@@ -727,10 +731,12 @@ fn room_card<'a>(
             ]
             .spacing(space::M)
             .into(),
-            _ => text("The temperature over the day is drawn here once a few readings are in.")
-                .size(access.px(type_scale::FOOTNOTE))
-                .color(theme::TEXT_TERTIARY)
-                .into(),
+            _ => text(tr(
+                "The temperature over the day is drawn here once a few readings are in.",
+            ))
+            .size(access.px(type_scale::FOOTNOTE))
+            .color(theme::TEXT_TERTIARY)
+            .into(),
         };
 
         content = content
@@ -744,7 +750,7 @@ fn room_card<'a>(
             )
             .push(history);
     } else {
-        let header = text("Room")
+        let header = text(tr("Room"))
             .size(access.px(type_scale::HEADLINE))
             .font(theme::FONT_SEMIBOLD)
             .color(theme::TEXT_PRIMARY);
@@ -765,24 +771,19 @@ fn room_card<'a>(
                     },
                     ..container::Style::default()
                 }),
-            text("No Room Sensor")
+            text(tr("No Room Sensor"))
                 .size(access.px(type_scale::TITLE - 4.0))
                 .font(theme::FONT_BOLD)
                 .color(theme::TEXT_PRIMARY),
-            // Two short lines: wrapped lines are not centred one by one.
-            column![
-                text("Connect a temperature sensor to this display")
-                    .size(access.px(type_scale::BODY))
-                    .color(theme::TEXT_SECONDARY),
-                text("and the room temperature appears here.")
-                    .size(access.px(type_scale::BODY))
-                    .color(theme::TEXT_SECONDARY),
-            ]
-            .spacing(2)
+            text(tr(
+                "Connect a temperature sensor to this display\nand the room temperature appears here."
+            ))
+            .size(access.px(type_scale::BODY))
+            .color(theme::TEXT_SECONDARY)
             .align_x(Alignment::Center),
             pressable(
                 button(
-                    text("Climate Settings")
+                    text(tr("Climate Settings"))
                         .size(access.px(type_scale::BODY))
                         .font(theme::FONT_SEMIBOLD),
                 )
@@ -835,7 +836,7 @@ fn climate_card<'a>(
     let indoor = unit.format_with_unit(climate.primary_indoor_celsius());
 
     let header = row![
-        text("Climate")
+        text(tr("Climate"))
             .size(access.px(type_scale::HEADLINE))
             .font(theme::FONT_SEMIBOLD)
             .color(theme::TEXT_PRIMARY),
@@ -852,13 +853,13 @@ fn climate_card<'a>(
             accent,
         ),
         text(if is_off {
-            "Off".to_string()
+            tr("Off").to_string()
         } else if climate.api_pending_sync {
-            "Sending…".to_string()
+            tr("Sending…").to_string()
         } else if heating {
-            format!("Heating · {indoor}")
+            trf!("Heating · {temp}", temp = indoor)
         } else {
-            format!("At temperature · {indoor}")
+            trf!("At temperature · {temp}", temp = indoor)
         })
         .size(access.px(type_scale::BODY))
         .font(theme::FONT_SEMIBOLD)
@@ -873,18 +874,18 @@ fn climate_card<'a>(
     let current = climate.primary_indoor_celsius();
     let (min_c, max_c) = (climate.min_celsius, climate.max_celsius);
     let status_label = if is_off {
-        "SYSTEM OFF"
+        tr("SYSTEM OFF")
     } else if heating {
-        "HEATING TO"
+        tr("HEATING TO")
     } else {
-        "HOLDING AT"
+        tr("HOLDING AT")
     };
     let target_text = if is_off {
-        "Off".to_string()
+        tr("Off").to_string()
     } else {
         unit.format_degree_only(target)
     };
-    let now_text = format!("Now {indoor}");
+    let now_text = trf!("Now {temp}", temp = indoor);
 
     // Sensors that are reporting: the one on this display first, then the thermostat's own.
     let mut readings: Vec<(String, String)> = Vec::new();
@@ -1090,6 +1091,7 @@ fn bottom_dock<'a>(update_waiting: bool, access: UiAccessSettings) -> Element<'a
                      icon_kind: IconKind,
                      label: &'static str,
                      fg: Color,
+                     has_badge: bool,
                      msg: Message|
      -> Element<'a, Message> {
         // What each button opens grows out of the button.
@@ -1107,14 +1109,14 @@ fn bottom_dock<'a>(update_waiting: bool, access: UiAccessSettings) -> Element<'a
                         ]
                         .spacing(10)
                         .align_y(Alignment::Center)
-                        .push_maybe((update_waiting && label == "Settings").then(badge_dot)),
+                        .push_maybe(has_badge.then(badge_dot)),
                     )
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .center_x(Length::Fill)
                     .center_y(Length::Fill),
                 )
-                .width(Length::Fixed(access.px(156.0)))
+                .width(Length::Fixed(access.px(176.0)))
                 .height(Length::Fixed(64.0))
                 .padding(0)
                 .style(theme::dock_app_button(bg))
@@ -1131,6 +1133,7 @@ fn bottom_dock<'a>(update_waiting: bool, access: UiAccessSettings) -> Element<'a
             IconKind::SpotifyWaves,
             "Spotify",
             Color::from_rgb8(10, 18, 12),
+            false,
             Message::OpenSpotifyDrawer,
         ),
         dock_item(
@@ -1139,6 +1142,7 @@ fn bottom_dock<'a>(update_waiting: bool, access: UiAccessSettings) -> Element<'a
             IconKind::HomePod,
             "Sonos",
             Color::WHITE,
+            false,
             Message::OpenSonosModal,
         ),
         dock_item(
@@ -1147,14 +1151,16 @@ fn bottom_dock<'a>(update_waiting: bool, access: UiAccessSettings) -> Element<'a
             IconKind::Video,
             "Eufy",
             Color::WHITE,
+            false,
             Message::OpenCameras,
         ),
         dock_item(
             "dock_settings",
             Color::from_rgb8(99, 99, 102),
             IconKind::Gear,
-            "Settings",
+            tr("Settings"),
             Color::WHITE,
+            update_waiting,
             Message::OpenSettings,
         ),
     ]
