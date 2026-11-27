@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context};
 use homeview_core::models::{ColorMode, LightBackend, LightChange, LightDevice};
-use homeview_i18n::{tr, trf};
+use homeview_i18n::{tr, tr_as, trf};
 use serde_json::{json, Map, Value};
 
 /// Philips' cloud endpoint that lists the bridges seen from this internet connection.
@@ -15,6 +15,11 @@ pub const HUE_DISCOVERY_URL: &str = "https://discovery.meethue.com/";
 
 /// Room name given to lights that are not assigned to any room on the bridge.
 pub const UNASSIGNED_ROOM: &str = "Other";
+
+/// Translated heading for lights that are not assigned to any room on the bridge.
+pub fn unassigned_room() -> &'static str {
+    tr("Other")
+}
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(4);
 const DEFAULT_KELVIN: u16 = 2700;
@@ -452,7 +457,7 @@ impl HueBridgeClient {
                 .and_then(|o| room_of.get(o))
                 .or_else(|| room_of.get(rid))
                 .copied()
-                .unwrap_or(UNASSIGNED_ROOM);
+                .unwrap_or_else(|| unassigned_room());
 
             let brightness = light["dimming"]["brightness"]
                 .as_f64()
@@ -545,18 +550,32 @@ impl HueBridgeClient {
     }
 
     async fn get_resource(&self, kind: &str) -> anyhow::Result<Vec<Value>> {
+        let label = resource_label(kind);
         let response = self
             .http
             .get(format!("{}/clip/v2/resource/{kind}", self.base_url))
             .header(APP_KEY_HEADER, &self.app_key)
             .send()
             .await
-            .with_context(|| trf!("Hue {kind} request failed", kind = kind))?;
-        let mut reply = read_clip_reply(response, kind).await?;
+            .with_context(|| trf!("Hue {kind} request failed", kind = label))?;
+        let mut reply = read_clip_reply(response, label).await?;
         match reply.get_mut("data").map(Value::take) {
             Some(Value::Array(items)) => Ok(items),
-            _ => bail!("{}", trf!("Hue {kind} reply has no data list", kind = kind)),
+            _ => bail!(
+                "{}",
+                trf!("Hue {kind} reply has no data list", kind = label)
+            ),
         }
+    }
+}
+
+fn resource_label(kind: &str) -> &str {
+    match kind {
+        "light" => tr_as("hue_resource", "light"),
+        "room" => tr_as("hue_resource", "room"),
+        "device" => tr_as("hue_resource", "device"),
+        "zigbee_connectivity" => tr_as("hue_resource", "zigbee_connectivity"),
+        other => other,
     }
 }
 
@@ -750,5 +769,18 @@ mod tests {
             device_type("Küchen/Wall Panel number twenty-two"),
             "homeview#KchenWall Panel num"
         );
+    }
+
+    #[test]
+    fn unassigned_room_and_resource_labels_follow_the_active_language() {
+        homeview_i18n::with_language("en", || {
+            assert_eq!(unassigned_room(), "Other");
+            assert_eq!(resource_label("zigbee_connectivity"), "zigbee_connectivity");
+        });
+        homeview_i18n::with_language("nl", || {
+            assert_eq!(unassigned_room(), "Overige");
+            assert_eq!(resource_label("zigbee_connectivity"), "Zigbee-verbinding");
+            assert_eq!(resource_label("light"), "lamp");
+        });
     }
 }

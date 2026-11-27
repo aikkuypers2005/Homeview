@@ -2,6 +2,10 @@
 
 [context]
 "wifi|Open" = "Open"
+"hue_resource|light" = "lamp"
+"hue_resource|room" = "kamer"
+"hue_resource|device" = "apparaat"
+"hue_resource|zigbee_connectivity" = "Zigbee-verbinding"
 
 [plural]
 "{n} light" = { one = "{n} lamp", other = "{n} lampen" }
@@ -55,6 +59,7 @@
 "Spotify cannot see a speaker to play on. Start any song on the speaker from the Spotify app once, then try again." = "Spotify ziet geen speaker om op af te spelen. Start eenmaal een nummer op de speaker vanuit de Spotify-app en probeer het opnieuw."
 "The speaker did not answer. {reason}" = "De speaker reageerde niet. {reason}"
 "Volume did not change" = "Volume niet gewijzigd"
+"Free" = "Gratis"
 "Unknown" = "Onbekend"
 "Search did not work" = "Zoeken is niet gelukt"
 
@@ -151,6 +156,7 @@
 "bridge refused the link request: {description}" = "bridge weigerde het koppelverzoek: {description}"
 "unexpected reply to the link request" = "onverwacht antwoord op het koppelverzoek"
 "Hue light" = "Hue-lamp"
+"Other" = "Overige"
 "not a Hue light id: {id}" = "geen geldige Hue-lamp-ID: {id}"
 "Hue light update request failed" = "bijwerken van Hue-lamp mislukt"
 "light update" = "lampupdate"
@@ -168,6 +174,7 @@
 "failed to serialize WiZ probe" = "voorbereiden van WiZ-zoekbericht mislukt"
 "failed sending WiZ discovery probe" = "verzenden van WiZ-zoekbericht mislukt"
 "WiZ bulb {addr} sent a state without on/off" = "WiZ-lamp {addr} stuurde een status zonder aan/uit"
+"failed to serialize WiZ setPilot payload" = "voorbereiden van WiZ setPilot-payload mislukt"
 "failed to serialize WiZ setPilot params" = "voorbereiden van WiZ-opdracht mislukt"
 "WiZ bulb {addr} did not accept the change" = "WiZ-lamp {addr} accepteerde de wijziging niet"
 "WiZ Light" = "WiZ-lamp"

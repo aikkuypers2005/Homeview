@@ -478,7 +478,7 @@ impl Hub {
                         mac: bulb.mac.clone(),
                         ip,
                         name: wiz::default_bulb_name(&bulb.mac),
-                        room: homeview_lighting::hue::UNASSIGNED_ROOM.to_string(),
+                        room: homeview_lighting::hue::unassigned_room().to_string(),
                         module_name: bulb.module_name.clone(),
                     }),
                 }

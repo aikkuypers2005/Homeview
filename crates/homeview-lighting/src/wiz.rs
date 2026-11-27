@@ -69,7 +69,7 @@ pub fn encode_set_pilot(params: WizSetPilotParams) -> anyhow::Result<Vec<u8>> {
         method: "setPilot",
         params,
     })
-    .context("failed to serialize WiZ setPilot payload")
+    .context(tr("failed to serialize WiZ setPilot payload"))
 }
 
 /// Maps a change to `setPilot` params, within the ranges WiZ bulbs accept.
