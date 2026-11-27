@@ -158,7 +158,7 @@ mod tests {
     }
 
     #[test]
-    fn a_word_too_wide_made_forany_line_gets_one_of_its_own() {
+    fn a_word_too_wide_for_any_line_gets_one_of_its_own() {
         let lines = break_lines("a Wi-Fi-netwerkinstellingen b", 50.0, measure);
         assert_eq!(lines, vec!["a", "Wi-Fi-netwerkinstellingen", "b"]);
     }

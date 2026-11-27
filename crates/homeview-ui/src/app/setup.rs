@@ -605,10 +605,10 @@ impl HomeviewApp {
                 Refetch::Weather => {
                     // The built-in cities carry their countries' names; they are made again
                     // in the new language. A list of the owner's own is only fetched again.
-                    if self.cities_are_built_in() {
-                        let shown = self
-                            .weather_synced
-                            .then(|| self.snapshot.weather.location.name.clone());
+                    let (cities, shown) = self.weather_to_save();
+                    if cities.is_empty() || lists_the_cities(&[], &cities) {
+                        // The city shown is the one a list just given asks for (none after
+                        // Erase: a new display's first city), else the one showing now.
                         self.replace_weather_cities(Vec::new(), shown);
                     } else {
                         self.weather_service.refresh();
@@ -619,9 +619,9 @@ impl HomeviewApp {
         }
     }
 
-    /// The display still has the built-in list of cities.
-    fn cities_are_built_in(&self) -> bool {
-        let (cities, _) = cities_to_save(
+    /// The weather cities and the city shown, as they would be saved now.
+    pub(super) fn weather_to_save(&self) -> (Vec<SavedLocation>, Option<String>) {
+        cities_to_save(
             self.weather_expected.as_ref(),
             self.weather_synced.then(|| {
                 (
@@ -630,8 +630,14 @@ impl HomeviewApp {
                 )
             }),
             (&self.persisted.weather_cities, &self.persisted.active_city),
-        );
-        cities.is_empty() || lists_the_cities(&[], &cities)
+        )
+    }
+
+    /// The event bus dropped events: the weather report answering a new city list may be
+    /// among them, so the list is no longer waited for, and the weather is asked again.
+    pub(super) fn weather_after_lost_events(&mut self) {
+        self.weather_expected = None;
+        self.weather_service.refresh();
     }
 
     /// Gives the weather service a new list of cities, and remembers it until the service
@@ -1217,6 +1223,20 @@ mod tests {
         assert_eq!(name_in_new_language(None), None);
     }
 
+    #[test]
+    fn an_erased_display_starts_on_a_new_displays_city_not_the_one_showing_before() {
+        let presets = SavedLocation::default_presets();
+        let showing = "London".to_string();
+        let loaded = (&presets, &Some(showing.clone()));
+        // Erasing has just asked for a new display's list: no city named, so the first.
+        let expected = (Vec::new(), None);
+        let (cities, shown) = cities_to_save(Some(&expected), Some((&presets, &showing)), loaded);
+        assert!(cities.is_empty());
+        assert_eq!(shown, None, "not London, which was showing before");
+        // With nothing pending, the city showing now is kept.
+        let (_, shown) = cities_to_save(None, Some((&presets, &showing)), loaded);
+        assert_eq!(shown.as_deref(), Some("London"));
+    }
     #[test]
     fn the_built_in_cities_are_told_apart_from_a_chosen_one() {
         assert!(lists_the_cities(&[], &SavedLocation::default_presets()));
