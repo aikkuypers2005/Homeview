@@ -145,6 +145,7 @@ wait_and_verify_capture "$ROOTFS/var/lib/homeview/ci-capture.png" "$ARTIFACTS/ho
 # which is a separate tmpfs invisible to the host).
 run_in_container /usr/local/bin/homeos-report.sh --output /var/lib/homeview/sample-homeos-report.txt
 cp "$ROOTFS/var/lib/homeview/sample-homeos-report.txt" "$ARTIFACTS/homeos-report.txt"
+chmod a+r "$ARTIFACTS/homeos-report.txt"
 grep -q "=== 1. Raspberry Pi, Bootloader, Power & Temperature ===" "$ARTIFACTS/homeos-report.txt"
 grep -q "=== 3. Homeview Graphics Choice, Service Status, Permissions & Data Folder ===" "$ARTIFACTS/homeos-report.txt"
 grep -q "=== 11. Kernel Warnings, Errors & Exception Traces ===" "$ARTIFACTS/homeos-report.txt"
@@ -171,7 +172,13 @@ run_in_container systemctl daemon-reload
 run_in_container systemctl restart homeview.service
 wait_and_verify_capture "$ROOTFS/var/lib/homeview/ci-capture-pi4-limits.png" "$ARTIFACTS/homeview-capture-pi4-limits.png"
 
+run_in_container journalctl --sync || true
+sleep 1
 run_in_container journalctl -u homeview.service --no-pager > "$WORK_DIR/homeview-pi4.log"
-grep -q "Granted wgpu device limits (pi4 test limits): max_texture_dimension_2d=4096" "$WORK_DIR/homeview-pi4.log"
+if ! grep -q "Granted wgpu device limits (pi4 test limits): max_texture_dimension_2d=4096" "$WORK_DIR/homeview-pi4.log"; then
+    echo "=== Missing pi4 limits log in homeview.service journal ===" >&2
+    tail -n 100 "$WORK_DIR/homeview-pi4.log" >&2 || true
+    exit 1
+fi
 
 echo "Container test succeeded! Artifacts saved to $ARTIFACTS"

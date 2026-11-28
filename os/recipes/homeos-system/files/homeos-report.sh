@@ -406,6 +406,7 @@ case "$output_mode" in
     file)
         mkdir -p "$(dirname "$output_file")"
         cp "$tmp_report" "${output_file}.tmp"
+        chmod 0644 "${output_file}.tmp"
         sync
         mv -f "${output_file}.tmp" "$output_file"
         sync

@@ -158,6 +158,13 @@ jobs:
             artifacts/HomeOS-${{ steps.stage.outputs.image_tag }}.img.xz
             artifacts/HomeOS-${{ steps.stage.outputs.image_tag }}.img.xz.sha256
 
+      - name: Ensure artifacts are readable for upload
+        if: always()
+        run: |
+          if [ -d artifacts ]; then
+            sudo chown -R "$(id -u):$(id -g)" artifacts
+          fi
+
       - name: Upload package list, boot configs, container capture, QEMU logs, and sample report
         if: always()
         uses: actions/upload-artifact@v4
