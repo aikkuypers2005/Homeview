@@ -44,7 +44,7 @@ if ! id -u homeview >/dev/null 2>&1; then
         --create-home \
         --home-dir /var/lib/homeview \
         --shell /usr/sbin/nologin \
-        --groups video,render,input,audio \
+        --groups video,render,input,audio,tty \
         homeview
 fi
 passwd -l homeview
@@ -65,8 +65,9 @@ install -D -m 0644 "${FILES_DIR}/bootstrapping.toml" /etc/rugix/bootstrapping.to
 install -D -m 0644 "${FILES_DIR}/state.toml" /etc/rugix/state.toml
 install -D -m 0644 "${FILES_DIR}/state-homeos.toml" /etc/rugix/state/homeos.toml
 
-# Install journald, NetworkManager, and SSH config drop-ins.
+# Install journald, sysctl, NetworkManager, and SSH config drop-ins.
 install -D -m 0644 "${FILES_DIR}/journald-homeos.conf" /etc/systemd/journald.conf.d/homeos.conf
+install -D -m 0644 "${FILES_DIR}/sysctl-homeos.conf" /etc/sysctl.d/90-homeos.conf
 install -D -m 0644 "${FILES_DIR}/nm-homeos.conf" /etc/NetworkManager/conf.d/homeos.conf
 install -D -m 0644 "${FILES_DIR}/sshd-homeos.conf" /etc/ssh/sshd_config.d/90-homeos.conf
 

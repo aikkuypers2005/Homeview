@@ -53,12 +53,14 @@ read_dt_string() {
 }
 
 homeos_ver="$(cat /etc/homeos-version 2>/dev/null || echo 'unknown')"
+up_secs="$(awk '{print $1}' /proc/uptime 2>/dev/null || echo 'unknown')"
 
 {
     echo "================================================================"
     echo "HomeOS Start-up Report"
     echo "Build: $homeos_ver"
     echo "Generated: $(date -u '+%Y-%m-%d %H:%M:%S UTC' 2>/dev/null || date)"
+    echo "Time since start: ${up_secs}s"
     echo "================================================================"
     echo
 
@@ -226,9 +228,14 @@ homeos_ver="$(cat /etc/homeos-version 2>/dev/null || echo 'unknown')"
         cstatus="$(cat "$conn/status" 2>/dev/null || echo 'unknown')"
         cenabled="$(cat "$conn/enabled" 2>/dev/null || echo 'unknown')"
         echo "Connector $cname: status=$cstatus, enabled=$cenabled"
-        if [ -r "$conn/modes" ] && [ -s "$conn/modes" ]; then
-            echo "  Available modes:"
-            head -n 20 "$conn/modes" | sed 's/^/    /'
+        if [ -r "$conn/modes" ]; then
+            modes_data="$(head -n 20 "$conn/modes" 2>/dev/null || true)"
+            if [ -n "$modes_data" ]; then
+                echo "  Available modes:"
+                printf '%s\n' "$modes_data" | sed 's/^/    /'
+            else
+                echo "  Available modes: none"
+            fi
         else
             echo "  Available modes: none"
         fi
@@ -249,10 +256,15 @@ homeos_ver="$(cat /etc/homeos-version 2>/dev/null || echo 'unknown')"
     echo
 
     echo "=== 5. Touch & Other Input Devices ==="
-    if [ -r /proc/bus/input/devices ] && [ -s /proc/bus/input/devices ]; then
-        grep -E '^(I:|N:|P:|H:)' /proc/bus/input/devices | sed 's/^/  /'
+    if [ -r /proc/bus/input/devices ]; then
+        input_devs="$(grep -E '^(I:|N:|P:|H:)' /proc/bus/input/devices 2>/dev/null || true)"
+        if [ -n "$input_devs" ]; then
+            printf '%s\n' "$input_devs" | sed 's/^/  /'
+        else
+            echo "No input devices found in /proc/bus/input/devices."
+        fi
     else
-        echo "No input devices found in /proc/bus/input/devices."
+        echo "No input devices found (/proc/bus/input/devices unreadable)."
     fi
     if [ -d /dev/input/by-id ]; then
         echo "Input links (/dev/input/by-id):"
@@ -264,9 +276,14 @@ homeos_ver="$(cat /etc/homeos-version 2>/dev/null || echo 'unknown')"
     if command -v aplay >/dev/null 2>&1; then
         aplay -l 2>&1 | sed 's/^/  /' || true
     fi
-    if [ -r /proc/asound/cards ] && [ -s /proc/asound/cards ]; then
-        echo "ALSA cards (/proc/asound/cards):"
-        sed 's/^/  /' /proc/asound/cards
+    if [ -r /proc/asound/cards ]; then
+        asound_cards="$(cat /proc/asound/cards 2>/dev/null || true)"
+        if printf '%s' "$asound_cards" | grep -q '[^[:space:]]' && ! printf '%s' "$asound_cards" | grep -q 'no soundcards'; then
+            echo "ALSA cards (/proc/asound/cards):"
+            printf '%s\n' "$asound_cards" | sed 's/^/  /'
+        else
+            echo "No ALSA sound cards detected."
+        fi
     else
         echo "No ALSA sound cards detected."
     fi
@@ -350,12 +367,18 @@ homeos_ver="$(cat /etc/homeos-version 2>/dev/null || echo 'unknown')"
     fi
     echo
 
-    echo "=== 11. Kernel Warnings & Errors (last 80 lines) ==="
+    echo "=== 11. Kernel Warnings, Errors & Exception Traces ==="
     k_errs="$(journalctl -k -b -p warning --no-pager -n 80 2>/dev/null || true)"
     if [ -n "$k_errs" ]; then
         printf '%s\n' "$k_errs"
     else
-        echo "(none or unavailable in container)"
+        echo "(no kernel warnings/errors, or unavailable in container)"
+    fi
+    k_exc="$(journalctl -k -b --no-pager 2>/dev/null | grep -A 18 -E 'unhandled exception|undefined instruction|Code:' | tail -n 80 || true)"
+    if [ -n "$k_exc" ]; then
+        echo
+        echo "Unhandled user-space exception traces (debug.exception-trace):"
+        printf '%s\n' "$k_exc"
     fi
     echo
 

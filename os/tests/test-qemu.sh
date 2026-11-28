@@ -158,6 +158,7 @@ run_qemu_boot() {
     fi
 }
 
+echo "Boot 1 formats the ~3.5 GiB data partition (mkfs.ext4) and runs first-boot ldconfig under QEMU TCG, which typically takes 4-6 minutes."
 run_qemu_boot 1 420
 
 # Verify Rugix Ctrl laid out partitions 6 (system-b) and 7 (data) on first boot

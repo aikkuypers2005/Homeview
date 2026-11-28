@@ -293,8 +293,9 @@ Raspberry Pi OS 12 (Bookworm), which manages its network with NetworkManager, an
    curl -L -o homeview.gz https://github.com/<you>/<name>/releases/latest/download/homeview-aarch64.gz
    gunzip homeview.gz
    ```
-   Or build it on your computer (`.cargo/config.toml` tunes the build for the Pi 4's
-   processor) and copy `target/aarch64-unknown-linux-gnu/release/homeview` over:
+   Or build it on your computer (`.cargo/config.toml` builds for plain 64-bit ARM so
+   one binary runs on both Raspberry Pi 4 and Pi 5, since Pi 4 lacks the optional
+   crypto instructions) and copy `target/aarch64-unknown-linux-gnu/release/homeview` over:
    ```bash
    cross build --release -p homeview-ui --target aarch64-unknown-linux-gnu
    ```

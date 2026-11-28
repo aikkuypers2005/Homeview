@@ -116,7 +116,8 @@ def check_one_boot_partition(
     )
 
     overlays = run(["mdir", "-b", "-i", target, "::/overlays"]).stdout
-    assert "w1-gpio.dtbo" in overlays, f"Missing overlays/w1-gpio.dtbo on {slot_name}"
+    for dtbo in ("w1-gpio.dtbo", "disable-bt.dtbo", "disable-bt-pi5.dtbo"):
+        assert dtbo in overlays, f"Missing overlays/{dtbo} on {slot_name}"
 
     config_txt = mtype(target, "config.txt").decode()
     for line in (
@@ -127,6 +128,7 @@ def check_one_boot_partition(
         "dtoverlay=vc4-kms-v3d",
         "dtparam=audio=on",
         "dtoverlay=w1-gpio",
+        "dtoverlay=disable-bt",
         "enable_uart=0",
     ):
         assert line in config_txt, f"{slot_name}/config.txt missing '{line}':\n{config_txt}"
@@ -311,6 +313,7 @@ def check_rootfs(rootfs: Path, repo_root: Path, artifact_dir: Path) -> None:
         assert persist_dir in state_homeos, f"Missing persisted directory {persist_dir}"
 
     assert "Storage=volatile" in (rootfs / "etc/systemd/journald.conf.d/homeos.conf").read_text()
+    assert "debug.exception-trace = 1" in (rootfs / "etc/sysctl.d/90-homeos.conf").read_text()
 
     # Verify login prompts and package installer timers are masked, and SSH is disabled.
     for masked in (

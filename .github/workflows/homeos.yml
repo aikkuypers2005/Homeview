@@ -5,6 +5,8 @@ on:
     branches: ["homeos"]
     paths:
       - "os/**"
+      - ".cargo/config.toml"
+      - "crates/**"
       - ".github/workflows/homeos.yml"
   workflow_dispatch:
     inputs:
@@ -70,6 +72,20 @@ jobs:
         run: |
           cargo build --release --locked -p homeview-ui
           ldd target/release/homeview
+
+      - name: Verify Pi 4 CPU feature guard rejects -C target-cpu=cortex-a72
+        if: ${{ inputs.reproduce_tag == '' }}
+        env:
+          HOMEVIEW_UPDATE_REPOSITORY: ${{ github.repository }}
+        run: |
+          if cargo rustc --release --locked -p homeview-ui --bin homeview -- -C target-cpu=cortex-a72 > artifacts-guard.log 2>&1; then
+            echo "::error::Expected compile_error! guard to fail when -C target-cpu=cortex-a72 is passed"
+            cat artifacts-guard.log
+            exit 1
+          fi
+          cat artifacts-guard.log
+          grep -q "Raspberry Pi 4" artifacts-guard.log
+          rm -f artifacts-guard.log
 
       - name: Stage HomeOS build inputs
         id: stage

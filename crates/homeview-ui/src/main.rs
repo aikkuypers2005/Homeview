@@ -1,3 +1,21 @@
+// Guard against compiling with CPU features absent on the Raspberry Pi 4 (whose
+// Cortex-A72 lacks the optional ARMv8 Crypto extensions enabled by -C target-cpu=cortex-a72).
+#[cfg(all(
+    target_arch = "aarch64",
+    target_os = "linux",
+    any(
+        target_feature = "aes",
+        target_feature = "sha2",
+        target_feature = "sha3",
+        target_feature = "lse",
+        target_feature = "dotprod",
+        target_feature = "sve"
+    )
+))]
+compile_error!(
+    "Refusing to build aarch64 Linux binary with optional CPU features (aes, sha2, sha3, lse, dotprod, or sve): the Raspberry Pi 4 lacks these instructions and will crash with SIGILL (exit 132). Build for plain 64-bit ARM without target-cpu."
+);
+
 mod app;
 mod backlight;
 mod compositor;

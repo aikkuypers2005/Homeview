@@ -24,5 +24,9 @@ dtparam=audio=on
 # Enable 1-Wire on default GPIO 4 for DS18B20 temperature sensors.
 dtoverlay=w1-gpio
 
+# Disable onboard Bluetooth (maps to disable-bt-pi5 on Pi 5 via overlay_map.dtb)
+# so the kernel does not spend boot time probing missing Bluetooth firmware.
+dtoverlay=disable-bt
+
 # Keep serial UART disabled so boot is never delayed or cluttered.
 enable_uart=0

@@ -165,3 +165,16 @@ The GitHub workflow (`.github/workflows/homeos.yml`) runs two automated checks u
 **What these checks do NOT prove:**
 - That a real Raspberry Pi 4 or Pi 5 boots from the SD card (including `tryboot`, `initramfs` loading, and first-boot partition expansion by `rugix-ctrl`).
 - Hardware Broadcom V3DV Vulkan rendering (or automatic GL fallback on hardware), physical HDMI display output, USB touch input, Wi-Fi / hotspot (`nmcli`), audio chime playback, backlight control, or a live DS18B20 1-Wire sensor.
+
+---
+
+## For stage 2
+
+Timings and observations captured from the first real Raspberry Pi 4B test (`kernel 12.3 s`, userspace `8.5 s`) to address in stage 2:
+
+- `ldconfig.service` spends `2.9 s` rebuilding the linker cache on every boot despite the read-only system partition.
+- `NetworkManager` (`3.1 s`) sits in the critical chain before `homeview.service` through `systemd-user-sessions.service` and `network.target`.
+- `networking.service` (`ifupdown`) adds `0.4 s` even though NetworkManager manages all interfaces.
+- `systemd-binfmt` adds `0.7 s`.
+- Debugfs (`sys-kernel-debug.mount`) and tracefs (`sys-kernel-tracing.mount`) are mounted at boot.
+- The Wi-Fi regulatory country remains unset (`00`) until configured.

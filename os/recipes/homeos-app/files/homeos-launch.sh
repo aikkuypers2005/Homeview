@@ -7,6 +7,7 @@ set -eu
 settings_file="/run/rugix/mounts/config/homeos-settings.txt"
 state_dir="/run/homeos-graphics"
 failures_file="$state_dir/failures"
+quick_starts_file="$state_dir/quick_starts"
 choice_file="$state_dir/choice"
 
 mkdir -p "$state_dir"
@@ -43,6 +44,14 @@ if [ -r "$failures_file" ]; then
     esac
 fi
 
+quick_starts=0
+if [ -r "$quick_starts_file" ]; then
+    raw_quick="$(cat "$quick_starts_file" 2>/dev/null || echo 0)"
+    case "$raw_quick" in
+        [0-9]*) quick_starts="$raw_quick" ;;
+    esac
+fi
+
 source_desc="auto"
 backend="vulkan"
 frame_read="on"
@@ -76,8 +85,8 @@ else
     unset HOMEVIEW_NO_FRAME_READ || true
 fi
 
-printf 'WGPU_BACKEND=%s\nframe_read=%s\nsource=%s\nquick_exit_strikes=%s\n' \
-    "$backend" "$frame_read" "$source_desc" "$failures" > "$choice_file"
+printf 'WGPU_BACKEND=%s\nframe_read=%s\nsource=%s\ngraphics_strikes=%s\nquick_exit_strikes=%s\n' \
+    "$backend" "$frame_read" "$source_desc" "$failures" "$quick_starts" > "$choice_file"
 
 child_pid=""
 forward_signal() {
@@ -104,11 +113,28 @@ set -e
 end_uptime="$(uptime_secs)"
 elapsed=$((end_uptime - start_uptime))
 
-# Update quick-exit strike counter for automatic graphics fallback on next restart.
+# Update strike counters on quick exit (< 20s).
 if [ "$rc" -eq 0 ] || [ "$elapsed" -ge 20 ]; then
     printf '0\n' > "$failures_file"
+    printf '0\n' > "$quick_starts_file"
 else
-    printf '%s\n' "$((failures + 1))" > "$failures_file"
+    quick_starts=$((quick_starts + 1))
+    printf '%s\n' "$quick_starts" > "$quick_starts_file"
+
+    # Death by a signal (exit code above 128, e.g. 132 SIGILL) is not a graphics
+    # problem, so do not count it toward the Vulkan -> GL fallback.
+    if [ "$rc" -le 128 ]; then
+        printf '%s\n' "$((failures + 1))" > "$failures_file"
+    fi
+
+    # After six quick-exit failures, stop blinking rapidly: show plain instructions
+    # on tty1 and wait 30 seconds before systemd retries.
+    if [ "$quick_starts" -ge 6 ]; then
+        printf '\033[2J\033[H\nHomeview could not start.\nPut this SD card in a PC.\nRead homeos-report.txt on the card to see why.\n' > /dev/tty1 2>/dev/null || true
+        sleep 30 &
+        child_pid=$!
+        wait "$child_pid" || true
+    fi
 fi
 
 exit "$rc"
