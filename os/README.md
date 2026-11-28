@@ -153,17 +153,20 @@ HOMEVIEW_UPDATE_REPOSITORY=aikkuypers2005/Homeview cargo build --release --locke
 (cd os && ./run-bakery bake system homeos --artifact homeos.img)
 ```
 
-The GitHub workflow (`.github/workflows/homeos.yml`) runs two automated checks under `os/tests/`:
+The GitHub workflow (`.github/workflows/homeos.yml`) runs a compile-time CPU feature guard check (`cargo rustc ... -C target-cpu=cortex-a72` must fail) plus three automated checks under `os/tests/`:
 
-1. **`os/tests/check-image.py`** verifies the partition layout, `autoboot.txt`, both `boot-a` and `boot-b` (`config.txt`, `cmdline.txt` pointing to `-05` and `-06` respectively, `cmdline-verbose.txt`, both kernels and device trees), the splash logo plus `squashfs` and `overlay` modules inside both `initramfs` images, the Homeview binary, launcher wrapper, and systemd unit, the build-time adapted rules from `deploy/`, masked login prompts and apt timers, disabled SSH, and the image size limits.
-2. **`os/tests/test-container.sh`** boots the image's `system-a` root filesystem inside a `systemd-nspawn` container on the GitHub runner, runs `homeos-launch.sh` + `cage` on a headless virtual screen with software Vulkan (`lavapipe`) and `--capture` with no saved settings (showing the Setup Assistant's *"hello"* screen), and captures `homeview-capture.png` plus a sample `homeos-report.txt`.
+1. **`os/tests/check-image.py`** verifies the partition layout, `autoboot.txt`, both `boot-a` and `boot-b` (`config.txt`, `cmdline.txt` with exact lowercase `PARTUUID` pointing to `-05` and `-06` respectively, `cmdline-verbose.txt` without logo options, both kernels and device trees), the splash logo plus `squashfs` and `overlay` modules inside both `initramfs` images, the Homeview binary, launcher wrapper, and systemd unit, the build-time adapted rules from `deploy/`, masked login prompts and apt timers, purged `cron`/`cron-daemon-common`, disabled SSH, `debug.exception-trace = 1`, and the image size limits.
+2. **`os/tests/test-container.sh`** boots the image's `system-a` root filesystem inside a `systemd-nspawn` container on the GitHub runner, runs `homeos-launch.sh` + `cage` on a headless virtual screen with software Vulkan (`lavapipe`) and `--capture` with no saved settings (showing the Setup Assistant's *"hello"* screen) for both default limits and `HOMEVIEW_LIMITS=pi4` (4096px texture cap), and captures `homeview-capture.png`, `homeview-capture-pi4-limits.png`, and a sample `homeos-report.txt`.
+3. **`os/tests/test-qemu.sh`** boots the SD card image twice in QEMU `raspi4b` using `boot-a`'s kernel, initramfs, and Pi 4B DTB (with `disable-bt.dtbo` applied to QEMU's copy for serial output), verifying that `initramfs` resolves `root=PARTUUID=...`, Rugix Ctrl creates `system-b` and `data`, and `systemd` reaches `homeview.service` on both boots.
 
 **What these checks prove:**
 - The built image has the right partitions, kernels, firmware, boot logo, rules, and stripped Debian Trixie package set.
-- All software inside the image fits together, `systemd` boots cleanly, and `homeos-launch.sh` + `cage` + `homeview` start and render the Setup Assistant's *"hello"* screen.
+- `homeview-ui` refuses at compile time to build for `aarch64` Linux with `-C target-cpu=cortex-a72` / ARMv8 Crypto/LSE/dotprod/SVE extensions enabled.
+- All software inside the image fits together, `systemd` boots cleanly, `initramfs` + `rugix-ctrl` mount the SquashFS root and lay out `system-b` + `data` in QEMU `raspi4b`, and `homeos-launch.sh` + `cage` + `homeview` start and render the Setup Assistant's *"hello"* screen (including under 4096px Pi 4 limits).
 
 **What these checks do NOT prove:**
-- That a real Raspberry Pi 4 or Pi 5 boots from the SD card (including `tryboot`, `initramfs` loading, and first-boot partition expansion by `rugix-ctrl`).
+- **CPU instruction compatibility on a real Raspberry Pi 4:** QEMU 10 enables ARMv8 Crypto extensions (`AES`/`PMULL`/`SHA1`/`SHA2`) on every AArch64 CPU model (`cortex-a53`, `cortex-a72`, `max`, etc.) and cannot disable them independently of NEON. No emulator can stand in for the Pi 4's processor (NEON enabled, ARMv8 Crypto absent), so the build-time `compile_error!` guard and binary disassembly are the automated proof and the owner's Pi 4B is the test.
+- That real Raspberry Pi 4 or Pi 5 bootloader/firmware (`start4.elf` / `autoboot.txt` / `tryboot`) boots the SD card.
 - Hardware Broadcom V3DV Vulkan rendering (or automatic GL fallback on hardware), physical HDMI display output, USB touch input, Wi-Fi / hotspot (`nmcli`), audio chime playback, backlight control, or a live DS18B20 1-Wire sensor.
 
 ---

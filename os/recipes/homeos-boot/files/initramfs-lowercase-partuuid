@@ -1,0 +1,40 @@
+#!/bin/sh
+# Stage-3 draft (uncommitted until owner's homeos-trial-2 report arrives).
+# Rugix Ctrl writes uppercase PARTUUID values (e.g. PARTUUID=7B2F66AD-05) when
+# updating cmdline.txt on A/B updates, whereas Debian initramfs-tools resolves
+# PARTUUID via `blkid -l -t`, which matches MBR/GPT PARTUUIDs case-sensitively
+# in lowercase. Install to:
+#   /etc/initramfs-tools/scripts/local-top/homeos-lowercase-partuuid
+# before `update-initramfs -k all -u` so ROOT is lowercased in /conf/param.conf
+# prior to local_device_setup.
+
+PREREQ=""
+prereqs()
+{
+    echo "$PREREQ"
+}
+
+case "${1:-}" in
+    prereqs)
+        prereqs
+        exit 0
+        ;;
+esac
+
+case "${ROOT:-}" in
+    PARTUUID=*)
+        val="${ROOT#PARTUUID=}"
+        lower=""
+        while [ -n "$val" ]; do
+            rest="${val#?}"
+            ch="${val%"$rest"}"
+            case "$ch" in
+                A) ch=a ;; B) ch=b ;; C) ch=c ;;
+                D) ch=d ;; E) ch=e ;; F) ch=f ;;
+            esac
+            lower="${lower}${ch}"
+            val="$rest"
+        done
+        printf 'ROOT="PARTUUID=%s"\n' "$lower" >> /conf/param.conf
+        ;;
+esac
