@@ -122,6 +122,18 @@ jobs:
             --artifacts artifacts
           sudo chown -R "$(id -u):$(id -g)" artifacts
 
+      - name: Test old SIGILL vs new binary under QEMU no-crypto CPU (os/tests/test-nocrypto-cpu.sh)
+        if: ${{ inputs.reproduce_tag == '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          chmod +x os/tests/test-nocrypto-cpu.sh
+          mkdir -p artifacts
+          os/tests/test-nocrypto-cpu.sh \
+            --image os/build/homeos/homeos.img \
+            --artifacts artifacts \
+            --old-tag homeos-trial-1
+
       - name: Boot SD card twice in QEMU raspi4b (os/tests/test-qemu.sh)
         run: |
           chmod +x os/tests/test-qemu.sh
@@ -179,3 +191,4 @@ jobs:
             artifacts/boot-b/
             artifacts/qemu-boot-1.log
             artifacts/qemu-boot-2.log
+            artifacts/qemu-nocrypto-cpu.log
