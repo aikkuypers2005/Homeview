@@ -121,9 +121,10 @@ else
     quick_starts=$((quick_starts + 1))
     printf '%s\n' "$quick_starts" > "$quick_starts_file"
 
-    # Death by a signal (exit code above 128, e.g. 132 SIGILL) is not a graphics
-    # problem, so do not count it toward the Vulkan -> GL fallback.
-    if [ "$rc" -le 128 ]; then
+    # SIGILL (132) is an instruction-set fault rather than a graphics problem,
+    # so do not count it toward the Vulkan -> GL fallback. Every other quick
+    # exit (including graphics driver crashes like SIGSEGV 139) counts.
+    if [ "$rc" -ne 132 ]; then
         printf '%s\n' "$((failures + 1))" > "$failures_file"
     fi
 

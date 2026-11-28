@@ -78,37 +78,49 @@ systemd-nspawn \
     > "$WORK_DIR/nspawn.log" 2>&1 &
 NSPAWN_PID=$!
 
-CAPTURE_HOST_PATH="$ROOTFS/var/lib/homeview/ci-capture.png"
-for i in $(seq 1 90); do
-    if [ -s "$CAPTURE_HOST_PATH" ]; then
-        break
+run_in_container() {
+    if systemd-run --machine="$CONTAINER_NAME" --pipe --wait "$@" 2>/dev/null; then
+        return 0
     fi
-    if ! kill -0 "$NSPAWN_PID" 2>/dev/null; then
-        echo "Error: container exited before capture completed." >&2
+    local leader_pid
+    leader_pid="$(machinectl show "$CONTAINER_NAME" -p Leader --value)"
+    nsenter --target "$leader_pid" --mount --uts --ipc --net --pid "$@"
+}
+
+wait_and_verify_capture() {
+    local host_path="$1"
+    local out_path="$2"
+    local i
+    for i in $(seq 1 90); do
+        if [ -s "$host_path" ]; then
+            break
+        fi
+        if ! kill -0 "$NSPAWN_PID" 2>/dev/null; then
+            echo "Error: container exited before capture completed ($host_path)." >&2
+            cat "$WORK_DIR/nspawn.log" >&2 || true
+            exit 1
+        fi
+        sleep 1
+    done
+
+    if [ ! -s "$host_path" ]; then
+        echo "Error: Homeview did not produce $host_path within 90 seconds." >&2
+        run_in_container journalctl -u homeview.service --no-pager >&2 || true
         cat "$WORK_DIR/nspawn.log" >&2 || true
         exit 1
     fi
-    sleep 1
-done
 
-if [ ! -s "$CAPTURE_HOST_PATH" ]; then
-    echo "Error: Homeview did not produce $CAPTURE_HOST_PATH within 90 seconds." >&2
-    systemd-run --machine="$CONTAINER_NAME" --pipe --wait journalctl -u homeview.service --no-pager >&2 || true
-    cat "$WORK_DIR/nspawn.log" >&2 || true
-    exit 1
-fi
+    cp "$host_path" "$out_path"
 
-cp "$CAPTURE_HOST_PATH" "$ARTIFACTS/homeview-capture.png"
-
-# Verify the captured PNG is valid and not a single solid colour.
-python3 - "$ARTIFACTS/homeview-capture.png" <<'PY'
+    # Verify the captured PNG is valid and not a single solid colour.
+    python3 - "$out_path" <<'PY'
 import struct, sys, zlib
 from pathlib import Path
 
 data = Path(sys.argv[1]).read_bytes()
 assert data[:8] == b"\x89PNG\r\n\x1a\n", "Captured file is not a valid PNG"
 width, height = struct.unpack(">II", data[16:24])
-print(f"Captured PNG dimensions: {width}x{height} ({len(data)} bytes)")
+print(f"Captured PNG ({Path(sys.argv[1]).name}): {width}x{height} ({len(data)} bytes)")
 assert width >= 800 and height >= 600, f"Unexpectedly small capture: {width}x{height}"
 assert len(data) > 5000, f"Captured PNG is suspiciously tiny ({len(data)} bytes)"
 
@@ -124,20 +136,42 @@ while pos < len(data):
 raw = zlib.decompress(bytes(idat))
 assert len(set(raw[:65536])) > 4, "Captured PNG appears uniform/blank"
 PY
+}
+
+wait_and_verify_capture "$ROOTFS/var/lib/homeview/ci-capture.png" "$ARTIFACTS/homeview-capture.png"
 
 # Generate a sample homeos-report.txt from inside the running container.
 # Write under /var/lib/homeview (on the container rootfs, unlike container /tmp
 # which is a separate tmpfs invisible to the host).
-if ! systemd-run --machine="$CONTAINER_NAME" --pipe --wait \
-    /usr/local/bin/homeos-report.sh --output /var/lib/homeview/sample-homeos-report.txt; then
-    echo "Warning: systemd-run failed; retrying report generation via nsenter" >&2
-    LEADER_PID="$(machinectl show "$CONTAINER_NAME" -p Leader --value)"
-    nsenter --target "$LEADER_PID" --mount --uts --ipc --net --pid \
-        /usr/local/bin/homeos-report.sh --output /var/lib/homeview/sample-homeos-report.txt
-fi
+run_in_container /usr/local/bin/homeos-report.sh --output /var/lib/homeview/sample-homeos-report.txt
 cp "$ROOTFS/var/lib/homeview/sample-homeos-report.txt" "$ARTIFACTS/homeos-report.txt"
 grep -q "=== 1. Raspberry Pi, Bootloader, Power & Temperature ===" "$ARTIFACTS/homeos-report.txt"
-grep -q "=== 3. Homeview Graphics Choice, Restarts & Data Folder ===" "$ARTIFACTS/homeos-report.txt"
+grep -q "=== 3. Homeview Graphics Choice, Service Status, Permissions & Data Folder ===" "$ARTIFACTS/homeos-report.txt"
+grep -q "=== 11. Kernel Warnings, Errors & Exception Traces ===" "$ARTIFACTS/homeos-report.txt"
 grep -q "=== 13. Last 100 Lines from Homeview & Cage ===" "$ARTIFACTS/homeos-report.txt"
+grep -q "=== 14. Last 60 Lines from seatd ===" "$ARTIFACTS/homeos-report.txt"
+grep -q "vulkaninfo --summary as homeview" "$ARTIFACTS/homeos-report.txt"
+
+# Run a second capture forcing Pi 4 downlevel limits (max_texture_dimension_2d capped at 4096)
+# to prove Homeview and its shaders/pipelines run under Pi 4 fallback limits too.
+cat > "$ROOTFS/etc/systemd/system/homeview.service.d/ci-capture.conf" <<'EOF'
+[Service]
+Environment=WLR_BACKENDS=headless
+Environment=WLR_HEADLESS_OUTPUTS=1
+Environment=WLR_RENDERER=pixman
+Environment=LIBSEAT_BACKEND=noop
+Environment=RUST_LOG=info,homeview=debug
+Environment=HOMEVIEW_LIMITS=pi4
+ExecStart=
+ExecStart=/usr/local/bin/homeos-launch.sh --capture /var/lib/homeview/ci-capture-pi4-limits.png
+Restart=no
+EOF
+
+run_in_container systemctl daemon-reload
+run_in_container systemctl restart homeview.service
+wait_and_verify_capture "$ROOTFS/var/lib/homeview/ci-capture-pi4-limits.png" "$ARTIFACTS/homeview-capture-pi4-limits.png"
+
+run_in_container journalctl -u homeview.service --no-pager > "$WORK_DIR/homeview-pi4.log"
+grep -q "Granted wgpu device limits (pi4 test limits): max_texture_dimension_2d=4096" "$WORK_DIR/homeview-pi4.log"
 
 echo "Container test succeeded! Artifacts saved to $ARTIFACTS"

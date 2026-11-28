@@ -141,21 +141,49 @@ impl Compositor {
         );
 
         #[cfg(target_arch = "wasm32")]
-        let limits = [wgpu::Limits::downlevel_webgl2_defaults()
-            .using_resolution(adapter.limits())];
+        let limits: Vec<(&str, wgpu::Limits)> = vec![(
+            "downlevel_webgl2_defaults",
+            wgpu::Limits::downlevel_webgl2_defaults()
+                .using_resolution(adapter.limits()),
+        )];
 
+        // Homeview: take the adapter's texture resolution on the downlevel fallback so 4096-wide
+        // Pi 4 GPUs (V3D 4.2) can configure >2048px surfaces (e.g. 2560x1440), and allow
+        // HOMEVIEW_LIMITS=pi4 in CI to exercise the 4096px fallback limits directly.
         #[cfg(not(target_arch = "wasm32"))]
-        let limits =
-            [wgpu::Limits::default(), wgpu::Limits::downlevel_defaults()];
+        let limits: Vec<(&str, wgpu::Limits)> = {
+            let adapter_limits = adapter.limits();
+            let pi4_test = std::env::var_os("HOMEVIEW_LIMITS")
+                .is_some_and(|v| v == "pi4");
+            let mut fallback = wgpu::Limits::downlevel_defaults()
+                .using_resolution(adapter_limits);
+            if pi4_test {
+                fallback.max_texture_dimension_1d =
+                    fallback.max_texture_dimension_1d.min(4096);
+                fallback.max_texture_dimension_2d =
+                    fallback.max_texture_dimension_2d.min(4096);
+                vec![("pi4 test limits", fallback)]
+            } else {
+                vec![
+                    ("default", wgpu::Limits::default()),
+                    ("downlevel fallback", fallback),
+                ]
+            }
+        };
 
-        let limits = limits.into_iter().map(|limits| wgpu::Limits {
-            max_bind_groups: 2,
-            ..limits
+        let limits = limits.into_iter().map(|(label, limits)| {
+            (
+                label,
+                wgpu::Limits {
+                    max_bind_groups: 2,
+                    ..limits
+                },
+            )
         });
 
         let mut errors = Vec::new();
 
-        for required_limits in limits {
+        for (label, required_limits) in limits {
             let result = adapter
                 .request_device(
                     &wgpu::DeviceDescriptor {
@@ -171,6 +199,11 @@ impl Compositor {
 
             match result {
                 Ok((device, queue)) => {
+                    // Homeview: log which limits request succeeded and the granted 2D texture cap.
+                    log::info!(
+                        "Granted wgpu device limits ({label}): max_texture_dimension_2d={}",
+                        device.limits().max_texture_dimension_2d
+                    );
                     let engine = Engine::new(
                         &adapter,
                         &device,

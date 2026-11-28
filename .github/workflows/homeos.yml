@@ -65,14 +65,6 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
 
-      - name: Build Homeview for Raspberry Pi (arm64)
-        if: ${{ inputs.reproduce_tag == '' }}
-        env:
-          HOMEVIEW_UPDATE_REPOSITORY: ${{ github.repository }}
-        run: |
-          cargo build --release --locked -p homeview-ui
-          ldd target/release/homeview
-
       - name: Verify Pi 4 CPU feature guard rejects -C target-cpu=cortex-a72
         if: ${{ inputs.reproduce_tag == '' }}
         env:
@@ -86,6 +78,14 @@ jobs:
           cat artifacts-guard.log
           grep -q "Raspberry Pi 4" artifacts-guard.log
           rm -f artifacts-guard.log
+
+      - name: Build Homeview for Raspberry Pi (arm64)
+        if: ${{ inputs.reproduce_tag == '' }}
+        env:
+          HOMEVIEW_UPDATE_REPOSITORY: ${{ github.repository }}
+        run: |
+          cargo build --release --locked -p homeview-ui
+          ldd target/release/homeview
 
       - name: Stage HomeOS build inputs
         id: stage
@@ -166,6 +166,7 @@ jobs:
           path: |
             artifacts/packages.txt
             artifacts/homeview-capture.png
+            artifacts/homeview-capture-pi4-limits.png
             artifacts/homeos-report.txt
             artifacts/boot-a/
             artifacts/boot-b/

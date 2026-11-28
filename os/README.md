@@ -178,3 +178,9 @@ Timings and observations captured from the first real Raspberry Pi 4B test (`ker
 - `systemd-binfmt` adds `0.7 s`.
 - Debugfs (`sys-kernel-debug.mount`) and tracefs (`sys-kernel-tracing.mount`) are mounted at boot.
 - The Wi-Fi regulatory country remains unset (`00`) until configured.
+
+---
+
+## For stage 3
+
+- Rugix Ctrl (`rugix-ctrl` `boot_flows/mod.rs:592`) writes uppercase `PARTUUID` into `cmdline.txt` when installing an update to the inactive copy, so build-time lowercasing alone will not hold once A/B updates are enabled. Add an `initramfs` hook/script in stage 3 that lowercases `ROOT` into `/conf/param.conf` before `initramfs-tools` resolves the root device.
