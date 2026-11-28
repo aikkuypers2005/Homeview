@@ -21,10 +21,12 @@ fi
 apt-get update -y
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${PACKAGES[@]}"
 
-# Remove kernel headers installed by core/rpi-debian-setup (and any man/doc/locale packages)
-# so no compilers, headers, manuals, or extra locales remain in the read-only image.
+# Remove kernel headers installed by core/rpi-debian-setup (plus cron and any
+# man/doc/locale packages) so no compilers, headers, cron, manuals, or extra
+# locales remain in the read-only image.
 DEBIAN_FRONTEND=noninteractive apt-get purge -y \
     'linux-headers-*' \
+    cron cron-daemon-common \
     man-db manpages info install-info locales gcc cpp g++ make || true
 DEBIAN_FRONTEND=noninteractive apt-get autoremove --purge -y
 

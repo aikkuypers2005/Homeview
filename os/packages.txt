@@ -24,6 +24,7 @@ cage                     # Full-screen Wayland kiosk compositor hosting Homeview
 seatd                    # Minimal Wayland seat daemon so cage opens DRM/input without console login
 mesa-vulkan-drivers      # Mesa Vulkan ICDs (Broadcom V3DV for Pi 4/5 hardware, plus lavapipe for CI)
 libvulkan1               # Vulkan loader library used by Homeview (wgpu)
+vulkan-tools             # vulkaninfo --summary to report available Vulkan devices in homeos-report.txt
 libgl1-mesa-dri          # Mesa DRI drivers used by wlroots/cage for DRM/KMS buffer management
 libegl-mesa0             # Mesa EGL library used by wlroots/cage
 libwayland-client0       # Wayland client library used by Homeview

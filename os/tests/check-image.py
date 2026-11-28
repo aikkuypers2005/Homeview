@@ -424,12 +424,33 @@ def check_rootfs(rootfs: Path, repo_root: Path, artifact_dir: Path) -> None:
         installed_names.add(name)
 
     assert "rfkill" in installed_names, "Missing rfkill package"
-    forbidden = {"gcc", "g++", "make", "bluez", "bluez-firmware", "cups", "cups-daemon", "man-db", "locales", "xwayland"}
+    assert "vulkan-tools" in installed_names, "Missing vulkan-tools package"
+    forbidden = {
+        "gcc",
+        "g++",
+        "make",
+        "bluez",
+        "bluez-firmware",
+        "cups",
+        "cups-daemon",
+        "man-db",
+        "locales",
+        "xwayland",
+        "cron",
+        "cron-daemon-common",
+    }
     present_forbidden = sorted(forbidden & installed_names)
     assert not present_forbidden, f"Forbidden packages present: {present_forbidden}"
     assert not any(n.startswith("linux-headers-") for n in installed_names), (
         "Kernel headers should have been purged"
     )
+    for cron_unit in (
+        "etc/systemd/system/multi-user.target.wants/cron.service",
+        "etc/systemd/system/cron.service",
+        "usr/lib/systemd/system/cron.service",
+        "lib/systemd/system/cron.service",
+    ):
+        assert not (rootfs / cron_unit).exists(), f"cron.service must not exist ({cron_unit})"
 
     total_kb = sum(r[0] for r in rows)
     total_mib = total_kb / 1024.0

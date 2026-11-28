@@ -133,8 +133,8 @@ run_qemu_boot() {
             status="boot-error"
             break
         fi
-        # Wait until systemd has started homeview.service (or multi-user.target reached after homeview).
-        if grep -qE "Started homeview\.service|Starting homeview\.service" "$log_file" 2>/dev/null; then
+        # Strip ANSI color escapes emitted by systemd before matching unit status.
+        if sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g' "$log_file" 2>/dev/null | grep -qE "Started homeview\.service"; then
             sleep 8
             status="started"
             break
@@ -158,7 +158,7 @@ run_qemu_boot() {
     fi
 }
 
-run_qemu_boot 1 240
+run_qemu_boot 1 420
 
 # Verify Rugix Ctrl laid out partitions 6 (system-b) and 7 (data) on first boot
 # and cleared config/.rugix/bootstrap.

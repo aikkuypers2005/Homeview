@@ -135,20 +135,89 @@ homeos_ver="$(cat /etc/homeos-version 2>/dev/null || echo 'unknown')"
     fi
     echo
 
-    echo "=== 3. Homeview Graphics Choice, Restarts & Data Folder ==="
-    if [ -r /run/homeos-graphics/choice ]; then
-        echo "Graphics selection:"
-        sed 's/^/  /' /run/homeos-graphics/choice
+    echo "=== 3. Homeview Graphics Choice, Service Status, Permissions & Data Folder ==="
+    echo "Contents of /run/homeos-graphics/:"
+    if [ -d /run/homeos-graphics ]; then
+        ls -la /run/homeos-graphics 2>&1 | sed 's/^/  /' || true
+        for gf in /run/homeos-graphics/*; do
+            [ -e "$gf" ] || continue
+            if [ -f "$gf" ]; then
+                echo "  --- $(basename "$gf") ---"
+                sed 's/^/    /' "$gf" 2>&1 || true
+            fi
+        done
     else
-        echo "Graphics selection: default (vulkan, frame-read on)"
+        echo "  (/run/homeos-graphics does not exist)"
     fi
+
     n_restarts="$(systemctl show homeview.service -p NRestarts --value 2>/dev/null || echo 'unknown')"
     echo "Homeview service restarts (NRestarts): $n_restarts"
+    echo "Service status (systemctl status homeview.service seatd.service):"
+    systemctl status homeview.service seatd.service --no-pager -l 2>&1 | sed 's/^/  /' || true
+
+    echo "User homeview (id):"
+    id homeview 2>&1 | sed 's/^/  /' || true
+    hv_pids="$(pgrep -u homeview 2>/dev/null || true)"
+    if [ -n "$hv_pids" ]; then
+        echo "Running homeview process credentials (/proc/<pid>/status):"
+        for hv_pid in $hv_pids; do
+            if [ -r "/proc/$hv_pid/status" ]; then
+                echo "  PID $hv_pid ($(tr '\0' ' ' < "/proc/$hv_pid/cmdline" 2>/dev/null || true)):"
+                grep -E '^(Uid|Gid|Groups):' "/proc/$hv_pid/status" 2>/dev/null | sed 's/^/    /' || true
+            fi
+        done
+    else
+        echo "Running homeview processes: none at report time"
+    fi
+
+    echo "Seat & session state (loginctl):"
+    echo "  list-sessions:"
+    loginctl list-sessions --no-pager 2>&1 | sed 's/^/    /' || true
+    echo "  list-seats:"
+    loginctl list-seats --no-pager 2>&1 | sed 's/^/    /' || true
+
+    echo "Display/seat/TTY device nodes (ls -l /dev/dri /dev/input /run/seatd.sock /dev/tty0 /dev/tty1):"
+    ls -l /dev/dri /dev/input /run/seatd.sock /dev/tty0 /dev/tty1 2>&1 | sed 's/^/  /' || true
+
+    echo "Vulkan devices (vulkaninfo --summary as homeview, 10s limit):"
+    if command -v vulkaninfo >/dev/null 2>&1; then
+        (
+            cd /var/lib/homeview 2>/dev/null || true
+            runuser -u homeview -- env -i \
+                PATH=/usr/local/bin:/usr/bin:/bin \
+                HOME=/var/lib/homeview \
+                USER=homeview \
+                XDG_RUNTIME_DIR=/run/homeview-run \
+                WLR_LIBINPUT_NO_DEVICES=1 \
+                WGPU_BACKEND=vulkan \
+                timeout 10s vulkaninfo --summary 2>&1
+        ) | sed 's/^/  /' || true
+    else
+        echo "  (vulkaninfo not installed)"
+    fi
+
     echo "Homeview data folder (/var/lib/homeview and config/):"
     ls -la /var/lib/homeview /var/lib/homeview/config 2>&1 | sed 's/^/  /'
     echo
 
     echo "=== 4. Screens & Display Modes ==="
+    if [ -e /dev/fb0 ]; then
+        echo "Framebuffer /dev/fb0: exists ($(ls -l /dev/fb0 2>&1 || true))"
+    else
+        echo "Framebuffer /dev/fb0: missing"
+    fi
+    connected_hdmi=""
+    for conn in /sys/class/drm/card*-HDMI-*; do
+        [ -e "$conn" ] || continue
+        if [ "$(cat "$conn/status" 2>/dev/null || true)" = "connected" ]; then
+            connected_hdmi="${connected_hdmi:+$connected_hdmi, }$(basename "$conn")"
+        fi
+    done
+    if [ -n "$connected_hdmi" ]; then
+        echo "Connected DRM HDMI connector(s): $connected_hdmi"
+    else
+        echo "Connected DRM HDMI connector(s): none"
+    fi
     found_drm=0
     for conn in /sys/class/drm/card*-*; do
         [ -e "$conn" ] || continue
@@ -301,6 +370,10 @@ homeos_ver="$(cat /etc/homeos-version 2>/dev/null || echo 'unknown')"
 
     echo "=== 13. Last 100 Lines from Homeview & Cage ==="
     journalctl -u homeview.service -n 100 --no-pager 2>&1 || echo "(no journal entries)"
+    echo
+
+    echo "=== 14. Last 60 Lines from seatd ==="
+    journalctl -u seatd.service -n 60 --no-pager 2>&1 || echo "(no journal entries)"
 } > "$tmp_report"
 
 case "$output_mode" in
