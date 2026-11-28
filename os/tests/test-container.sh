@@ -163,6 +163,8 @@ Environment=WLR_RENDERER=pixman
 Environment=LIBSEAT_BACKEND=noop
 Environment=RUST_LOG=info,homeview=debug
 Environment=HOMEVIEW_LIMITS=pi4
+StandardOutput=file:/var/lib/homeview/homeview-pi4.log
+StandardError=inherit
 ExecStart=
 ExecStart=/usr/local/bin/homeos-launch.sh --capture /var/lib/homeview/ci-capture-pi4-limits.png
 Restart=no
@@ -172,13 +174,15 @@ run_in_container systemctl daemon-reload
 run_in_container systemctl restart homeview.service
 wait_and_verify_capture "$ROOTFS/var/lib/homeview/ci-capture-pi4-limits.png" "$ARTIFACTS/homeview-capture-pi4-limits.png"
 
-run_in_container journalctl --sync || true
-sleep 1
-run_in_container journalctl -u homeview.service --no-pager > "$WORK_DIR/homeview-pi4.log"
-if ! grep -q "Granted wgpu device limits (pi4 test limits): max_texture_dimension_2d=4096" "$WORK_DIR/homeview-pi4.log"; then
-    echo "=== Missing pi4 limits log in homeview.service journal ===" >&2
-    tail -n 100 "$WORK_DIR/homeview-pi4.log" >&2 || true
+# Read the unit's dedicated log file (the first --capture run dumps the raw RGBA
+# screenshot buffer to stdout, which triggers systemd-journald rate limiting for
+# subsequent restarts within 30s).
+PI4_LOG="$ROOTFS/var/lib/homeview/homeview-pi4.log"
+if ! grep -q "Granted wgpu device limits (pi4 test limits): max_texture_dimension_2d=4096" "$PI4_LOG"; then
+    echo "=== Missing pi4 limits log in $PI4_LOG ===" >&2
+    head -n 80 "$PI4_LOG" >&2 || true
     exit 1
 fi
+grep "Granted wgpu device limits" "$PI4_LOG"
 
 echo "Container test succeeded! Artifacts saved to $ARTIFACTS"
