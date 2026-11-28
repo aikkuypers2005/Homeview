@@ -133,7 +133,9 @@ def check_one_boot_partition(
 
     with img.open("rb") as fh:
         (disk_id,) = struct.unpack("<I", fh.read(512)[440:444])
-    expected_root = f"root=PARTUUID={disk_id:08X}-{root_part_num:02d}"
+    # initramfs-tools calls `blkid -l -t PARTUUID=<value> -o device`, and libblkid
+    # stores MBR DOS PARTUUIDs in lowercase and matches case-sensitively.
+    expected_root = f"root=PARTUUID={disk_id:08x}-{root_part_num:02d}"
 
     cmdline = mtype(target, "cmdline.txt").decode().strip()
     tokens = cmdline.split()
@@ -151,8 +153,8 @@ def check_one_boot_partition(
     assert "logo.nologo" not in tokens, (
         f"{slot_name}/cmdline.txt must NOT contain logo.nologo (it disables fb_find_logo): {cmdline}"
     )
-    assert any(t.lower() == expected_root.lower() for t in tokens), (
-        f"{slot_name}/cmdline.txt missing {expected_root}: {cmdline}"
+    assert expected_root in tokens, (
+        f"{slot_name}/cmdline.txt must contain exact lowercase {expected_root} (initramfs blkid is case-sensitive): {cmdline}"
     )
     assert "console=serial0" not in cmdline and "console=tty1" not in tokens, (
         f"{slot_name}/cmdline.txt must not enable tty1/serial console: {cmdline}"
@@ -168,8 +170,11 @@ def check_one_boot_partition(
         "init=/usr/bin/rugix-ctrl",
     ):
         assert token in vtokens, f"{slot_name}/cmdline-verbose.txt missing '{token}': {cmdline_verbose}"
-    assert any(t.lower() == expected_root.lower() for t in vtokens), (
-        f"{slot_name}/cmdline-verbose.txt missing {expected_root}: {cmdline_verbose}"
+    assert expected_root in vtokens, (
+        f"{slot_name}/cmdline-verbose.txt must contain exact lowercase {expected_root}: {cmdline_verbose}"
+    )
+    assert not any(t.startswith("fullscreen_logo") for t in vtokens), (
+        f"{slot_name}/cmdline-verbose.txt must not set fullscreen_logo (keep boot text visible): {cmdline_verbose}"
     )
 
     # Export actual config.txt, cmdline.txt, and cmdline-verbose.txt into the checks artifact.

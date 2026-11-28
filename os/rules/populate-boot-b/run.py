@@ -27,7 +27,11 @@ def make_verbose_cmdline(quiet_cmdline: str) -> str:
         "rugix.init.quiet",
         "quiet",
     }
-    kept = [tok for tok in quiet_cmdline.split() if tok not in drop]
+    kept = [
+        tok
+        for tok in quiet_cmdline.split()
+        if tok not in drop and not tok.startswith("fullscreen_logo")
+    ]
     verbose_prefix = ["console=tty1", "loglevel=7", "systemd.show_status=true", "rd.systemd.show_status=true"]
     return " ".join(verbose_prefix + kept)
 
@@ -47,8 +51,12 @@ def main() -> None:
 
     with DST_IMG.open("rb") as fh:
         (disk_id,) = struct.unpack("<I", fh.read(512)[440:444])
-    partuuid_a = f"PARTUUID={disk_id:08X}-05"
-    partuuid_b = f"PARTUUID={disk_id:08X}-06"
+    # util-linux libblkid stores MBR PARTUUIDs in lowercase and initramfs-tools
+    # runs `blkid -l -t PARTUUID=... -o device` (case-sensitive), whereas Rugix's
+    # prepare-boot writes uppercase hex; normalize both slots to lowercase hex.
+    partuuid_a_upper = f"PARTUUID={disk_id:08X}-05"
+    partuuid_a = f"PARTUUID={disk_id:08x}-05"
+    partuuid_b = f"PARTUUID={disk_id:08x}-06"
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -72,9 +80,17 @@ def main() -> None:
             check=True,
         )
 
-        cmdline_a = (boot_a_tree / "cmdline.txt").read_text().strip()
-        assert partuuid_a.lower() in cmdline_a.lower(), f"Expected {partuuid_a} in {cmdline_a}"
+        cmdline_a_raw = (boot_a_tree / "cmdline.txt").read_text().strip()
+        assert partuuid_a.lower() in cmdline_a_raw.lower(), f"Expected {partuuid_a} in {cmdline_a_raw}"
+        cmdline_a = cmdline_a_raw.replace(partuuid_a_upper, partuuid_a)
         verbose_a = make_verbose_cmdline(cmdline_a)
+
+        cmdline_a_file = tmp_dir / "cmdline-a.txt"
+        cmdline_a_file.write_text(cmdline_a + "\n")
+        subprocess.run(
+            ["mcopy", "-o", "-i", str(boot_a_img), str(cmdline_a_file), "::/cmdline.txt"],
+            check=True,
+        )
 
         verbose_a_file = tmp_dir / "cmdline-verbose-a.txt"
         verbose_a_file.write_text(verbose_a + "\n")
@@ -86,7 +102,7 @@ def main() -> None:
         # Build boot-b tree with PARTUUID pointing to copy B (partition 6).
         boot_b_tree = tmp_dir / "boot-b"
         shutil.copytree(boot_a_tree, boot_b_tree)
-        cmdline_b = cmdline_a.replace(partuuid_a, partuuid_b).replace(partuuid_a.lower(), partuuid_b)
+        cmdline_b = cmdline_a.replace(partuuid_a, partuuid_b)
         (boot_b_tree / "cmdline.txt").write_text(cmdline_b + "\n")
         (boot_b_tree / "cmdline-verbose.txt").write_text(make_verbose_cmdline(cmdline_b) + "\n")
 
