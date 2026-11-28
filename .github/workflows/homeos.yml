@@ -7,6 +7,11 @@ on:
       - "os/**"
       - ".github/workflows/homeos.yml"
   workflow_dispatch:
+    inputs:
+      reproduce_tag:
+        description: "Optional release tag (e.g. homeos-trial-1) to run checks against without rebuilding"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -39,12 +44,27 @@ jobs:
             build-essential pkg-config libasound2-dev libwayland-dev libxkbcommon-dev libvulkan-dev \
             mtools squashfs-tools initramfs-tools systemd-container xz-utils fdisk file
 
+      - name: Download published image when reproducing a release tag
+        id: reproduce
+        if: ${{ inputs.reproduce_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.reproduce_tag }}
+        run: |
+          mkdir -p os/build/homeos artifacts
+          gh release download "$TAG" -D artifacts -p "*.img.xz"
+          xz_file="$(ls artifacts/*.img.xz | head -n 1)"
+          xz -d -c "$xz_file" > os/build/homeos/homeos.img
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
       - name: Install Rust
+        if: ${{ inputs.reproduce_tag == '' }}
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
 
       - name: Build Homeview for Raspberry Pi (arm64)
+        if: ${{ inputs.reproduce_tag == '' }}
         env:
           HOMEVIEW_UPDATE_REPOSITORY: ${{ github.repository }}
         run: |
@@ -53,13 +73,15 @@ jobs:
 
       - name: Stage HomeOS build inputs
         id: stage
+        if: ${{ inputs.reproduce_tag == '' }}
         run: |
-          chmod +x os/stage-inputs.sh os/run-bakery os/rules/populate-boot-b/run.py os/tests/check-image.py os/tests/test-container.sh
+          chmod +x os/stage-inputs.sh os/run-bakery os/rules/populate-boot-b/run.py os/tests/check-image.py os/tests/test-container.sh os/tests/test-qemu.sh
           ./os/stage-inputs.sh
           image_tag="$(cat os/.stage/homeos-image-tag)"
           echo "image_tag=$image_tag" >> "$GITHUB_OUTPUT"
 
       - name: Build HomeOS system image with Rugix Bakery
+        if: ${{ inputs.reproduce_tag == '' }}
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
@@ -68,6 +90,7 @@ jobs:
           ls -lh build/homeos/
 
       - name: Check image layout and contents (os/tests/check-image.py)
+        if: ${{ inputs.reproduce_tag == '' }}
         run: |
           mkdir -p artifacts
           python3 os/tests/check-image.py \
@@ -76,13 +99,23 @@ jobs:
             --artifacts artifacts
 
       - name: Boot system in container and capture Homeview (os/tests/test-container.sh)
+        if: ${{ inputs.reproduce_tag == '' }}
         run: |
           sudo os/tests/test-container.sh \
             --image os/build/homeos/homeos.img \
             --artifacts artifacts
           sudo chown -R "$(id -u):$(id -g)" artifacts
 
+      - name: Boot SD card twice in QEMU raspi4b (os/tests/test-qemu.sh)
+        run: |
+          chmod +x os/tests/test-qemu.sh
+          mkdir -p artifacts
+          os/tests/test-qemu.sh \
+            --image os/build/homeos/homeos.img \
+            --artifacts artifacts
+
       - name: Compress image and compute sha256
+        if: ${{ inputs.reproduce_tag == '' }}
         env:
           IMAGE_TAG: ${{ steps.stage.outputs.image_tag }}
         run: |
@@ -101,6 +134,7 @@ jobs:
           fi
 
       - name: Upload HomeOS image artifact
+        if: ${{ inputs.reproduce_tag == '' }}
         uses: actions/upload-artifact@v4
         with:
           name: homeos-image-${{ steps.stage.outputs.image_tag }}
@@ -108,13 +142,16 @@ jobs:
             artifacts/HomeOS-${{ steps.stage.outputs.image_tag }}.img.xz
             artifacts/HomeOS-${{ steps.stage.outputs.image_tag }}.img.xz.sha256
 
-      - name: Upload package list, boot configs, container capture, and sample report
+      - name: Upload package list, boot configs, container capture, QEMU logs, and sample report
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: homeos-checks-${{ steps.stage.outputs.image_tag }}
+          name: homeos-checks-${{ steps.stage.outputs.image_tag || inputs.reproduce_tag || github.run_id }}
           path: |
             artifacts/packages.txt
             artifacts/homeview-capture.png
             artifacts/homeos-report.txt
             artifacts/boot-a/
             artifacts/boot-b/
+            artifacts/qemu-boot-1.log
+            artifacts/qemu-boot-2.log
