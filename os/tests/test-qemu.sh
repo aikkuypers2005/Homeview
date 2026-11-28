@@ -37,6 +37,7 @@ BOOT_A="$IMG@@$((PART2_START * 512))"
 mcopy -n -i "$BOOT_A" ::/kernel8.img "$WORK_DIR/kernel8.img"
 mcopy -n -i "$BOOT_A" ::/initramfs8 "$WORK_DIR/initramfs8"
 mcopy -n -i "$BOOT_A" ::/bcm2711-rpi-4-b.dtb "$WORK_DIR/bcm2711-rpi-4-b.dtb"
+mcopy -n -i "$BOOT_A" ::/overlays/disable-bt.dtbo "$WORK_DIR/disable-bt.dtbo"
 mtype -i "$BOOT_A" ::/cmdline.txt > "$WORK_DIR/cmdline.txt"
 
 QEMU_CMDLINE="$(python3 - "$WORK_DIR/cmdline.txt" <<'PY'
@@ -75,16 +76,25 @@ echo "QEMU cmdline: $QEMU_CMDLINE"
 cp --sparse=always "$IMG" "$WORK_DIR/card.img"
 truncate -s 8G "$WORK_DIR/card.img"
 
-# Build a small Debian Trixie image with QEMU 10 (which includes -machine raspi4b).
+# Build a small Debian Trixie image with QEMU 10 (-machine raspi4b) and dtc (fdtoverlay).
 QEMU_IMAGE="homeos-qemu:trixie"
 if ! docker image inspect "$QEMU_IMAGE" >/dev/null 2>&1; then
     docker build -t "$QEMU_IMAGE" - <<'DOCKERFILE'
 FROM debian:trixie-slim
 RUN apt-get update && \
-    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-arm && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        device-tree-compiler \
+        qemu-system-arm && \
     rm -rf /var/lib/apt/lists/*
 DOCKERFILE
 fi
+
+# Apply overlays/disable-bt.dtbo to our temporary QEMU copy of the Pi 4B DTB so
+# PL011 UART0 (fe201000 -> ttyAMA0) is exposed to /dev/console instead of being
+# claimed by the Bluetooth serdev node (real Pi firmware applies DT overlays;
+# QEMU -dtb does not). The SD card image itself is not modified.
+docker run --rm -v "$WORK_DIR:/work" "$QEMU_IMAGE" \
+    fdtoverlay -i /work/bcm2711-rpi-4-b.dtb -o /work/bcm2711-rpi-4-b-qemu.dtb /work/disable-bt.dtbo
 
 run_qemu_boot() {
     local boot_num="$1"
@@ -107,7 +117,7 @@ run_qemu_boot() {
             -no-reboot \
             -kernel /work/kernel8.img \
             -initrd /work/initramfs8 \
-            -dtb /work/bcm2711-rpi-4-b.dtb \
+            -dtb /work/bcm2711-rpi-4-b-qemu.dtb \
             -drive file=/work/card.img,if=sd,format=raw \
             -append "$QEMU_CMDLINE" \
             -serial stdio \
