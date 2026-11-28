@@ -1,0 +1,29 @@
+[Unit]
+Description=Homeview smart home display
+After=systemd-user-sessions.service seatd.service dbus-broker.service sound.target homeos-timezone-restore.service
+Wants=seatd.service
+
+[Service]
+Type=simple
+User=homeview
+Group=homeview
+SupplementaryGroups=video render input audio tty
+WorkingDirectory=/var/lib/homeview
+RuntimeDirectory=homeview-run
+RuntimeDirectoryMode=0700
+Environment=XDG_RUNTIME_DIR=/run/homeview-run
+Environment=WLR_LIBINPUT_NO_DEVICES=1
+Environment=RUST_LOG=info,homeview=debug
+Environment=WGPU_BACKEND=vulkan
+# Always ensure the persisted Homeview config folder and graphics state directory exist
+# and belong to the unprivileged homeview user before starting.
+ExecStartPre=+/usr/bin/install -d -m 0755 -o homeview -g homeview /var/lib/homeview /var/lib/homeview/config /run/homeos-graphics
+ExecStartPre=+/bin/chown -R homeview:homeview /var/lib/homeview
+ExecStart=/usr/local/bin/homeos-launch.sh
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

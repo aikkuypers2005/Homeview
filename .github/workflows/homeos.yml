@@ -1,0 +1,181 @@
+name: HomeOS Image
+
+on:
+  push:
+    branches: ["homeos"]
+    paths:
+      - "os/**"
+      - ".cargo/config.toml"
+      - "crates/**"
+      - ".github/workflows/homeos.yml"
+  workflow_dispatch:
+    inputs:
+      reproduce_tag:
+        description: "Optional release tag (e.g. homeos-trial-1) to run checks against without rebuilding"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: homeos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build HomeOS image and run checks
+    runs-on: ubuntu-22.04-arm
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Read version from Cargo.toml
+        id: version
+        run: |
+          version="$(sed -n '/^\[workspace\.package\]/,/^\[workspace\.dependencies\]/s/^version *= *"\(.*\)"/\1/p' Cargo.toml)"
+          if [ -z "$version" ]; then
+            echo "::error::Could not read version from Cargo.toml"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install build and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --assume-yes --no-install-recommends \
+            build-essential pkg-config libasound2-dev libwayland-dev libxkbcommon-dev libvulkan-dev \
+            mtools squashfs-tools initramfs-tools systemd-container xz-utils fdisk file
+
+      - name: Download published image when reproducing a release tag
+        id: reproduce
+        if: ${{ inputs.reproduce_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.reproduce_tag }}
+        run: |
+          mkdir -p os/build/homeos artifacts
+          gh release download "$TAG" -D artifacts -p "*.img.xz"
+          xz_file="$(ls artifacts/*.img.xz | head -n 1)"
+          xz -d -c "$xz_file" > os/build/homeos/homeos.img
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust
+        if: ${{ inputs.reproduce_tag == '' }}
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Verify Pi 4 CPU feature guard rejects -C target-cpu=cortex-a72
+        if: ${{ inputs.reproduce_tag == '' }}
+        env:
+          HOMEVIEW_UPDATE_REPOSITORY: ${{ github.repository }}
+        run: |
+          if cargo rustc --release --locked -p homeview-ui --bin homeview -- -C target-cpu=cortex-a72 > artifacts-guard.log 2>&1; then
+            echo "::error::Expected compile_error! guard to fail when -C target-cpu=cortex-a72 is passed"
+            cat artifacts-guard.log
+            exit 1
+          fi
+          cat artifacts-guard.log
+          grep -q "Raspberry Pi 4" artifacts-guard.log
+          rm -f artifacts-guard.log
+
+      - name: Build Homeview for Raspberry Pi (arm64)
+        if: ${{ inputs.reproduce_tag == '' }}
+        env:
+          HOMEVIEW_UPDATE_REPOSITORY: ${{ github.repository }}
+        run: |
+          cargo build --release --locked -p homeview-ui
+          ldd target/release/homeview
+
+      - name: Stage HomeOS build inputs
+        id: stage
+        if: ${{ inputs.reproduce_tag == '' }}
+        run: |
+          chmod +x os/stage-inputs.sh os/run-bakery os/rules/populate-boot-b/run.py os/tests/check-image.py os/tests/test-container.sh os/tests/test-qemu.sh
+          ./os/stage-inputs.sh
+          image_tag="$(cat os/.stage/homeos-image-tag)"
+          echo "image_tag=$image_tag" >> "$GITHUB_OUTPUT"
+
+      - name: Build HomeOS system image with Rugix Bakery
+        if: ${{ inputs.reproduce_tag == '' }}
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          cd os
+          ./run-bakery bake system homeos --artifact homeos.img --release-version "$VERSION"
+          ls -lh build/homeos/
+
+      - name: Check image layout and contents (os/tests/check-image.py)
+        if: ${{ inputs.reproduce_tag == '' }}
+        run: |
+          mkdir -p artifacts
+          python3 os/tests/check-image.py \
+            --image os/build/homeos/homeos.img \
+            --repo-root . \
+            --artifacts artifacts
+
+      - name: Boot system in container and capture Homeview (os/tests/test-container.sh)
+        if: ${{ inputs.reproduce_tag == '' }}
+        run: |
+          sudo os/tests/test-container.sh \
+            --image os/build/homeos/homeos.img \
+            --artifacts artifacts
+          sudo chown -R "$(id -u):$(id -g)" artifacts
+
+      - name: Boot SD card twice in QEMU raspi4b (os/tests/test-qemu.sh)
+        run: |
+          chmod +x os/tests/test-qemu.sh
+          mkdir -p artifacts
+          os/tests/test-qemu.sh \
+            --image os/build/homeos/homeos.img \
+            --artifacts artifacts
+
+      - name: Compress image and compute sha256
+        if: ${{ inputs.reproduce_tag == '' }}
+        env:
+          IMAGE_TAG: ${{ steps.stage.outputs.image_tag }}
+        run: |
+          out="artifacts/HomeOS-${IMAGE_TAG}.img.xz"
+          xz -T0 -6 -c os/build/homeos/homeos.img > "$out"
+          (cd artifacts && sha256sum "HomeOS-${IMAGE_TAG}.img.xz" > "HomeOS-${IMAGE_TAG}.img.xz.sha256")
+          ls -lh artifacts/
+          cat "artifacts/HomeOS-${IMAGE_TAG}.img.xz.sha256"
+
+          xz_bytes="$(stat -c%s "$out")"
+          xz_mib="$(( (xz_bytes + 1048575) / 1048576 ))"
+          echo "Compressed image size: ${xz_mib} MiB (limit 576 MiB)"
+          if [ "$xz_mib" -gt 576 ]; then
+            echo "::error::Compressed image (${xz_mib} MiB) exceeds 576 MiB limit"
+            exit 1
+          fi
+
+      - name: Upload HomeOS image artifact
+        if: ${{ inputs.reproduce_tag == '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: homeos-image-${{ steps.stage.outputs.image_tag }}
+          path: |
+            artifacts/HomeOS-${{ steps.stage.outputs.image_tag }}.img.xz
+            artifacts/HomeOS-${{ steps.stage.outputs.image_tag }}.img.xz.sha256
+
+      - name: Ensure artifacts are readable for upload
+        if: always()
+        run: |
+          if [ -d artifacts ]; then
+            sudo chown -R "$(id -u):$(id -g)" artifacts
+          fi
+
+      - name: Upload package list, boot configs, container capture, QEMU logs, and sample report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: homeos-checks-${{ steps.stage.outputs.image_tag || inputs.reproduce_tag || github.run_id }}
+          path: |
+            artifacts/packages.txt
+            artifacts/homeview-capture.png
+            artifacts/homeview-capture-pi4-limits.png
+            artifacts/homeos-report.txt
+            artifacts/boot-a/
+            artifacts/boot-b/
+            artifacts/qemu-boot-1.log
+            artifacts/qemu-boot-2.log

@@ -1,0 +1,12 @@
+[Unit]
+Description=Restore saved HomeOS time zone from data partition
+DefaultDependencies=no
+After=local-fs.target
+Before=sysinit.target systemd-timedated.service homeview.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/homeos-timezone-restore.sh
+
+[Install]
+WantedBy=sysinit.target

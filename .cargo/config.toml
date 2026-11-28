@@ -1,6 +1,7 @@
-# Build settings that only apply when compiling for the Raspberry Pi (64-bit).
+# Build settings for Raspberry Pi (64-bit ARM).
 #
-# The Pi 4's processor is a Cortex-A72. Telling the compiler so lets it use everything that
-# processor has; the result runs on a Pi 4 or newer and nowhere else, which is the point.
-[target.aarch64-unknown-linux-gnu]
-rustflags = ["-C", "target-cpu=cortex-a72"]
+# One binary must run on every Raspberry Pi 4 and Pi 5. We intentionally set no target-cpu
+# override for aarch64-unknown-linux-gnu so the compiler targets plain 64-bit ARM (baseline
+# ARMv8-A / NEON only). The Pi 4's Cortex-A72 was built without the optional ARMv8 Crypto
+# extensions (aes, sha2, pmull) that -C target-cpu=cortex-a72 turns on; crates that can use
+# faster instructions check the processor at runtime instead.

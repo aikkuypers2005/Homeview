@@ -1,0 +1,5 @@
+# Grow the SD card layout on first boot: creates system-b (2GiB) and a data
+# partition filling all remaining card space, silently before systemd starts.
+[layout]
+type = "default"
+system-size = "2GiB"

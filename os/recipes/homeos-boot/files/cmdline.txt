@@ -1,0 +1,1 @@
+console=tty3 loglevel=0 vt.global_cursor_default=0 systemd.show_status=false rd.systemd.show_status=false udev.log_level=0 rd.udev.log_level=0 fullscreen_logo=1 fullscreen_logo_name=homeos-splash.tga rugix.init.quiet rootfstype=squashfs rootwait

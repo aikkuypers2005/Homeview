@@ -1,0 +1,4 @@
+description = "Install the Homeview binary, systemd kiosk service, and adapted polkit/udev rules."
+category = "HomeOS"
+priority = -1000
+dependencies = ["homeos-system"]

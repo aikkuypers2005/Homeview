@@ -1,0 +1,3 @@
+# Keep the writable root overlay in RAM so the A/B system partitions stay
+# untouched and only explicitly persisted paths write to the SD card data area.
+overlay = "in-memory"

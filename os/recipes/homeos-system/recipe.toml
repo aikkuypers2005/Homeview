@@ -1,0 +1,4 @@
+description = "Install HomeOS Debian Trixie system packages, state persistence, services, and boot report."
+category = "HomeOS"
+priority = 0
+dependencies = ["core/rugix-ctrl"]

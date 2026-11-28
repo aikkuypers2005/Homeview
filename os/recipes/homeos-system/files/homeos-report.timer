@@ -1,0 +1,13 @@
+# Write the diagnostic report ~30s after startup (early picture) and again at
+# ~2 minutes (catches slow Wi-Fi or early crash loops) without delaying Homeview.
+[Unit]
+Description=Delayed HomeOS start-up report writer
+
+[Timer]
+OnStartupSec=30s
+OnStartupSec=120s
+AccuracySec=1s
+Unit=homeos-report.service
+
+[Install]
+WantedBy=timers.target

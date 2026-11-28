@@ -1,0 +1,11 @@
+[Unit]
+Description=Start SSH only if an owner public key is present on the config partition
+After=network.target
+Before=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/homeos-ssh-check.sh
+
+[Install]
+WantedBy=multi-user.target
