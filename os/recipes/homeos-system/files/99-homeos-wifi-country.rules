@@ -1,0 +1,3 @@
+# When a Wi-Fi chip appears (possibly after NetworkManager has already started its boot
+# ordering), set its regulatory country right away without blocking boot on devices with none.
+ACTION=="add", SUBSYSTEM=="ieee80211", RUN+="/usr/local/bin/homeos-wifi-country.sh"

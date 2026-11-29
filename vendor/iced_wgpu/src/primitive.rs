@@ -30,6 +30,39 @@ pub trait Primitive: Debug + Send + Sync + 'static {
         target: &wgpu::TextureView,
         clip_bounds: &Rectangle<u32>,
     );
+
+    /// Homeview: whether this primitive draws into the frame's open render pass with
+    /// [`draw`](Self::draw) instead of recording passes of its own with
+    /// [`render`](Self::render). Asked before the pass is touched, so it must not depend on
+    /// anything that happens while drawing. On a tile-based chip every pass of its own loads
+    /// and stores the whole frame.
+    fn draws_in_pass(&self) -> bool {
+        false
+    }
+
+    /// Homeview: draws the primitive inside the frame's open render pass, at the same place
+    /// in the layer's order where [`render`](Self::render) would have run. Only called when
+    /// [`draws_in_pass`](Self::draws_in_pass) is true, and only when `clip_bounds` is not
+    /// empty. It sets its own pipeline, bindings and scissor, and must not sample the frame
+    /// it draws into.
+    fn draw<'a>(
+        &self,
+        _storage: &'a Storage,
+        _render_pass: &mut wgpu::RenderPass<'a>,
+        _clip_bounds: &Rectangle<u32>,
+    ) {
+    }
+
+    /// Homeview: work on the primitive's own textures that does not read the frame, recorded
+    /// after every primitive of the frame has been prepared and before the frame's first
+    /// render pass, in layer and instance order. Only called for primitives that are drawn
+    /// this frame (their clip bounds are not empty).
+    fn encode_before(
+        &self,
+        _encoder: &mut wgpu::CommandEncoder,
+        _storage: &Storage,
+    ) {
+    }
 }
 
 #[derive(Debug)]
