@@ -448,6 +448,38 @@ fn choose_copy_kind(look: &Look, physical: Rectangle, scissor: Rectangle<u32>) -
     }
 }
 
+/// True when `physical` maps the whole picture onto `picture_size` at exact integer pixel
+/// positions, so every pixel samples a texel centre and nearest filtering gives the same
+/// colour as linear filtering with one texture fetch instead of four.
+fn is_one_to_one(physical: Rectangle, crop: [f32; 4], picture_size: (u32, u32)) -> bool {
+    crop == WHOLE_PICTURE
+        && physical.x.fract() == 0.0
+        && physical.y.fract() == 0.0
+        && physical.width == picture_size.0 as f32
+        && physical.height == picture_size.1 as f32
+}
+
+/// Which pipeline a picture draw uses: opaque unmasked draws disable blending completely so
+/// the tile chip writes straight to the tile buffer without reading the destination first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CopyPipeline {
+    ReplaceOpaque,
+    ReplaceWash,
+    BlendWash,
+    BlendRounded,
+    BlendGraded,
+}
+
+fn choose_copy_pipeline(look: &Look, physical: Rectangle, scissor: Rectangle<u32>) -> CopyPipeline {
+    match choose_copy_kind(look, physical, scissor) {
+        CopyKind::Opaque => CopyPipeline::ReplaceOpaque,
+        CopyKind::Wash if look.opacity >= 1.0 => CopyPipeline::ReplaceWash,
+        CopyKind::Wash => CopyPipeline::BlendWash,
+        CopyKind::Rounded => CopyPipeline::BlendRounded,
+        CopyKind::Graded => CopyPipeline::BlendGraded,
+    }
+}
+
 /// Where a draw covering `physical` may touch a frame whose drawable part is `clip`: what
 /// the toolkit would have given that draw as its own clip. `None` when nothing is left.
 fn clip_within(physical: Rectangle, clip: &Rectangle<u32>) -> Option<Rectangle<u32>> {
@@ -470,6 +502,9 @@ fn to_clip(rect: Rectangle, size: (u32, u32)) -> [f32; 4] {
 struct Picture {
     view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
+    /// The same picture bound with a nearest-neighbour sampler, used for 1:1 pixel-aligned
+    /// copies where nearest matches linear bit-for-bit at a quarter of the texture reads.
+    nearest_bind_group: wgpu::BindGroup,
     size: (u32, u32),
     used: Instant,
     // Kept so the texture lives as long as its view.
@@ -487,29 +522,31 @@ struct Setting {
     used: Instant,
 }
 
-/// Dedicated pipelines for the four copy shader variants so plain draws never carry the
-/// register pressure of rounded-corner or colour-grading code.
+/// Dedicated pipelines for the copy shader variants so plain draws never carry the register
+/// pressure of rounded-corner or colour-grading code, and opaque draws disable blending.
 struct CopyPipelines {
-    opaque: wgpu::RenderPipeline,
-    wash: wgpu::RenderPipeline,
-    rounded: wgpu::RenderPipeline,
-    graded: wgpu::RenderPipeline,
+    replace_opaque: wgpu::RenderPipeline,
+    replace_wash: wgpu::RenderPipeline,
+    blend_wash: wgpu::RenderPipeline,
+    blend_rounded: wgpu::RenderPipeline,
+    blend_graded: wgpu::RenderPipeline,
 }
 
 impl CopyPipelines {
-    fn get(&self, kind: CopyKind) -> &wgpu::RenderPipeline {
-        match kind {
-            CopyKind::Opaque => &self.opaque,
-            CopyKind::Wash => &self.wash,
-            CopyKind::Rounded => &self.rounded,
-            CopyKind::Graded => &self.graded,
+    fn get(&self, which: CopyPipeline) -> &wgpu::RenderPipeline {
+        match which {
+            CopyPipeline::ReplaceOpaque => &self.replace_opaque,
+            CopyPipeline::ReplaceWash => &self.replace_wash,
+            CopyPipeline::BlendWash => &self.blend_wash,
+            CopyPipeline::BlendRounded => &self.blend_rounded,
+            CopyPipeline::BlendGraded => &self.blend_graded,
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ListedPipeline {
-    Copy(CopyKind),
+    Copy(CopyPipeline),
     Shadow,
 }
 
@@ -536,16 +573,16 @@ struct Gpu {
     /// the frame's own layout (`FrameSource::layout`), so the graphics library treats the two
     /// as one and the frame binds wherever a picture does.
     picture_layout: wgpu::BindGroupLayout,
-    /// The same filtering as the frame's sampler.
+    /// Linear filtering, matching the frame's sampler, for scaled or blurred draws.
     sampler: wgpu::Sampler,
-    /// Plain copy overwriting an offscreen picture (capture and blur halvings).
-    replace_copy: wgpu::RenderPipeline,
+    /// Nearest filtering for 1:1 pixel-aligned copies.
+    nearest_sampler: wgpu::Sampler,
     /// Separable Gaussian blur overwriting an offscreen picture.
     replace_blur: wgpu::RenderPipeline,
-    /// Blended copy variants onto the frame (single draw).
-    blend: CopyPipelines,
-    /// Blended copy variants reading settings from a [`List`].
-    blend_listed: CopyPipelines,
+    /// Copy variants for single draws (capture, blur halvings, stretch, single composite).
+    single: CopyPipelines,
+    /// Copy variants reading settings from a [`List`].
+    listed: CopyPipelines,
     /// Soft shadow reading settings from a [`List`].
     shadow_listed: wgpu::RenderPipeline,
     settings_layout: wgpu::BindGroupLayout,
@@ -650,12 +687,15 @@ pub fn stretch<'a>(
     let Some(gpu) = storage.get::<Gpu>() else {
         return;
     };
+    // Stretched backgrounds (the Home glow and the Weather sky) are always opaque and scaled up,
+    // so they overwrite the frame with no blending and linear filtering.
     gpu.draw_in_pass(
         render_pass,
         clip_bounds,
         slot.0,
         derived(slot.0, STRETCH_SETTING),
-        CopyKind::Opaque,
+        CopyPipeline::ReplaceOpaque,
+        false,
     );
 }
 
@@ -702,6 +742,12 @@ impl Gpu {
             min_filter: wgpu::FilterMode::Linear,
             ..wgpu::SamplerDescriptor::default()
         });
+        let nearest_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("homeview compositor nearest sampler"),
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            ..wgpu::SamplerDescriptor::default()
+        });
         let settings_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("homeview compositor settings layout"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -742,7 +788,7 @@ impl Gpu {
                         layout: &wgpu::PipelineLayout,
                         vertex_entry: &str,
                         fragment_entry: &str,
-                        blend| {
+                        blend: Option<wgpu::BlendState>| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(layout),
@@ -759,41 +805,48 @@ impl Gpu {
                     entry_point: fragment_entry,
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
-                        blend: Some(blend),
+                        blend,
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
                 multiview: None,
             })
         };
-        let copy_pipelines = |prefix: &str, layout: &wgpu::PipelineLayout, blend| CopyPipelines {
-            opaque: pipeline(
-                &format!("{prefix} opaque"),
+        let copy_pipelines = |prefix: &str, layout: &wgpu::PipelineLayout| CopyPipelines {
+            replace_opaque: pipeline(
+                &format!("{prefix} replace opaque"),
                 layout,
                 "vs_uv",
                 "fs_copy_opaque",
-                blend,
+                None,
             ),
-            wash: pipeline(
-                &format!("{prefix} wash"),
+            replace_wash: pipeline(
+                &format!("{prefix} replace wash"),
                 layout,
                 "vs_uv",
                 "fs_copy_wash",
-                blend,
+                None,
             ),
-            rounded: pipeline(
-                &format!("{prefix} rounded"),
+            blend_wash: pipeline(
+                &format!("{prefix} blend wash"),
+                layout,
+                "vs_uv",
+                "fs_copy_wash",
+                Some(wgpu::BlendState::ALPHA_BLENDING),
+            ),
+            blend_rounded: pipeline(
+                &format!("{prefix} blend rounded"),
                 layout,
                 "vs_main",
                 "fs_copy_rounded",
-                blend,
+                Some(wgpu::BlendState::ALPHA_BLENDING),
             ),
-            graded: pipeline(
-                &format!("{prefix} graded"),
+            blend_graded: pipeline(
+                &format!("{prefix} blend graded"),
                 layout,
                 "vs_main",
                 "fs_copy_graded",
-                blend,
+                Some(wgpu::BlendState::ALPHA_BLENDING),
             ),
         };
         let alignment = device.limits().min_uniform_buffer_offset_alignment as usize;
@@ -801,36 +854,22 @@ impl Gpu {
             format,
             picture_layout,
             sampler,
-            replace_copy: pipeline(
-                "homeview compositor replace copy",
-                &layout,
-                "vs_uv",
-                "fs_copy_opaque",
-                wgpu::BlendState::REPLACE,
-            ),
+            nearest_sampler,
             replace_blur: pipeline(
                 "homeview compositor replace blur",
                 &layout,
                 "vs_uv",
                 "fs_blur",
-                wgpu::BlendState::REPLACE,
+                None,
             ),
-            blend: copy_pipelines(
-                "homeview compositor blend",
-                &layout,
-                wgpu::BlendState::ALPHA_BLENDING,
-            ),
-            blend_listed: copy_pipelines(
-                "homeview compositor blend listed",
-                &list_pipeline_layout,
-                wgpu::BlendState::ALPHA_BLENDING,
-            ),
+            single: copy_pipelines("homeview compositor single", &layout),
+            listed: copy_pipelines("homeview compositor listed", &list_pipeline_layout),
             shadow_listed: pipeline(
                 "homeview compositor shadow listed",
                 &list_pipeline_layout,
                 "vs_local",
                 "fs_shadow",
-                wgpu::BlendState::ALPHA_BLENDING,
+                Some(wgpu::BlendState::ALPHA_BLENDING),
             ),
             settings_layout,
             list_layout,
@@ -890,11 +929,26 @@ impl Gpu {
                 },
             ],
         });
+        let nearest_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("homeview compositor picture nearest"),
+            layout: &self.picture_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.nearest_sampler),
+                },
+            ],
+        });
         self.pictures.insert(
             key,
             Picture {
                 view,
                 bind_group,
+                nearest_bind_group,
                 size,
                 used: Instant::now(),
                 _texture: texture,
@@ -1083,7 +1137,8 @@ impl Gpu {
         clip: &Rectangle<u32>,
         source: u64,
         setting: u64,
-        kind: CopyKind,
+        pipeline: CopyPipeline,
+        nearest: bool,
     ) {
         let (Some(source), Some(setting)) =
             (self.pictures.get(&source), self.settings.get(&setting))
@@ -1093,11 +1148,16 @@ impl Gpu {
         if clip.width == 0 || clip.height == 0 {
             return;
         }
+        let source_bind_group = if nearest {
+            &source.nearest_bind_group
+        } else {
+            &source.bind_group
+        };
         // Counted for `--bench`; does nothing otherwise.
         iced_wgpu::bench::draw();
         pass.set_scissor_rect(clip.x, clip.y, clip.width, clip.height);
-        pass.set_pipeline(self.blend.get(kind));
-        pass.set_bind_group(0, &source.bind_group, &[]);
+        pass.set_pipeline(self.single.get(pipeline));
+        pass.set_bind_group(0, source_bind_group, &[]);
         pass.set_bind_group(1, &setting.bind_group, &[]);
         pass.draw(0..6, 0..1);
     }
@@ -1133,15 +1193,23 @@ impl Gpu {
             let Ok(offset) = u32::try_from(index * self.list_stride) else {
                 continue;
             };
-            let wanted = match draw {
+            let (wanted, source_bind_group) = match draw {
                 Draw::Picture { look, .. } => {
-                    ListedPipeline::Copy(choose_copy_kind(look, *area, scissor))
+                    let bg = if is_one_to_one(*area, look.crop, source.size) {
+                        &source.nearest_bind_group
+                    } else {
+                        &source.bind_group
+                    };
+                    (
+                        ListedPipeline::Copy(choose_copy_pipeline(look, *area, scissor)),
+                        bg,
+                    )
                 }
-                Draw::Shadow { .. } => ListedPipeline::Shadow,
+                Draw::Shadow { .. } => (ListedPipeline::Shadow, &source.bind_group),
             };
             if current_pipeline != Some(wanted) {
                 let pipeline = match wanted {
-                    ListedPipeline::Copy(kind) => self.blend_listed.get(kind),
+                    ListedPipeline::Copy(which) => self.listed.get(which),
                     ListedPipeline::Shadow => &self.shadow_listed,
                 };
                 pass.set_pipeline(pipeline);
@@ -1150,7 +1218,7 @@ impl Gpu {
             // Counted for `--bench`; does nothing otherwise.
             iced_wgpu::bench::draw();
             pass.set_scissor_rect(scissor.x, scissor.y, scissor.width, scissor.height);
-            pass.set_bind_group(0, &source.bind_group, &[]);
+            pass.set_bind_group(0, source_bind_group, &[]);
             pass.set_bind_group(1, &list.bind_group, &[offset]);
             pass.draw(0..6, 0..1);
         }
@@ -1309,7 +1377,7 @@ impl Primitive for Op {
                     slot.0,
                     frame,
                     derived(slot.0, CAPTURE_SETTING),
-                    &gpu.replace_copy,
+                    &gpu.single.replace_opaque,
                 );
                 if let Some(done) = done {
                     done.store(true, Ordering::Release);
@@ -1331,7 +1399,7 @@ impl Primitive for Op {
                         key,
                         &input.bind_group,
                         derived(to.0, BLUR_STEP + u64::from(step)),
-                        &gpu.replace_copy,
+                        &gpu.single.replace_opaque,
                     );
                     previous = key;
                 }
@@ -1378,12 +1446,14 @@ impl Primitive for Op {
         };
         match self {
             Op::Composite { slot, key, look } => {
-                let kind = gpu
-                    .settings
-                    .get(key)
-                    .map(|setting| choose_copy_kind(look, setting.area, *clip_bounds))
-                    .unwrap_or(CopyKind::Graded);
-                gpu.draw_in_pass(render_pass, clip_bounds, slot.0, *key, kind);
+                let (pipeline, nearest) = match (gpu.settings.get(key), gpu.pictures.get(&slot.0)) {
+                    (Some(setting), Some(picture)) => (
+                        choose_copy_pipeline(look, setting.area, *clip_bounds),
+                        is_one_to_one(setting.area, look.crop, picture.size),
+                    ),
+                    _ => (CopyPipeline::BlendGraded, false),
+                };
+                gpu.draw_in_pass(render_pass, clip_bounds, slot.0, *key, pipeline, nearest);
             }
             Op::Pictures { key, draws, .. } => {
                 gpu.draw_pictures(render_pass, clip_bounds, *key, draws);
@@ -1631,5 +1701,48 @@ mod tests {
             ..Look::default()
         };
         assert_eq!(choose_copy_kind(&graded, full, scissor), CopyKind::Graded);
+    }
+
+    #[test]
+    fn opaque_unmasked_draws_disable_blending_and_one_to_one_draws_use_nearest_filtering() {
+        let full = Rectangle::new((0.0, 0.0).into(), (1920.0, 1200.0).into());
+        let scissor = Rectangle::<u32>::with_size((1920, 1200).into());
+
+        // Card BACK: 1:1, opaque, unmasked -> no blending, nearest sampler.
+        assert_eq!(
+            choose_copy_pipeline(&Look::default(), full, scissor),
+            CopyPipeline::ReplaceOpaque
+        );
+        assert!(is_one_to_one(full, WHOLE_PICTURE, (1920, 1200)));
+
+        // App BACK: zoomed, opaque, washed -> no blending, linear sampler.
+        let zoomed = Rectangle::new((-19.2, -12.0).into(), (1958.4, 1224.0).into());
+        let app_back = Look {
+            wash_amount: 0.35,
+            ..Look::default()
+        };
+        assert_eq!(
+            choose_copy_pipeline(&app_back, zoomed, scissor),
+            CopyPipeline::ReplaceWash
+        );
+        assert!(!is_one_to_one(zoomed, WHOLE_PICTURE, (1920, 1200)));
+
+        // Card dimmed BACK (Balanced): 1:1, opacity < 1 -> alpha blending, nearest sampler.
+        let dim = Look {
+            opacity: 0.5,
+            wash_amount: 0.42,
+            ..Look::default()
+        };
+        assert_eq!(
+            choose_copy_pipeline(&dim, full, scissor),
+            CopyPipeline::BlendWash
+        );
+        assert!(is_one_to_one(full, WHOLE_PICTURE, (1920, 1200)));
+
+        // Blurred backdrop (1/8 size) and cropped or fractional rectangles keep linear filtering.
+        assert!(!is_one_to_one(full, WHOLE_PICTURE, (240, 150)));
+        assert!(!is_one_to_one(full, [0.1, 0.0, 0.9, 1.0], (1920, 1200)));
+        let fractional = Rectangle::new((0.5, 0.0).into(), (1920.0, 1200.0).into());
+        assert!(!is_one_to_one(fractional, WHOLE_PICTURE, (1920, 1200)));
     }
 }
