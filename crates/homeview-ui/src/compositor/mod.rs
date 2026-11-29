@@ -30,6 +30,13 @@ use iced_wgpu::primitive::Renderer as _;
 const BLUR_HALVINGS: u32 = 3;
 /// Pictures and settings nobody has used for this long are thrown away.
 const UNUSED_AFTER: Duration = Duration::from_secs(8);
+/// How many large unused pictures are kept for reuse (two full screens is 18 MB).
+const MOST_SPARE: usize = 2;
+
+/// Whether a picture of `size` is large enough to keep for reuse: about half a screen or more.
+fn worth_keeping(size: (u32, u32)) -> bool {
+    u64::from(size.0) * u64::from(size.1) >= 1_000_000
+}
 
 /// True when the frame can be read, so snapshots, fades and blur work.
 pub fn available() -> bool {
@@ -398,6 +405,11 @@ struct Gpu {
     /// what the device allows as an offset.
     list_stride: usize,
     pictures: HashMap<u64, Picture>,
+    /// Large pictures nobody uses any more, kept for the next picture of the same size: the
+    /// photograph of the whole screen behind a move is 9 MB, and making it anew for every
+    /// move after a pause costs time on the first, already heaviest, frame. Every picture is
+    /// cleared before it is drawn into, so nothing old shows through.
+    spare: Vec<Picture>,
     settings: HashMap<u64, Setting>,
     lists: HashMap<u64, List>,
     last_cleanup: Instant,
@@ -599,6 +611,7 @@ impl Gpu {
             list_layout,
             list_stride: list_stride(alignment),
             pictures: HashMap::new(),
+            spare: Vec::new(),
             settings: HashMap::new(),
             lists: HashMap::new(),
             last_cleanup: Instant::now(),
@@ -619,6 +632,15 @@ impl Gpu {
                 picture.used = Instant::now();
                 return;
             }
+        }
+        if let Some(old) = self.pictures.remove(&key) {
+            self.keep_spare(old);
+        }
+        if let Some(index) = self.spare.iter().position(|p| p.size == size) {
+            let mut picture = self.spare.swap_remove(index);
+            picture.used = Instant::now();
+            self.pictures.insert(key, picture);
+            return;
         }
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("homeview compositor picture"),
@@ -659,6 +681,18 @@ impl Gpu {
                 _texture: texture,
             },
         );
+    }
+
+    /// Keeps a picture nobody uses for a later one of the same size, if it is large enough
+    /// to be worth it; the oldest spare goes when there are too many.
+    fn keep_spare(&mut self, picture: Picture) {
+        if !worth_keeping(picture.size) {
+            return;
+        }
+        self.spare.push(picture);
+        if self.spare.len() > MOST_SPARE {
+            self.spare.remove(0);
+        }
     }
 
     /// Stores the numbers for one draw under `key`.
@@ -764,8 +798,17 @@ impl Gpu {
             return;
         }
         self.last_cleanup = now;
-        self.pictures
-            .retain(|key, p| *key == BLANK || now.duration_since(p.used) < UNUSED_AFTER);
+        let unused: Vec<u64> = self
+            .pictures
+            .iter()
+            .filter(|(key, p)| **key != BLANK && now.duration_since(p.used) >= UNUSED_AFTER)
+            .map(|(key, _)| *key)
+            .collect();
+        for key in unused {
+            if let Some(picture) = self.pictures.remove(&key) {
+                self.keep_spare(picture);
+            }
+        }
         self.settings
             .retain(|_, s| now.duration_since(s.used) < UNUSED_AFTER);
         self.lists
@@ -1184,6 +1227,17 @@ mod tests {
         let sources: Vec<u64> = pictures.draws.iter().map(Draw::source).collect();
         assert_eq!(sources, vec![1, BLANK, 3]);
         assert_eq!(pictures.draws[1].bounds(), card.expand(40.0));
+    }
+
+    #[test]
+    fn only_large_unused_pictures_are_kept_for_reuse() {
+        assert!(
+            worth_keeping((1920, 1200)),
+            "the whole screen behind a move"
+        );
+        assert!(worth_keeping((1100, 920)), "a large card");
+        assert!(!worth_keeping((480, 300)), "the glow, drawn small");
+        assert!(!worth_keeping((240, 150)), "a blur step");
     }
 
     #[test]
