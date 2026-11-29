@@ -488,6 +488,171 @@ fn clip_within(physical: Rectangle, clip: &Rectangle<u32>) -> Option<Rectangle<u
         .and_then(Rectangle::snap)
 }
 
+/// Minimum interior area (in physical pixels) before splitting a rounded picture into an
+/// unmasked interior cross plus a corner/edge rim, or punching it out of layers behind it.
+/// Below this (~128×128, e.g. a small button at the start of an open) one draw is cheaper.
+const MIN_SPLIT_PIXELS: u64 = 16_384;
+
+fn clamp_edge(value: f32, lo: u32, hi: u32) -> u32 {
+    if value <= lo as f32 {
+        lo
+    } else if value >= hi as f32 {
+        hi
+    } else {
+        value as u32
+    }
+}
+
+fn rect_from_edges(x0: u32, y0: u32, x1: u32, y1: u32) -> Option<Rectangle<u32>> {
+    (x1 > x0 && y1 > y0).then(|| Rectangle {
+        x: x0,
+        y: y0,
+        width: x1 - x0,
+        height: y1 - y0,
+    })
+}
+
+fn rect_pixels(rect: Rectangle<u32>) -> u64 {
+    u64::from(rect.width) * u64::from(rect.height)
+}
+
+/// Exact integer scissor partition of `scissor` for a rounded rectangle `physical` with
+/// physical corner radius `radius_px`.
+///
+/// Inside `interior` (up to three disjoint rectangles forming a cross), `rounded_distance` in
+/// `compositor.wgsl` is guaranteed `<= -1.5`, so coverage is identically `1.0` and the draw
+/// can use the unmasked opaque/wash pipeline with no corner math. `rim` holds the remaining
+/// edges and corners so `interior ∪ rim == scissor` with no overlap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RoundedSplit {
+    interior: [Option<Rectangle<u32>>; 3],
+    rim: [Option<Rectangle<u32>>; 8],
+}
+
+impl RoundedSplit {
+    fn interior_pixels(&self) -> u64 {
+        self.interior
+            .iter()
+            .flatten()
+            .map(|r| rect_pixels(*r))
+            .sum()
+    }
+}
+
+fn split_rounded(physical: Rectangle, radius_px: f32, scissor: Rectangle<u32>) -> RoundedSplit {
+    let sx0 = scissor.x;
+    let sy0 = scissor.y;
+    let sx1 = scissor.x + scissor.width;
+    let sy1 = scissor.y + scissor.height;
+
+    let shorter = 0.5 * physical.width.min(physical.height);
+    let r = radius_px.max(0.0).min(shorter);
+    if r <= 0.0 && covers_scissor(physical, scissor) {
+        return RoundedSplit {
+            interior: [Some(scissor), None, None],
+            rim: [None; 8],
+        };
+    }
+
+    // Matching `compositor.wgsl`'s `rounded_distance`: `extent = min(r * 1.528, shorter)`.
+    // Insetting by 1 full pixel keeps every interior pixel centre at least 1.5 px inside the
+    // edge and corner extent, so coverage is identically 1.0 even under interpolator rounding.
+    let extent = if r <= 0.0 {
+        0.0
+    } else {
+        (r * 1.528).min(shorter)
+    };
+    let in_x0 = clamp_edge((physical.x + 1.0).ceil(), sx0, sx1);
+    let in_x1 = clamp_edge((physical.x + physical.width - 1.0).floor(), in_x0, sx1);
+    let in_y0 = clamp_edge((physical.y + 1.0).ceil(), sy0, sy1);
+    let in_y1 = clamp_edge((physical.y + physical.height - 1.0).floor(), in_y0, sy1);
+    if in_x0 >= in_x1 || in_y0 >= in_y1 {
+        return RoundedSplit {
+            interior: [None; 3],
+            rim: [Some(scissor), None, None, None, None, None, None, None],
+        };
+    }
+
+    let cx0 = clamp_edge((physical.x + extent + 1.0).ceil(), in_x0, in_x1);
+    let cx1 = clamp_edge(
+        (physical.x + physical.width - extent - 1.0).floor(),
+        cx0,
+        in_x1,
+    );
+    let cy0 = clamp_edge((physical.y + extent + 1.0).ceil(), in_y0, in_y1);
+    let cy1 = clamp_edge(
+        (physical.y + physical.height - extent - 1.0).floor(),
+        cy0,
+        in_y1,
+    );
+
+    RoundedSplit {
+        interior: [
+            rect_from_edges(in_x0, cy0, in_x1, cy1),
+            rect_from_edges(cx0, in_y0, cx1, cy0),
+            rect_from_edges(cx0, cy1, cx1, in_y1),
+        ],
+        rim: [
+            rect_from_edges(sx0, sy0, sx1, in_y0),
+            rect_from_edges(sx0, in_y1, sx1, sy1),
+            rect_from_edges(sx0, in_y0, cx0, cy0),
+            rect_from_edges(cx1, in_y0, sx1, cy0),
+            rect_from_edges(sx0, cy0, in_x0, cy1),
+            rect_from_edges(in_x1, cy0, sx1, cy1),
+            rect_from_edges(sx0, cy1, cx0, in_y1),
+            rect_from_edges(cx1, cy1, sx1, in_y1),
+        ],
+    }
+}
+
+/// Subtracts `hole` from `outer`, appending up to 4 pairwise-disjoint rectangles whose union
+/// equals `outer \ hole`.
+fn subtract_rect(outer: Rectangle<u32>, hole: Rectangle<u32>, out: &mut Vec<Rectangle<u32>>) {
+    let ox0 = outer.x;
+    let oy0 = outer.y;
+    let ox1 = outer.x + outer.width;
+    let oy1 = outer.y + outer.height;
+
+    let hx0 = hole.x.max(ox0);
+    let hy0 = hole.y.max(oy0);
+    let hx1 = (hole.x + hole.width).min(ox1);
+    let hy1 = (hole.y + hole.height).min(oy1);
+    if hx0 >= hx1 || hy0 >= hy1 {
+        out.push(outer);
+        return;
+    }
+
+    for rect in [
+        rect_from_edges(ox0, oy0, ox1, hy0),
+        rect_from_edges(ox0, hy1, ox1, oy1),
+        rect_from_edges(ox0, hy0, hx0, hy1),
+        rect_from_edges(hx1, hy0, ox1, hy1),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        out.push(rect);
+    }
+}
+
+/// Subtracts every rectangle in `holes` from `outer`, returning pairwise-disjoint rectangles
+/// covering `outer \ ⋃ holes`.
+fn subtract_holes(outer: Rectangle<u32>, holes: &[Rectangle<u32>]) -> Vec<Rectangle<u32>> {
+    let mut visible = vec![outer];
+    let mut next = Vec::new();
+    for &hole in holes {
+        next.clear();
+        for rect in visible.drain(..) {
+            subtract_rect(rect, hole, &mut next);
+        }
+        std::mem::swap(&mut visible, &mut next);
+        if visible.is_empty() {
+            break;
+        }
+    }
+    visible
+}
+
 /// Converts a rectangle in physical pixels to clip space for a target of `size`.
 fn to_clip(rect: Rectangle, size: (u32, u32)) -> [f32; 4] {
     let (w, h) = (size.0.max(1) as f32, size.1.max(1) as f32);
@@ -561,6 +726,8 @@ struct List {
     bytes: Vec<u8>,
     /// For each draw, the area it covers in physical pixels, which it is clipped to.
     areas: Vec<Rectangle>,
+    /// Physical pixels per logical pixel when `areas` were prepared.
+    scale: f32,
     used: Instant,
 }
 
@@ -1015,6 +1182,7 @@ impl Gpu {
         key: u64,
         params: &[Params],
         areas: Vec<Rectangle>,
+        scale: f32,
     ) {
         let stride = self.list_stride;
         let bytes = pack(params, stride);
@@ -1052,6 +1220,7 @@ impl Gpu {
                     capacity,
                     bytes: Vec::new(),
                     areas: Vec::new(),
+                    scale,
                     used: Instant::now(),
                 },
             );
@@ -1061,6 +1230,7 @@ impl Gpu {
         };
         list.used = Instant::now();
         list.areas = areas;
+        list.scale = scale;
         if list.bytes != bytes {
             iced_wgpu::bench::upload(); // Counted for `--bench`; does nothing otherwise.
             queue.write_buffer(&list.buffer, 0, &bytes);
@@ -1162,9 +1332,13 @@ impl Gpu {
         pass.draw(0..6, 0..1);
     }
 
-    /// Draws a [`Pictures`] list inside the frame's open render pass. Every draw is exactly
-    /// what [`Gpu::draw_in_pass`] would do for it on its own: same blending, settings and
-    /// clip, skipped in the same cases.
+    /// Draws a [`Pictures`] list inside the frame's open render pass. Every pixel comes out
+    /// identical to calling [`Gpu::draw_in_pass`] for each draw in order:
+    /// - opaque front pictures punch their interior cross out of earlier backdrop/shadow draws
+    ///   using disjoint scissor rects, avoiding overdraw where the front picture overwrites the
+    ///   pixel completely;
+    /// - rounded pictures split their unmasked interior cross onto the fast opaque/wash shader
+    ///   and run `fs_copy_rounded` only on the narrow edge and corner rim.
     fn draw_pictures<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
@@ -1179,7 +1353,31 @@ impl Gpu {
         let Some(list) = self.lists.get(&key) else {
             return;
         };
+
+        // Find any opaque picture in the list whose interior completely overwrites earlier draws.
+        // In practice this is the moving `FRONT` layer (90%+ of card/app frames have opacity 1).
+        let mut occluders: Vec<(usize, [Option<Rectangle<u32>>; 3])> = Vec::new();
+        for (index, (draw, area)) in draws.iter().zip(&list.areas).enumerate() {
+            if draw.skipped(skip) || !self.pictures.contains_key(&draw.source()) {
+                continue;
+            }
+            let Draw::Picture { look, .. } = draw else {
+                continue;
+            };
+            if look.opacity < 1.0 {
+                continue;
+            }
+            let Some(scissor) = clip_within(*area, clip) else {
+                continue;
+            };
+            let split = split_rounded(*area, look.corner_radius * list.scale, scissor);
+            if split.interior_pixels() >= MIN_SPLIT_PIXELS {
+                occluders.push((index, split.interior));
+            }
+        }
+
         let mut current_pipeline: Option<ListedPipeline> = None;
+        let mut holes: Vec<Rectangle<u32>> = Vec::new();
         for (index, (draw, area)) in draws.iter().zip(&list.areas).enumerate() {
             if draw.skipped(skip) {
                 continue;
@@ -1193,6 +1391,14 @@ impl Gpu {
             let Ok(offset) = u32::try_from(index * self.list_stride) else {
                 continue;
             };
+
+            holes.clear();
+            for (occ_index, rects) in &occluders {
+                if *occ_index > index {
+                    holes.extend(rects.iter().flatten().copied());
+                }
+            }
+
             let (wanted, source_bind_group) = match draw {
                 Draw::Picture { look, .. } => {
                     let bg = if is_one_to_one(*area, look.crop, source.size) {
@@ -1207,20 +1413,56 @@ impl Gpu {
                 }
                 Draw::Shadow { .. } => (ListedPipeline::Shadow, &source.bind_group),
             };
-            if current_pipeline != Some(wanted) {
-                let pipeline = match wanted {
-                    ListedPipeline::Copy(which) => self.listed.get(which),
-                    ListedPipeline::Shadow => &self.shadow_listed,
-                };
-                pass.set_pipeline(pipeline);
-                current_pipeline = Some(wanted);
+
+            let mut emit = |which: ListedPipeline, rects: &[Rectangle<u32>]| {
+                if rects.is_empty() {
+                    return;
+                }
+                if current_pipeline != Some(which) {
+                    let pipeline = match which {
+                        ListedPipeline::Copy(copy) => self.listed.get(copy),
+                        ListedPipeline::Shadow => &self.shadow_listed,
+                    };
+                    pass.set_pipeline(pipeline);
+                    current_pipeline = Some(which);
+                }
+                pass.set_bind_group(0, source_bind_group, &[]);
+                pass.set_bind_group(1, &list.bind_group, &[offset]);
+                for rect in rects {
+                    // Counted for `--bench`; does nothing otherwise.
+                    iced_wgpu::bench::draw();
+                    pass.set_scissor_rect(rect.x, rect.y, rect.width, rect.height);
+                    pass.draw(0..6, 0..1);
+                }
+            };
+
+            if holes.is_empty() {
+                if let (
+                    Draw::Picture { look, .. },
+                    ListedPipeline::Copy(CopyPipeline::BlendRounded),
+                ) = (draw, wanted)
+                {
+                    let split = split_rounded(*area, look.corner_radius * list.scale, scissor);
+                    if split.interior_pixels() >= MIN_SPLIT_PIXELS {
+                        let interior_pipeline = if look.opacity >= 1.0 {
+                            CopyPipeline::ReplaceOpaque
+                        } else {
+                            CopyPipeline::BlendWash
+                        };
+                        let interior_rects: Vec<Rectangle<u32>> =
+                            split.interior.into_iter().flatten().collect();
+                        let rim_rects: Vec<Rectangle<u32>> =
+                            split.rim.into_iter().flatten().collect();
+                        emit(ListedPipeline::Copy(interior_pipeline), &interior_rects);
+                        emit(wanted, &rim_rects);
+                        continue;
+                    }
+                }
+                emit(wanted, &[scissor]);
+            } else {
+                let visible = subtract_holes(scissor, &holes);
+                emit(wanted, &visible);
             }
-            // Counted for `--bench`; does nothing otherwise.
-            iced_wgpu::bench::draw();
-            pass.set_scissor_rect(scissor.x, scissor.y, scissor.width, scissor.height);
-            pass.set_bind_group(0, source_bind_group, &[]);
-            pass.set_bind_group(1, &list.bind_group, &[offset]);
-            pass.draw(0..6, 0..1);
         }
     }
 }
@@ -1352,7 +1594,7 @@ impl Primitive for Op {
                     });
                     areas.push(physical);
                 }
-                gpu.set_list(device, queue, *key, &params, areas);
+                gpu.set_list(device, queue, *key, &params, areas, scale);
             }
         }
     }
@@ -1744,5 +1986,142 @@ mod tests {
         assert!(!is_one_to_one(full, [0.1, 0.0, 0.9, 1.0], (1920, 1200)));
         let fractional = Rectangle::new((0.5, 0.0).into(), (1920.0, 1200.0).into());
         assert!(!is_one_to_one(fractional, WHOLE_PICTURE, (1920, 1200)));
+    }
+
+    /// Mirrors `rounded_distance` in `compositor.wgsl` so tests can verify the interior split
+    /// matches the shader on every pixel centre.
+    fn rounded_distance_cpu(px: f32, py: f32, width: f32, height: f32, radius: f32) -> f32 {
+        let hx = width * 0.5;
+        let hy = height * 0.5;
+        let shorter = hx.min(hy);
+        let r = radius.min(shorter);
+        if r <= 0.0 {
+            let ox = (px - hx).abs() - hx;
+            let oy = (py - hy).abs() - hy;
+            return ox.max(oy);
+        }
+        let extent = (r * 1.528).min(shorter);
+        let qx = (px - hx).abs() - (hx - extent);
+        let qy = (py - hy).abs() - (hy - extent);
+        let cx = qx.max(0.0);
+        let cy = qy.max(0.0);
+        let along = if cx > 0.0 || cy > 0.0 {
+            let power = -0.6931472 / (1.0 - 0.2928932 * r / extent).ln();
+            (cx.powf(power) + cy.powf(power)).powf(1.0 / power)
+        } else {
+            0.0
+        };
+        along + qx.max(qy).min(0.0) - extent
+    }
+
+    fn contains_pixel(rect: Rectangle<u32>, x: u32, y: u32) -> bool {
+        x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height
+    }
+
+    #[test]
+    fn rounded_split_partitions_the_scissor_exactly_and_keeps_every_interior_pixel_fully_opaque() {
+        let cases = [
+            // Normal card with fractional coordinates and continuous corners.
+            (
+                Rectangle::new((12.3, 15.7).into(), (140.4, 96.6).into()),
+                18.0_f32,
+                Rectangle::<u32>::with_size((180, 130).into()),
+            ),
+            // Unrounded shrinking app with fractional edges.
+            (
+                Rectangle::new((7.4, 5.2).into(), (110.2, 80.6).into()),
+                0.0_f32,
+                Rectangle::<u32>::with_size((140, 100).into()),
+            ),
+            // Capsule/pill where 2 * extent exceeds the height.
+            (
+                Rectangle::new((10.0, 20.0).into(), (120.0, 32.0).into()),
+                16.0_f32,
+                Rectangle::<u32>::with_size((150, 70).into()),
+            ),
+            // Partially off-screen card.
+            (
+                Rectangle::new((-20.5, -10.25).into(), (100.0, 80.0).into()),
+                20.0_f32,
+                Rectangle::<u32>::with_size((120, 100).into()),
+            ),
+            // Unrounded rect covering the entire scissor (no rim needed).
+            (
+                Rectangle::new((-4.0, -4.0).into(), (108.0, 88.0).into()),
+                0.0_f32,
+                Rectangle::<u32>::with_size((100, 80).into()),
+            ),
+            // Tiny sliver with no interior.
+            (
+                Rectangle::new((10.2, 10.2).into(), (1.5, 20.0).into()),
+                4.0_f32,
+                Rectangle::<u32>::with_size((40, 40).into()),
+            ),
+        ];
+
+        for (physical, radius, clip) in cases {
+            let scissor = clip_within(physical, &clip).expect("non-empty test case");
+            let split = split_rounded(physical, radius, scissor);
+            let interior: Vec<_> = split.interior.into_iter().flatten().collect();
+            let rim: Vec<_> = split.rim.into_iter().flatten().collect();
+
+            for y in scissor.y..scissor.y + scissor.height {
+                for x in scissor.x..scissor.x + scissor.width {
+                    let in_hits = interior
+                        .iter()
+                        .filter(|r| contains_pixel(**r, x, y))
+                        .count();
+                    let rim_hits = rim.iter().filter(|r| contains_pixel(**r, x, y)).count();
+                    assert_eq!(
+                        in_hits + rim_hits,
+                        1,
+                        "pixel ({x}, {y}) covered {in_hits}+{rim_hits} times for {physical:?}"
+                    );
+                    if in_hits == 1 {
+                        let d = rounded_distance_cpu(
+                            x as f32 + 0.5 - physical.x,
+                            y as f32 + 0.5 - physical.y,
+                            physical.width,
+                            physical.height,
+                            radius,
+                        );
+                        assert!(
+                            d <= -0.5,
+                            "interior pixel ({x}, {y}) has distance {d} > -0.5 for {physical:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn subtracting_an_opaque_interior_covers_every_pixel_outside_the_holes_once() {
+        let outer = Rectangle::<u32>::with_size((160, 120).into());
+        let card = Rectangle::new((24.4, 18.6).into(), (110.2, 82.8).into());
+        let scissor = clip_within(card, &outer).unwrap();
+        let split = split_rounded(card, 16.0, scissor);
+        let holes: Vec<_> = split.interior.into_iter().flatten().collect();
+        assert!(!holes.is_empty());
+
+        let visible = subtract_holes(outer, &holes);
+        assert!(
+            visible.len() <= 8,
+            "at most 8 disjoint bands around a cross"
+        );
+        for y in 0..outer.height {
+            for x in 0..outer.width {
+                let inside_hole = holes.iter().any(|h| contains_pixel(*h, x, y));
+                let hits = visible.iter().filter(|r| contains_pixel(**r, x, y)).count();
+                assert_eq!(
+                    hits,
+                    usize::from(!inside_hole),
+                    "pixel ({x}, {y}) inside_hole={inside_hole} hits={hits}"
+                );
+            }
+        }
+
+        // A full-screen opaque front leaves nothing of the backdrop to draw.
+        assert!(subtract_holes(outer, &[outer]).is_empty());
     }
 }
