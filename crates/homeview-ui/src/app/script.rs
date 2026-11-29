@@ -2,26 +2,70 @@
 //!
 //! `--filmstrip DIR` steps the animation clock by hand and saves, for every transition, one
 //! picture holding sixteen frames of it: exactly what a 60-frames-a-second screen would show.
-//! `--bench FILE` runs the same transitions in real time and writes how evenly their frames
-//! arrived. Both use the sample home and never touch real devices or saved settings.
+//! `--bench FILE` runs the same transitions, and more, in real time and writes how evenly
+//! their frames arrived and where each frame's time went, plus how much the screen redraws
+//! while nothing is touched. Both use the sample home and never touch real devices or saved
+//! settings.
+
+mod report;
 
 use std::time::Instant;
 
 use homeview_core::events::HomeEvent;
 use homeview_core::models::DoorbellAlert;
+use homeview_core::weather::SavedLocation;
+use homeview_system::power::PowerAction;
 use iced::window::Screenshot;
-use iced::Task;
+use iced::{Element, Task};
 
-use super::{HomeviewApp, Message, Page, SetupMessage, SetupStep};
-use crate::motion::probe::{self, Pacing};
+use super::{HomeviewApp, Message, Page, SetupMessage, SetupStep, SystemMessage};
+use crate::motion::probe;
 use crate::motion::{clock, source};
 use crate::views::keyboard::{KeyPress, KeyboardTarget};
+use crate::views::settings_screen::SettingsPane;
+use homeview_core::accounts::{GraphicsLevel, IntegrationApp};
 
 /// Which scripted run was asked for, and where its output goes.
 #[derive(Debug, Clone)]
 pub enum ScriptKind {
     Filmstrip(String),
-    Bench(String),
+    Bench(BenchPlan),
+}
+
+/// What `--bench` was asked to do.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BenchPlan {
+    /// The text table goes here; the JSON next to it, with `.json` as its extension.
+    pub path: String,
+    /// `--repeat N`: how many times every transition runs.
+    pub repeat: u32,
+    /// `--rest SECS`: how long each rest step watches an untouched screen.
+    pub rest_secs: u32,
+    /// `--gpu-sync`: wait for the graphics chip after every frame, so each frame shows its
+    /// own chip time (frames come slower; see `iced_wgpu::bench::enable_gpu_sync`).
+    pub gpu_sync: bool,
+}
+
+impl BenchPlan {
+    pub fn new(path: String) -> Self {
+        Self {
+            path,
+            repeat: 1,
+            rest_secs: 10,
+            gpu_sync: false,
+        }
+    }
+}
+
+/// Reads a graphics level as `--graphics` takes it (for any scripted run).
+pub fn graphics_level(name: &str) -> Option<GraphicsLevel> {
+    match name {
+        "automatic" => Some(GraphicsLevel::Automatic),
+        "full" => Some(GraphicsLevel::Full),
+        "balanced" => Some(GraphicsLevel::Balanced),
+        "reduced" => Some(GraphicsLevel::Reduced),
+        _ => None,
+    }
 }
 
 /// The frames of each transition that go on its picture, counted from the first frame after
@@ -47,6 +91,23 @@ enum Act {
     /// Turns Reduce Motion off and pushes the Setup Assistant on to a page, whatever the
     /// page showing.
     SetupTo(Page),
+    /// Shows the first camera live (`true`) or goes back to all cameras (`false`).
+    WatchFirstCamera(bool),
+    /// Switches the Weather screen to the sample city with this index.
+    WeatherCity(usize),
+}
+
+/// What a step is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Use {
+    /// The filmstrip and the benchmark.
+    Both,
+    /// The benchmark only, so the filmstrip keeps its pictures and their numbers.
+    Bench,
+    /// The filmstrip only (a change of mind part-way through needs the hand clock).
+    Film,
+    /// The benchmark only: watch the screen untouched for the rest time.
+    Rest,
 }
 
 struct Step {
@@ -59,6 +120,7 @@ struct Step {
     /// How many screen frames each picture frame stands for: 1 for the usual half-second
     /// moves, more for something slower (a greeting takes over a second to write).
     pace: u32,
+    used: Use,
 }
 
 fn steps() -> Vec<Step> {
@@ -68,6 +130,7 @@ fn steps() -> Vec<Step> {
         act: Act::Send(message),
         then: None,
         pace: 1,
+        used: Use::Both,
     };
     let act = |name, act| Step {
         name,
@@ -75,15 +138,39 @@ fn steps() -> Vec<Step> {
         act,
         then: None,
         pace: 1,
+        used: Use::Both,
+    };
+    let bench = |name, act| Step {
+        name,
+        press: None,
+        act,
+        then: None,
+        pace: 1,
+        used: Use::Bench,
+    };
+    let send = Act::Send;
+    let rest = |name| Step {
+        name,
+        press: None,
+        act: Act::Send(Message::NoOp),
+        then: None,
+        pace: 1,
+        used: Use::Rest,
     };
     let setup = Message::Setup;
-    vec![
+    let pane = Message::SelectSettingsPane;
+    let mut steps = vec![
         step(
             "open_spotify",
             Some("dock_spotify"),
             Message::OpenSpotifyDrawer,
         ),
         step("close_spotify", None, Message::CloseModal),
+        Step {
+            press: Some("dock_sonos"),
+            ..bench("open_sonos", send(Message::OpenSonosModal))
+        },
+        bench("close_sonos", send(Message::CloseModal)),
         step(
             "open_lights",
             Some("pill_lights"),
@@ -97,12 +184,18 @@ fn steps() -> Vec<Step> {
         step("close_light_detail", None, Message::CloseModal),
         step("close_lights", None, Message::CloseModal),
         step("open_cameras", Some("dock_eufy"), Message::OpenCameras),
+        bench("watch_camera", Act::WatchFirstCamera(true)),
+        bench("unwatch_camera", Act::WatchFirstCamera(false)),
         step("close_cameras", None, Message::CloseModal),
+        rest("rest_home"),
         step(
             "open_weather",
             Some("weather_card"),
             Message::OpenWeatherApp,
         ),
+        rest("rest_weather"),
+        bench("weather_next_city", Act::WeatherCity(1)),
+        bench("weather_first_city", Act::WeatherCity(0)),
         step(
             "keyboard_in",
             None,
@@ -115,7 +208,91 @@ fn steps() -> Vec<Step> {
             Some("dock_settings"),
             Message::OpenSettings,
         ),
+        rest("rest_settings"),
+    ];
+    // Every page of Settings, there and back again from General, where Settings opens.
+    for (to, back, target) in [
+        (
+            "settings_to_wifi",
+            "settings_wifi_back",
+            SettingsPane::WifiNetwork,
+        ),
+        (
+            "settings_to_display",
+            "settings_display_back",
+            SettingsPane::DisplayBrightness,
+        ),
+        (
+            "settings_to_sounds",
+            "settings_sounds_back",
+            SettingsPane::SoundsChime,
+        ),
+        (
+            "settings_to_climate",
+            "settings_climate_back",
+            SettingsPane::ClimateSensors,
+        ),
+        (
+            "settings_to_update",
+            "settings_update_back",
+            SettingsPane::SoftwareUpdate,
+        ),
+        (
+            "settings_to_language",
+            "settings_language_back",
+            SettingsPane::Language,
+        ),
+        (
+            "settings_to_hue",
+            "settings_hue_back",
+            SettingsPane::App(IntegrationApp::PhilipsHue),
+        ),
+        (
+            "settings_to_spotify",
+            "settings_spotify_back",
+            SettingsPane::App(IntegrationApp::Spotify),
+        ),
+        (
+            "settings_to_sonos",
+            "settings_sonos_back",
+            SettingsPane::App(IntegrationApp::Sonos),
+        ),
+        (
+            "settings_to_eufy",
+            "settings_eufy_back",
+            SettingsPane::App(IntegrationApp::Eufy),
+        ),
+    ] {
+        steps.push(bench(to, send(pane(target))));
+        steps.push(bench(back, send(pane(SettingsPane::General))));
+    }
+    steps.extend([
+        bench(
+            "wifi_phone_card_in",
+            send(Message::System(SystemMessage::WifiPhoneSetup)),
+        ),
+        bench("wifi_phone_card_out", send(Message::CloseModal)),
+        bench(
+            "restart_card_in",
+            send(Message::System(SystemMessage::AskPower(
+                PowerAction::Restart,
+            ))),
+        ),
+        bench("restart_card_out", send(Message::CloseModal)),
+        bench("erase_card_in", send(Message::AskErase)),
+        bench("erase_card_out", send(Message::CloseModal)),
         step("close_settings", None, Message::CloseSettings),
+        // The thermostat's link on the Home Screen, and the shortcut back from Settings to
+        // the lights.
+        bench(
+            "home_to_settings_climate",
+            send(Message::OpenSettingsPane(SettingsPane::ClimateSensors)),
+        ),
+        bench(
+            "lights_card_from_settings",
+            send(Message::OpenLightsFromSettings),
+        ),
+        bench("close_lights_card", send(Message::CloseModal)),
         step(
             "banner_in",
             None,
@@ -138,6 +315,7 @@ fn steps() -> Vec<Step> {
             act: Act::Send(Message::OpenSonosModal),
             then: Some((6, Act::Send(Message::CloseModal))),
             pace: 1,
+            used: Use::Film,
         },
         Step {
             name: "reduce_motion_open_spotify",
@@ -145,6 +323,7 @@ fn steps() -> Vec<Step> {
             act: Act::Reduced(true, Message::OpenSpotifyDrawer),
             then: None,
             pace: 1,
+            used: Use::Both,
         },
         step("reduce_motion_close_spotify", None, Message::CloseModal),
         // The Setup Assistant. Erasing opens it at Hello, as the button in Settings will (in
@@ -156,6 +335,7 @@ fn steps() -> Vec<Step> {
             act: Act::GreetFromStart,
             then: None,
             pace: 2,
+            used: Use::Both,
         },
         step("setup_push_from_hello", None, setup(SetupMessage::Begin)),
         step(
@@ -173,7 +353,8 @@ fn steps() -> Vec<Step> {
             Act::SetupTo(Page::Step(SetupStep::Welcome)),
         ),
         step("setup_get_started", None, setup(SetupMessage::GetStarted)),
-    ]
+    ]);
+    steps
 }
 
 enum Phase {
@@ -185,6 +366,18 @@ enum Phase {
     AwaitShot,
 }
 
+/// Where the benchmark is between two beats.
+enum Beat {
+    /// Nothing under way: the next step starts at the next beat.
+    Idle,
+    /// A transition was started at this moment.
+    Tapped(Instant),
+    /// A rest step's screen is settling; watching starts at the next beat.
+    Settling,
+    /// A rest step is watching since this moment.
+    Resting(Instant),
+}
+
 pub struct ScriptRun {
     kind: ScriptKind,
     steps: Vec<Step>,
@@ -193,10 +386,12 @@ pub struct ScriptRun {
     /// Which of `FILM_FRAMES` is being captured.
     shot: usize,
     shots: Vec<Screenshot>,
-    /// Benchmark: when the running transition was started, and the beats left to wait first.
-    tapped: Option<Instant>,
+    /// Benchmark: what is under way, the beats left to wait first, and which round of
+    /// `--repeat` this is (from 0).
+    beat: Beat,
     warm_up: u32,
-    rows: Vec<(&'static str, Option<Pacing>)>,
+    round: u32,
+    samples: Vec<report::Sample>,
 }
 
 impl ScriptRun {
@@ -204,12 +399,21 @@ impl ScriptRun {
     pub fn new(kind: ScriptKind, only: Option<&str>) -> Self {
         source::enable_script();
         let mut steps = steps();
+        steps.retain(|step| match (&kind, step.used) {
+            (ScriptKind::Filmstrip(_), use_) => matches!(use_, Use::Both | Use::Film),
+            (ScriptKind::Bench(_), use_) => use_ != Use::Film,
+        });
         if let Some(only) = only {
             steps.retain(|step| step.name.contains(only));
         }
         match kind {
             ScriptKind::Filmstrip(_) => clock::use_manual(),
-            ScriptKind::Bench(_) => probe::enable(),
+            ScriptKind::Bench(ref plan) => {
+                probe::enable();
+                if plan.gpu_sync {
+                    iced_wgpu::bench::enable_gpu_sync();
+                }
+            }
         }
         Self {
             kind,
@@ -218,14 +422,22 @@ impl ScriptRun {
             phase: Phase::Settle(SETTLE_FRAMES),
             shot: 0,
             shots: Vec::new(),
-            tapped: None,
+            beat: Beat::Idle,
             warm_up: WARM_UP_BEATS,
-            rows: Vec::new(),
+            round: 0,
+            samples: Vec::new(),
         }
     }
 
     pub fn is_filmstrip(&self) -> bool {
         matches!(self.kind, ScriptKind::Filmstrip(_))
+    }
+
+    fn plan(&self) -> Option<&BenchPlan> {
+        match &self.kind {
+            ScriptKind::Bench(plan) => Some(plan),
+            ScriptKind::Filmstrip(_) => None,
+        }
     }
 }
 
@@ -234,6 +446,26 @@ fn screenshot() -> Task<Message> {
 }
 
 impl HomeviewApp {
+    /// What the program runs for every message: `update`, timed when benchmarking.
+    pub fn measured_update(&mut self, message: Message) -> Task<Message> {
+        let started = probe::start();
+        if started.is_some() {
+            probe::message(&message);
+        }
+        let task = self.update(message);
+        probe::finish(probe::Phase::Update, started);
+        task
+    }
+
+    /// What the program runs to build the screen: `view`, timed when benchmarking. Without
+    /// `--bench` the screen is handed over exactly as `view` built it.
+    pub fn measured_view(&self) -> Element<'_, Message> {
+        let started = probe::start();
+        let view = self.view();
+        probe::finish(probe::Phase::View, started);
+        probe::measured(view)
+    }
+
     fn script_act(&mut self, act: Act) -> Task<Message> {
         match act {
             Act::Send(message) => self.update(message),
@@ -270,6 +502,22 @@ impl HomeviewApp {
                 }
                 self.update(Message::NoOp)
             }
+            Act::WatchFirstCamera(watch) => {
+                let camera = self
+                    .snapshot
+                    .cameras
+                    .first()
+                    .map(|camera| camera.id.clone())
+                    .filter(|_| watch);
+                self.update(Message::WatchCamera(camera))
+            }
+            Act::WeatherCity(index) => {
+                let presets = SavedLocation::default_presets();
+                match presets.get(index).or(presets.first()) {
+                    Some(city) => self.update(Message::SelectWeatherCity(city.clone())),
+                    None => Task::none(),
+                }
+            }
         }
     }
 
@@ -280,7 +528,11 @@ impl HomeviewApp {
             tracing::warn!("{}: nothing named {:?} is on screen", step.name, step.press);
         }
         let act = step.act.clone();
-        run.tapped = Some(Instant::now());
+        run.beat = if step.used == Use::Rest {
+            Beat::Settling
+        } else {
+            Beat::Tapped(Instant::now())
+        };
         self.script_act(act)
     }
 
@@ -361,78 +613,115 @@ impl HomeviewApp {
         task
     }
 
-    /// Benchmark: time for the next transition.
+    /// Benchmark: a beat of the slow clock that paces the steps.
     pub(super) fn script_beat(&mut self) -> Task<Message> {
         let Some(mut run) = self.script.take() else {
             return Task::none();
         };
-        if run.warm_up > 0 {
-            run.warm_up -= 1;
-            probe::take();
-            self.script = Some(run);
-            return Task::none();
-        }
-        // What the transition that has just finished looked like.
-        if let Some(tapped) = run.tapped.take() {
-            let name = run.steps[run.step].name;
-            run.rows.push((name, probe::pacing(tapped, &probe::take())));
-            run.step += 1;
-        }
-        // Steps that change their mind part-way are for the filmstrip only.
-        while run
-            .steps
-            .get(run.step)
-            .is_some_and(|step| step.then.is_some())
-        {
-            run.step += 1;
-        }
-        let task = if run.step >= run.steps.len() {
-            if let ScriptKind::Bench(path) = &run.kind {
-                match std::fs::write(path, bench_report(&run.rows)) {
-                    Ok(()) => tracing::info!("Saved benchmark to {path}"),
-                    Err(err) => tracing::warn!("Could not save {path}: {err:#}"),
-                }
-            }
-            iced::exit()
-        } else {
-            self.script_start(&mut run)
-        };
+        let task = self.bench_beat(&mut run);
         self.script = Some(run);
         task
     }
-}
 
-/// The benchmark's results as a table.
-fn bench_report(rows: &[(&'static str, Option<Pacing>)]) -> String {
-    let mut out = String::from(
-        "transition                      first frame   frames   median    worst    late\n",
-    );
-    let mut all_late = 0.0;
-    let mut measured = 0;
-    for (name, pacing) in rows {
-        match pacing {
-            Some(p) => {
-                out.push_str(&format!(
-                    "{name:<30} {:>9.1} ms {:>8} {:>6.1} ms {:>6.1} ms {:>6.1}%\n",
-                    p.first_frame_ms,
-                    p.frames,
-                    p.median_ms,
-                    p.worst_ms,
-                    p.late_share * 100.0
-                ));
-                all_late += p.late_share;
-                measured += 1;
+    fn bench_beat(&mut self, run: &mut ScriptRun) -> Task<Message> {
+        if run.warm_up > 0 {
+            run.warm_up -= 1;
+            probe::take();
+            return Task::none();
+        }
+        let now = Instant::now();
+        match std::mem::replace(&mut run.beat, Beat::Idle) {
+            Beat::Idle => {}
+            Beat::Tapped(tapped) => {
+                // What the transition that has just finished looked like.
+                let costs = probe::costs(tapped, &probe::take());
+                let secs = now.duration_since(tapped).as_secs_f32();
+                run.samples.push(report::Sample {
+                    name: run.steps[run.step].name,
+                    round: run.round,
+                    rest: false,
+                    secs,
+                    uptime_s: report::uptime_before(secs),
+                    costs,
+                });
+                run.step += 1;
             }
-            None => out.push_str(&format!("{name:<30} (no moving frames)\n")),
+            Beat::Settling => {
+                probe::take();
+                run.beat = Beat::Resting(now);
+                return Task::none();
+            }
+            Beat::Resting(since) => {
+                let rest_secs = run.plan().map_or(10, |plan| plan.rest_secs);
+                if now.duration_since(since).as_secs_f32() < rest_secs as f32 {
+                    run.beat = Beat::Resting(since);
+                    return Task::none();
+                }
+                let costs = probe::costs(since, &probe::take());
+                let secs = now.duration_since(since).as_secs_f32();
+                run.samples.push(report::Sample {
+                    name: run.steps[run.step].name,
+                    round: run.round,
+                    rest: true,
+                    secs,
+                    uptime_s: report::uptime_before(secs),
+                    costs,
+                });
+                run.step += 1;
+            }
+        }
+        if run.step >= run.steps.len() {
+            let repeat = run.plan().map_or(1, |plan| plan.repeat.max(1));
+            run.round += 1;
+            if run.round < repeat {
+                run.step = 0;
+            } else {
+                if let Some(plan) = run.plan() {
+                    self.write_bench(plan, &run.samples);
+                }
+                return iced::exit();
+            }
+        }
+        self.script_start(run)
+    }
+
+    fn write_bench(&self, plan: &BenchPlan, samples: &[report::Sample]) {
+        let effects = crate::graphics::effects(self.graphics_in_force);
+        let (adapter, backend) = iced_wgpu::bench::adapter().unwrap_or_default();
+        let header = report::Header {
+            commit: option_env!("HOMEVIEW_BUILD_COMMIT").unwrap_or("unknown"),
+            version: env!("CARGO_PKG_VERSION"),
+            optimised: !cfg!(debug_assertions),
+            surface: iced_wgpu::bench::surface().unwrap_or_default(),
+            viewport: format!("{}x{}", self.viewport.width, self.viewport.height),
+            backend,
+            adapter,
+            graphics: format!("{:?} ({effects:?})", self.graphics_in_force),
+            language: homeview_i18n::current().code.to_string(),
+            repeat: plan.repeat.max(1),
+            rest_secs: plan.rest_secs,
+            gpu_sync: plan.gpu_sync,
+            budget_ms: probe::BUDGET_MS,
+        };
+        let table_path = std::path::Path::new(&plan.path);
+        let mut json_path = table_path.with_extension("json");
+        let table_path = if json_path == table_path {
+            json_path = table_path.to_path_buf();
+            table_path.with_extension("txt")
+        } else {
+            table_path.to_path_buf()
+        };
+        let summary = report::summarise(samples);
+        for (path, text) in [
+            (&table_path, report::table(&header, &summary)),
+            (&json_path, report::json(&header, &summary, samples)),
+        ] {
+            match std::fs::write(path, text) {
+                Ok(()) => tracing::info!("Saved benchmark to {}", path.display()),
+                Err(err) => tracing::warn!("Could not save {}: {err:#}", path.display()),
+            }
         }
     }
-    if measured > 0 {
-        out.push_str(&format!(
-            "\nlate frames over all transitions: {:.1}%\n",
-            all_late / measured as f32 * 100.0
-        ));
-    }
-    out
 }
 
 /// Lays the frames of one transition out in a grid, each at a quarter of its size, and saves
@@ -505,18 +794,67 @@ mod tests {
     }
 
     #[test]
-    fn the_report_has_a_line_for_every_transition() {
-        let pacing = Pacing {
-            first_frame_ms: 4.2,
-            frames: 31,
-            median_ms: 16.7,
-            worst_ms: 17.9,
-            late_share: 0.0,
-        };
-        let report = bench_report(&[("open_spotify", Some(pacing)), ("banner_out", None)]);
-        assert!(report.contains("open_spotify"));
-        assert!(report.contains("16.7 ms"));
-        assert!(report.contains("banner_out"));
-        assert!(report.contains("late frames over all transitions: 0.0%"));
+    fn the_filmstrip_keeps_exactly_its_old_steps_in_their_old_order() {
+        let film: Vec<&str> = steps()
+            .iter()
+            .filter(|step| matches!(step.used, Use::Both | Use::Film))
+            .map(|step| step.name)
+            .collect();
+        assert_eq!(
+            film,
+            [
+                "open_spotify",
+                "close_spotify",
+                "open_lights",
+                "open_light_detail",
+                "close_light_detail",
+                "close_lights",
+                "open_cameras",
+                "close_cameras",
+                "open_weather",
+                "keyboard_in",
+                "keyboard_out",
+                "close_weather",
+                "open_settings",
+                "close_settings",
+                "banner_in",
+                "banner_out",
+                "doorbell_in",
+                "doorbell_out",
+                "open_sonos_then_close_early",
+                "reduce_motion_open_spotify",
+                "reduce_motion_close_spotify",
+                "setup_open",
+                "setup_greeting_written",
+                "setup_push_from_hello",
+                "setup_push_forward",
+                "setup_push_back",
+                "setup_reduce_motion_push",
+                "setup_push_to_welcome",
+                "setup_get_started",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_benchmark_rests_on_home_weather_and_settings_and_moves_every_settings_page_both_ways() {
+        let steps = steps();
+        let bench: Vec<&str> = steps
+            .iter()
+            .filter(|step| step.used != Use::Film)
+            .map(|step| step.name)
+            .collect();
+        for name in ["rest_home", "rest_weather", "rest_settings", "open_sonos"] {
+            assert!(bench.contains(&name), "{name} is missing");
+        }
+        let to = bench
+            .iter()
+            .filter(|name| name.starts_with("settings_to_"))
+            .count();
+        let back = bench
+            .iter()
+            .filter(|name| name.starts_with("settings_") && name.ends_with("_back"))
+            .count();
+        assert_eq!(to, back, "every page has a way back");
     }
 }

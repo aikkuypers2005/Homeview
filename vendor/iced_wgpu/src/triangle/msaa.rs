@@ -180,6 +180,7 @@ impl Blit {
                 v: region_size.height as f32 / targets.size.height as f32,
             };
 
+            crate::bench::upload(); // Homeview: counted for `--bench`.
             belt.write_buffer(
                 encoder,
                 &self.ratio,
@@ -207,6 +208,7 @@ impl Blit {
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
     ) {
+        crate::bench::pass_named("iced msaa blit"); // Homeview: counted for `--bench`.
         let mut render_pass =
             encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("iced_wgpu::triangle::msaa render pass"),
@@ -230,6 +232,7 @@ impl Blit {
             &self.targets.as_ref().unwrap().bind_group,
             &[],
         );
+        crate::bench::draw(); // Homeview: counted for `--bench`.
         render_pass.draw(0..6, 0..1);
     }
 }
