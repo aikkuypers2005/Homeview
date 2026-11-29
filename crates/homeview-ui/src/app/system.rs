@@ -255,8 +255,12 @@ impl HomeviewApp {
                 self.sys.page_address = address;
             }
             SystemEvent::Updates(status) => {
-                self.sys.updates = status;
-                self.sys.note_offer();
+                // Scripted runs set update states themselves; ignore background worker reports so
+                // neither startup nor periodic checks alter screenshots, filmstrips, or benchmarks.
+                if !self.is_scripted() {
+                    self.sys.updates = status;
+                    self.sys.note_offer();
+                }
             }
             SystemEvent::PowerFailed(error) => {
                 self.tell(tr("That Did Not Work"), error.to_string())

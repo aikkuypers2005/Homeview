@@ -558,10 +558,18 @@ impl HomeviewApp {
             &update_settings,
             demo || homeview_system::update::can_install_here(),
         );
+        // Scripted runs (--smoke-test-dir, --filmstrip, --bench) drive update states themselves;
+        // omit the repository from the background worker so its 60-second periodic check never
+        // fires mid-run and pops the Settings update badge.
+        let worker_update_settings = if scripted {
+            homeview_system::service::UpdateSettings::default()
+        } else {
+            update_settings
+        };
         let system_bus = bus.clone();
         let system_service = homeview_system::service::SystemService::spawn(
             homeview_system::wifi::Wifi::for_this_device(demo),
-            update_settings,
+            worker_update_settings,
             running,
             demo,
             move |event| system_bus.publish_event(HomeEvent::System(event)),
