@@ -17,6 +17,7 @@ use iced::widget::image;
 use homeview_i18n::tr;
 
 use super::{ActiveModal, ActiveScreen, HomeviewApp, Page, SetupStep, TimeZone, Toast};
+use crate::motion::clock;
 use crate::views::keyboard::{KeyboardState, KeyboardTarget};
 use crate::views::settings_screen::SettingsPane;
 
@@ -69,7 +70,8 @@ pub struct WifiEntry {
     pub password: String,
     /// Show the password as typed instead of as dots.
     pub shown: bool,
-    /// When the last character of the password was typed.
+    /// When the last character of the password was typed, on the animation clock (so a
+    /// scripted picture run sees the same moment every time; otherwise the real time).
     pub typed_at: Option<Instant>,
 }
 
@@ -77,13 +79,14 @@ impl WifiEntry {
     /// The password has been changed by typing.
     pub fn typed(&mut self, password: String) {
         self.password = password;
-        self.typed_at = Some(Instant::now());
+        self.typed_at = Some(clock::instant());
     }
 
     /// The last character stays readable for a moment after it is typed, as on a phone.
     pub fn reveal_last(&self) -> bool {
-        self.typed_at
-            .is_some_and(|at| at.elapsed() < Duration::from_millis(1500))
+        self.typed_at.is_some_and(|at| {
+            clock::instant().saturating_duration_since(at) < Duration::from_millis(1500)
+        })
     }
 }
 
@@ -275,12 +278,7 @@ impl HomeviewApp {
 
     /// Shows a banner.
     fn tell(&mut self, title: &str, message: String) {
-        self.toast = Some(Toast {
-            title: title.to_string(),
-            message,
-            shown_at: Instant::now(),
-            dismissed: false,
-        });
+        self.toast = Some(Toast::new(title.to_string(), message));
     }
 
     /// Once a second: keeps the Wi-Fi list fresh while it is showing, asks once about a new

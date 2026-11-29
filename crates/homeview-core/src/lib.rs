@@ -2,6 +2,7 @@ pub mod accounts;
 pub mod config;
 pub mod events;
 pub mod models;
+pub mod pictures;
 pub mod prefs_store;
 pub mod qr_portal;
 pub mod region;

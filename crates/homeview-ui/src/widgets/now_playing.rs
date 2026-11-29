@@ -245,7 +245,7 @@ impl TapState {
 
     /// Starts or ends a press, easing the feedback from wherever it is now.
     fn set_press(&mut self, press: Option<Press>) {
-        let now = Instant::now();
+        let now = clock::instant();
         self.from = self.amount_at(now);
         self.since = now;
         self.press = press;
@@ -271,7 +271,7 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Tappable<'_, Message> 
         tree::State::new(TapState {
             press: None,
             from: 0.0,
-            since: Instant::now(),
+            since: clock::instant(),
         })
     }
 
@@ -392,7 +392,8 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Tappable<'_, Message> 
         }
 
         let redrawing = matches!(event, Event::Window(window::Event::RedrawRequested(_)));
-        if was_pressed != state.press.is_some() || (redrawing && state.is_moving(Instant::now())) {
+        if was_pressed != state.press.is_some() || (redrawing && state.is_moving(clock::instant()))
+        {
             shell.request_redraw(window::RedrawRequest::NextFrame);
         }
 
@@ -441,7 +442,7 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Tappable<'_, Message> 
         let amount = tree
             .state
             .downcast_ref::<TapState>()
-            .amount_at(Instant::now());
+            .amount_at(clock::instant());
         let bounds = layout.bounds();
         let draw = |renderer: &mut Renderer| {
             if amount > SETTLED {
@@ -568,7 +569,7 @@ mod tests {
         let mut state = TapState {
             press: None,
             from: 0.0,
-            since: Instant::now(),
+            since: clock::instant(),
         };
         assert!(!state.is_moving(state.since), "at rest nothing moves");
 

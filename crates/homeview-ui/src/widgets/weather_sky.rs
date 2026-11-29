@@ -207,72 +207,79 @@ impl shader::Primitive for WeatherSkyPrimitive {
 
     fn render(
         &self,
-        encoder: &mut wgpu::CommandEncoder,
-        storage: &shader::Storage,
-        target: &wgpu::TextureView,
+        _encoder: &mut wgpu::CommandEncoder,
+        _storage: &shader::Storage,
+        _target: &wgpu::TextureView,
+        _clip_bounds: &Rectangle<u32>,
+    ) {
+        // Drawn by `encode_before` (the small picture) and `draw` (onto the frame).
+    }
+
+    fn draws_in_pass(&self) -> bool {
+        // The sky never reads the frame, so it goes into the frame's open pass instead of
+        // costing a pass of its own (and the toolkit's re-opened one after it).
+        true
+    }
+
+    fn encode_before(&self, encoder: &mut wgpu::CommandEncoder, storage: &shader::Storage) {
+        let Some(pipe) = storage.get::<WeatherSkyPipeline>() else {
+            return;
+        };
+        if !pipe.drawn_small {
+            return;
+        }
+        let _ = compositor::with_picture(storage, SKY_PICTURE, |picture| {
+            // Counted for `--bench`; does nothing otherwise. One pass, one draw.
+            iced_wgpu::bench::pass_named("sky small");
+            iced_wgpu::bench::draw();
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("homeview_weather_sky_small_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: picture,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(&pipe.pipeline);
+            pass.set_bind_group(0, &pipe.bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        });
+    }
+
+    fn draw<'a>(
+        &self,
+        storage: &'a shader::Storage,
+        render_pass: &mut wgpu::RenderPass<'a>,
         clip_bounds: &Rectangle<u32>,
     ) {
         let Some(pipe) = storage.get::<WeatherSkyPipeline>() else {
             return;
         };
 
-        if pipe.drawn_small {
-            let drawn = compositor::with_picture(storage, SKY_PICTURE, |picture| {
-                // Counted for `--bench`; does nothing otherwise. One pass, one draw.
-                iced_wgpu::bench::pass_named("sky small");
-                iced_wgpu::bench::draw();
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("homeview_weather_sky_small_pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: picture,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                });
-                pass.set_pipeline(&pipe.pipeline);
-                pass.set_bind_group(0, &pipe.bind_group, &[]);
-                pass.draw(0..3, 0..1);
-            });
-            if drawn.is_some() {
-                compositor::stretch(storage, encoder, target, clip_bounds, SKY_PICTURE);
-                return;
-            }
+        // The small picture was drawn in `encode_before` when it exists; stretch it.
+        if pipe.drawn_small && compositor::with_picture(storage, SKY_PICTURE, |_| ()).is_some() {
+            compositor::stretch(storage, render_pass, clip_bounds, SKY_PICTURE);
+            return;
         }
 
-        // Counted for `--bench`; does nothing otherwise. One pass, one draw.
-        iced_wgpu::bench::pass_named("sky stretch");
-        iced_wgpu::bench::draw();
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("homeview_weather_sky_pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-        });
-
         if clip_bounds.width > 0 && clip_bounds.height > 0 {
-            pass.set_scissor_rect(
+            // Counted for `--bench`; does nothing otherwise.
+            iced_wgpu::bench::draw();
+            render_pass.set_scissor_rect(
                 clip_bounds.x,
                 clip_bounds.y,
                 clip_bounds.width,
                 clip_bounds.height,
             );
-            pass.set_pipeline(&pipe.pipeline);
-            pass.set_bind_group(0, &pipe.bind_group, &[]);
-            pass.draw(0..3, 0..1);
+            render_pass.set_pipeline(&pipe.pipeline);
+            render_pass.set_bind_group(0, &pipe.bind_group, &[]);
+            render_pass.draw(0..3, 0..1);
         }
     }
 }

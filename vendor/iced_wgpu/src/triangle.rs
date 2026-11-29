@@ -240,7 +240,7 @@ impl Pipeline {
     }
 
     pub fn render(
-        &mut self,
+        &self,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
         storage: &Storage,
@@ -282,12 +282,80 @@ impl Pipeline {
         render(
             encoder,
             target,
-            self.blit.as_mut(),
+            self.blit.as_ref(),
             &self.solid,
             &self.gradient,
             bounds,
             items,
         );
+
+        layer_count
+    }
+
+    /// Homeview: whether meshes can be drawn inside the frame's open render pass. True
+    /// without edge smoothing (MSAA); with it, meshes are drawn into a multisampled texture
+    /// of their own and blitted onto the frame, which needs passes of their own.
+    pub fn draws_in_frame_pass(&self) -> bool {
+        self.blit.is_none()
+    }
+
+    /// Homeview: draws a layer's meshes inside the frame's open render pass, with exactly the
+    /// draws, pipelines and scissors `render` records in a pass of its own. Only valid when
+    /// [`draws_in_frame_pass`](Self::draws_in_frame_pass) is true. Returns, like `render`,
+    /// how many prepared mesh layers it used.
+    pub fn render_in_pass<'a>(
+        &'a self,
+        storage: &'a Storage,
+        start: usize,
+        batch: &'a Batch,
+        bounds: Rectangle,
+        screen_transformation: Transformation,
+        render_pass: &mut wgpu::RenderPass<'a>,
+    ) -> usize {
+        debug_assert!(self.draws_in_frame_pass());
+        let mut layer_count = 0;
+
+        for item in batch {
+            let (layer, meshes, transformation): (&'a Layer, &[Mesh], _) =
+                match item {
+                    Item::Group {
+                        transformation,
+                        meshes,
+                    } => {
+                        let layer = &self.layers[start + layer_count];
+                        layer_count += 1;
+
+                        (
+                            layer,
+                            meshes.as_slice(),
+                            screen_transformation * *transformation,
+                        )
+                    }
+                    Item::Cached {
+                        transformation,
+                        cache,
+                    } => {
+                        let Some(upload) = storage.get(cache) else {
+                            continue;
+                        };
+
+                        (
+                            &upload.layer,
+                            &cache.batch,
+                            screen_transformation * *transformation,
+                        )
+                    }
+                };
+
+            layer.render(
+                &self.solid,
+                &self.gradient,
+                meshes,
+                bounds,
+                transformation,
+                render_pass,
+            );
+        }
 
         layer_count
     }
@@ -300,14 +368,14 @@ impl Pipeline {
 fn render<'a>(
     encoder: &mut wgpu::CommandEncoder,
     target: &wgpu::TextureView,
-    mut blit: Option<&mut msaa::Blit>,
+    blit: Option<&msaa::Blit>,
     solid: &solid::Pipeline,
     gradient: &gradient::Pipeline,
     bounds: Rectangle,
     group: impl Iterator<Item = (&'a Layer, &'a [Mesh], Transformation)>,
 ) {
     {
-        let (attachment, resolve_target, load) = if let Some(blit) = &mut blit {
+        let (attachment, resolve_target, load) = if let Some(blit) = blit {
             let (attachment, resolve_target) = blit.targets();
 
             (
