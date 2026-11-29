@@ -928,8 +928,9 @@ impl HomeviewApp {
                     .insert(IntegrationApp::Sonos, SetupState::Found(speakers()));
                 self.setup
                     .insert(IntegrationApp::Wiz, SetupState::NothingFound);
-                self.accounts
-                    .set_account(IntegrationApp::Spotify.sample_connected_account());
+                self.accounts.set_account(
+                    IntegrationApp::Spotify.sample_connected_account_at(self.wall.now()),
+                );
                 self.snapshot
                     .links
                     .insert(IntegrationApp::Spotify, LinkStatus::Online);
