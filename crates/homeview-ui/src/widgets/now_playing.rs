@@ -16,6 +16,7 @@ use iced::{
 };
 
 use crate::motion::clock;
+use crate::widgets::cached::Cached;
 use crate::widgets::motion::ticking;
 
 // ---- Equaliser bars ------------------------------------------------------------------------
@@ -65,32 +66,32 @@ struct EqualizerBars {
 }
 
 impl<Message> canvas::Program<Message> for EqualizerBars {
-    type State = ();
+    type State = Cached<(Color, [f32; BAR_COUNT])>;
 
     fn draw(
         &self,
-        _state: &Self::State,
+        state: &Self::State,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        // Bars and the gaps between them share the width; a gap is half a bar.
-        let bar_width = bounds.width / (BAR_COUNT as f32 * 1.5 - 0.5);
-        for (bar, share) in bar_heights(self.moving.then(clock::phase))
-            .into_iter()
-            .enumerate()
-        {
-            let bar_height = (bounds.height * share).max(bar_width);
-            let bar_path = Path::rounded_rectangle(
-                Point::new(bar as f32 * bar_width * 1.5, bounds.height - bar_height),
-                Size::new(bar_width, bar_height),
-                (bar_width / 2.0).into(),
-            );
-            frame.fill(&bar_path, self.color);
-        }
-        vec![frame.into_geometry()]
+        let heights = bar_heights(self.moving.then(clock::phase));
+        vec![
+            state.draw(renderer, bounds.size(), (self.color, heights), |frame| {
+                // Bars and the gaps between them share the width; a gap is half a bar.
+                let bar_width = bounds.width / (BAR_COUNT as f32 * 1.5 - 0.5);
+                for (bar, share) in heights.into_iter().enumerate() {
+                    let bar_height = (bounds.height * share).max(bar_width);
+                    let bar_path = Path::rounded_rectangle(
+                        Point::new(bar as f32 * bar_width * 1.5, bounds.height - bar_height),
+                        Size::new(bar_width, bar_height),
+                        (bar_width / 2.0).into(),
+                    );
+                    frame.fill(&bar_path, self.color);
+                }
+            }),
+        ]
     }
 }
 
@@ -137,35 +138,38 @@ struct PulseRings {
 }
 
 impl<Message> canvas::Program<Message> for PulseRings {
-    type State = ();
+    type State = Cached<(Color, [(f32, f32); RING_COUNT])>;
 
     fn draw(
         &self,
-        _state: &Self::State,
+        state: &Self::State,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let center = frame.center();
-        let stroke_width = 3.0;
-        let outer = bounds.width.min(bounds.height) / 2.0 - stroke_width;
-        let badge = outer * BADGE_SHARE;
+        let stages = ring_stages(self.moving.then(clock::phase));
+        vec![
+            state.draw(renderer, bounds.size(), (self.color, stages), |frame| {
+                let center = frame.center();
+                let stroke_width = 3.0;
+                let outer = bounds.width.min(bounds.height) / 2.0 - stroke_width;
+                let badge = outer * BADGE_SHARE;
 
-        for (spread, opacity) in ring_stages(self.moving.then(clock::phase)) {
-            frame.stroke(
-                &Path::circle(center, badge + (outer - badge) * spread),
-                Stroke::default()
-                    .with_width(stroke_width)
-                    .with_color(Color {
-                        a: self.color.a * opacity,
-                        ..self.color
-                    }),
-            );
-        }
-        frame.fill(&Path::circle(center, badge), self.color);
-        vec![frame.into_geometry()]
+                for (spread, opacity) in stages {
+                    frame.stroke(
+                        &Path::circle(center, badge + (outer - badge) * spread),
+                        Stroke::default()
+                            .with_width(stroke_width)
+                            .with_color(Color {
+                                a: self.color.a * opacity,
+                                ..self.color
+                            }),
+                    );
+                }
+                frame.fill(&Path::circle(center, badge), self.color);
+            }),
+        ]
     }
 }
 
