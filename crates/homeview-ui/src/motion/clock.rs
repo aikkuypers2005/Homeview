@@ -57,6 +57,11 @@ fn manual_instant(start: Instant, micros: u64) -> Instant {
     start + Duration::from_micros(micros)
 }
 
+/// True while the clock is advanced by hand.
+pub fn is_manual() -> bool {
+    MANUAL.load(Ordering::Relaxed)
+}
+
 /// Switches to the hand-advanced clock, set to `seconds`. Scripted picture runs start at a
 /// fixed time, so the first picture does not depend on how long the app took to start.
 pub fn use_manual_from(seconds: f64) {

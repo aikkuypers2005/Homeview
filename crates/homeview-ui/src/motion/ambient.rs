@@ -58,7 +58,23 @@ impl RunningClock {
     /// Call once per drawn frame. Returns the seconds since the previous frame; the clock
     /// itself only moves on when `moving`.
     pub fn step(&mut self, moving: bool) -> f32 {
-        self.step_at(clock::now(), moving)
+        if clock::is_manual() {
+            self.follow_at(clock::now(), moving)
+        } else {
+            self.step_at(clock::now(), moving)
+        }
+    }
+
+    /// On the hand clock (scripted picture runs) a moving background shows the hand clock's
+    /// own time. Adding up the steps between drawn frames, as on the real clock, would make
+    /// the picture depend on how many frames the computer happened to draw on the way, and
+    /// pictures of the same moment must come out the same in every run.
+    fn follow_at(&mut self, now: f64, moving: bool) -> f32 {
+        let elapsed = self.step_at(now, moving);
+        if moving {
+            self.seconds = (now % f64::from(WRAP_SECS)) as f32;
+        }
+        elapsed
     }
 
     fn step_at(&mut self, now: f64, moving: bool) -> f32 {
@@ -99,6 +115,27 @@ mod tests {
         // Out of sight for a minute: it carries on, it does not leap.
         clock.step_at(70.0, true);
         assert!(clock.seconds() < 0.2);
+    }
+
+    #[test]
+    fn on_the_hand_clock_a_background_shows_the_same_moment_however_many_frames_were_drawn() {
+        let mut few = RunningClock::default();
+        let mut many = RunningClock::default();
+        few.follow_at(60.0, true);
+        many.follow_at(60.0, true);
+        for frame in 1..=12 {
+            let now = 60.0 + f64::from(frame) / 60.0;
+            many.follow_at(now, true);
+            // The same frame drawn twice changes nothing.
+            many.follow_at(now, true);
+        }
+        few.follow_at(60.2, true);
+        assert_eq!(few.seconds(), many.seconds());
+        assert_eq!(few.seconds(), 60.2_f32);
+
+        // Held still, it stays where it was.
+        few.follow_at(61.0, false);
+        assert_eq!(few.seconds(), 60.2_f32);
     }
 
     #[test]

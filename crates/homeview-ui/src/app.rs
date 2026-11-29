@@ -2251,6 +2251,14 @@ impl HomeviewApp {
                 self.snapshot.cameras = cameras;
             }
             HomeEvent::CameraFrame { camera_id, frame } => {
+                // In a picture run the cameras send the same picture over and over. Each new
+                // handle would be stored afresh in the image atlas, at a place that depends on
+                // how many had arrived, and that can shift a sampled point by one step; one
+                // picture per camera keeps the screen the same in every run.
+                if self.wall == WallClock::Pictures && self.camera_handles.contains_key(&camera_id)
+                {
+                    return;
+                }
                 self.camera_handles
                     .insert(camera_id, rgba_to_rounded_handle(&frame, 12.0));
             }
