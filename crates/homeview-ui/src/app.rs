@@ -26,7 +26,7 @@ use homeview_i18n::tr;
 use iced::keyboard;
 use iced::widget::{image, shader, stack, Space};
 use iced::{Element, Length, Subscription, Task, Theme};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, Notify};
 
 mod script;
 mod setup;
@@ -416,6 +416,8 @@ pub struct HomeviewApp {
     script: Option<script::ScriptRun>,
     /// The sample home each screenshot stage starts from.
     smoke_base: Option<(HomeStateSnapshot, AccountStore, Option<image::Handle>)>,
+    /// Defers non-urgent ticks and background device updates while a stage transition plays.
+    transition_gate: Arc<TransitionGate>,
 }
 
 impl HomeviewApp {
@@ -687,6 +689,9 @@ impl HomeviewApp {
             smoke_test,
             wall,
             smoke_base: None,
+            // Scripted picture runs (--smoke-test-dir / --filmstrip) drive their own clock and
+            // must never defer ticks or events. Real Homeview and --bench hold them during moves.
+            transition_gate: Arc::new(TransitionGate::new(!picture_run)),
         };
 
         let init_task = if fullscreen {
@@ -756,7 +761,32 @@ impl HomeviewApp {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        let frames = iced::time::every(self.tick_interval()).map(|_| Message::Tick);
+        let interval = self.tick_interval();
+        let picture_run =
+            self.smoke_test.enabled || self.script.as_ref().is_some_and(|r| r.is_filmstrip());
+        let frames = if picture_run {
+            iced::time::every(interval).map(|_| Message::Tick)
+        } else {
+            // Defer clock ticks while a stage transition is playing so no view rebuild interrupts
+            // a moving frame; apply immediately once the move settles.
+            let gate = Arc::clone(&self.transition_gate);
+            Subscription::run_with_id(
+                ("homeview-tick", interval),
+                iced::stream::channel(8, move |mut output| async move {
+                    use iced::futures::SinkExt;
+                    let mut ticker = tokio::time::interval(interval);
+                    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    ticker.tick().await;
+                    loop {
+                        ticker.tick().await;
+                        gate.wait_until_settled().await;
+                        if output.send(Message::Tick).await.is_err() {
+                            break;
+                        }
+                    }
+                }),
+            )
+        };
         let script = match &self.script {
             // The filmstrip moves on with every frame drawn; the benchmark on a slow beat
             // that leaves each transition time to finish.
@@ -773,29 +803,85 @@ impl HomeviewApp {
             _ => None,
         });
 
-        // Device, weather and pairing events arrive as messages the moment they are published.
+        // Device, weather and pairing events arrive as messages the moment they are published,
+        // except non-urgent background state updates are held briefly while a stage transition
+        // plays and flushed in coalesced order as soon as the transition settles.
         let bus_rx = Arc::clone(&self.bus_rx);
+        let bus_gate = Arc::clone(&self.transition_gate);
         let bus_events = Subscription::run_with_id(
             "homeview-bus",
             iced::stream::channel(256, move |mut output| async move {
                 use iced::futures::SinkExt;
                 let receiver = bus_rx.lock().ok().and_then(|mut slot| slot.take());
                 if let Some(mut events) = receiver {
+                    let mut deferred: Vec<HomeEvent> = Vec::new();
                     loop {
-                        match events.recv().await {
-                            Ok(event) => {
-                                if output.send(Message::Home(event)).await.is_err() {
-                                    break;
+                        if deferred.is_empty() {
+                            match events.recv().await {
+                                Ok(event) => {
+                                    if is_urgent_event(&event) || !bus_gate.is_holding() {
+                                        if output.send(Message::Home(event)).await.is_err() {
+                                            break;
+                                        }
+                                    } else {
+                                        push_deferred_event(&mut deferred, event);
+                                    }
+                                }
+                                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                                    // Some events were dropped; ask for the full state again.
+                                    tracing::warn!("UI missed {skipped} bus events; resyncing");
+                                    if output.send(Message::BusLagged).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Err(broadcast::error::RecvError::Closed) => break,
+                            }
+                        } else {
+                            tokio::select! {
+                                biased;
+                                _ = bus_gate.wait_until_settled() => {
+                                    let mut closed = false;
+                                    for held in deferred.drain(..) {
+                                        if output.send(Message::Home(held)).await.is_err() {
+                                            closed = true;
+                                            break;
+                                        }
+                                    }
+                                    if closed {
+                                        break;
+                                    }
+                                }
+                                received = events.recv() => match received {
+                                    Ok(event) => {
+                                        if is_urgent_event(&event) {
+                                            if output.send(Message::Home(event)).await.is_err() {
+                                                break;
+                                            }
+                                        } else if !bus_gate.is_holding() {
+                                            let mut closed = false;
+                                            for held in deferred.drain(..) {
+                                                if output.send(Message::Home(held)).await.is_err() {
+                                                    closed = true;
+                                                    break;
+                                                }
+                                            }
+                                            if closed || output.send(Message::Home(event)).await.is_err() {
+                                                break;
+                                            }
+                                        } else {
+                                            push_deferred_event(&mut deferred, event);
+                                        }
+                                    }
+                                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                                        tracing::warn!("UI missed {skipped} bus events; resyncing");
+                                        deferred.clear();
+                                        if output.send(Message::BusLagged).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                    Err(broadcast::error::RecvError::Closed) => break,
                                 }
                             }
-                            Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                                // Some events were dropped; ask for the full state again.
-                                tracing::warn!("UI missed {skipped} bus events; resyncing");
-                                if output.send(Message::BusLagged).await.is_err() {
-                                    break;
-                                }
-                            }
-                            Err(broadcast::error::RecvError::Closed) => break,
                         }
                     }
                 }
@@ -808,7 +894,16 @@ impl HomeviewApp {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let is_tick = matches!(message, Message::Tick);
+        let is_layer_gone = matches!(
+            message,
+            Message::LayerGone(_) | Message::KeyboardGone | Message::ToastGone
+        );
         let screen_before = self.active_screen;
+        let modal_before = self.active_modal.layer_key();
+        let doorbell_before = self.active_doorbell.is_some();
+        let setup_before = self.setup_page();
+        let osk_before = self.osk.target.is_some();
+        let toast_before = self.toast_is_showing();
         let task = self.handle_message(message);
         self.sync_pairing_portal();
 
@@ -870,6 +965,35 @@ impl HomeviewApp {
         if let Some(target) = self.osk.target {
             self.osk_shown = Some(target);
         }
+
+        // Hold back non-urgent ticks and background snapshots while a stage or overlay move
+        // plays, and release them as soon as the closing layer reports it has settled.
+        let setup_after = self.setup_page();
+        let stage_changed = self.active_screen != screen_before
+            || self.active_modal.layer_key() != modal_before
+            || self.active_doorbell.is_some() != doorbell_before
+            || setup_after != setup_before
+            || self.osk.target.is_some() != osk_before
+            || self.toast_is_showing() != toast_before;
+        if stage_changed {
+            let hold = if self.access.reduce_motion {
+                TRANSITION_HOLD_REDUCED
+            } else if setup_after != setup_before && setup_after.is_some() && setup_before.is_some()
+            {
+                TRANSITION_HOLD_PAGER
+            } else {
+                TRANSITION_HOLD
+            };
+            self.transition_gate.hold(hold);
+        } else if is_layer_gone
+            && self.screens_leaving.is_empty()
+            && self.modals_leaving.is_empty()
+            && !self.assistant_leaving
+            && self.doorbell_shown.is_some() == self.active_doorbell.is_some()
+        {
+            self.transition_gate.release();
+        }
+
         if is_tick && (!self.smoke_test.enabled || self.frame_count % 30 == 0) {
             self.save_prefs_if_changed();
         }
@@ -2750,6 +2874,148 @@ fn capture_window_png(path: String) -> Task<Message> {
     })
 }
 
+/// How long non-urgent ticks and background events are held while a stage transition plays.
+/// Matches the spring durations in `motion::tuning` (~0.40–0.42 s, or ~0.30 s with Reduce
+/// Motion, or ~0.50 s for the Setup Assistant page push). Closing transitions release early
+/// as soon as `LayerGone` arrives.
+const TRANSITION_HOLD: Duration = Duration::from_millis(480);
+const TRANSITION_HOLD_REDUCED: Duration = Duration::from_millis(350);
+const TRANSITION_HOLD_PAGER: Duration = Duration::from_millis(550);
+
+/// Holds non-urgent ticks and background device updates while a stage transition is playing so
+/// no view rebuild interrupts a moving frame, then wakes listeners immediately once it settles.
+struct TransitionGate {
+    enabled: bool,
+    until: Mutex<Option<Instant>>,
+    notify: Notify,
+}
+
+impl TransitionGate {
+    fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            until: Mutex::new(None),
+            notify: Notify::new(),
+        }
+    }
+
+    /// Holds non-urgent deliveries for at least `duration` from now.
+    fn hold(&self, duration: Duration) {
+        if !self.enabled {
+            return;
+        }
+        let deadline = Instant::now() + duration;
+        if let Ok(mut until) = self.until.lock() {
+            *until = Some(match *until {
+                Some(existing) if existing > deadline => existing,
+                _ => deadline,
+            });
+        }
+        self.notify.notify_waiters();
+    }
+
+    /// Releases any active hold immediately (e.g., when a closing layer reports `LayerGone`).
+    fn release(&self) {
+        if !self.enabled {
+            return;
+        }
+        if let Ok(mut until) = self.until.lock() {
+            *until = None;
+        }
+        self.notify.notify_waiters();
+    }
+
+    fn is_holding(&self) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        self.until
+            .lock()
+            .ok()
+            .and_then(|until| *until)
+            .is_some_and(|deadline| deadline > Instant::now())
+    }
+
+    /// Waits until no transition hold is active.
+    async fn wait_until_settled(&self) {
+        if !self.enabled {
+            return;
+        }
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            // Register before reading `until` so a concurrent `release()` cannot be missed.
+            notified.as_mut().enable();
+            let deadline = self.until.lock().ok().and_then(|until| *until);
+            match deadline {
+                Some(deadline) if deadline > Instant::now() => {
+                    tokio::select! {
+                        _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {}
+                        _ = notified => {}
+                    }
+                }
+                _ => return,
+            }
+        }
+    }
+}
+
+/// True for events that must be shown or heard immediately even during an active animation.
+fn is_urgent_event(event: &HomeEvent) -> bool {
+    match event {
+        HomeEvent::DoorbellRang(_)
+        | HomeEvent::DoorbellUpdated(_)
+        | HomeEvent::PlayLocalChime
+        | HomeEvent::AccountsUpdated(_)
+        | HomeEvent::PairingSessionUpdated(_)
+        | HomeEvent::WeatherSearchResults { .. }
+        | HomeEvent::SetupUpdated { .. }
+        | HomeEvent::System(_)
+        | HomeEvent::Notice { .. } => true,
+        HomeEvent::SnapshotReady(_)
+        | HomeEvent::LightsUpdated(_)
+        | HomeEvent::SonosUpdated(_)
+        | HomeEvent::SpotifyUpdated(_)
+        | HomeEvent::CamerasMetaUpdated(_)
+        | HomeEvent::CameraFrame { .. }
+        | HomeEvent::ClimateUpdated(_)
+        | HomeEvent::WeatherUpdated(_)
+        | HomeEvent::LinkStatusChanged { .. } => false,
+    }
+}
+
+/// Queues a deferred background event, coalescing duplicates of the same kind so settling
+/// triggers at most one update per subsystem.
+fn push_deferred_event(queue: &mut Vec<HomeEvent>, event: HomeEvent) {
+    queue.retain(|existing| !same_deferred_slot(existing, &event));
+    queue.push(event);
+}
+
+fn same_deferred_slot(a: &HomeEvent, b: &HomeEvent) -> bool {
+    match (a, b) {
+        (HomeEvent::SnapshotReady(_), HomeEvent::SnapshotReady(_))
+        | (HomeEvent::LightsUpdated(_), HomeEvent::LightsUpdated(_))
+        | (HomeEvent::SonosUpdated(_), HomeEvent::SonosUpdated(_))
+        | (HomeEvent::SpotifyUpdated(_), HomeEvent::SpotifyUpdated(_))
+        | (HomeEvent::CamerasMetaUpdated(_), HomeEvent::CamerasMetaUpdated(_))
+        | (HomeEvent::ClimateUpdated(_), HomeEvent::ClimateUpdated(_))
+        | (HomeEvent::WeatherUpdated(_), HomeEvent::WeatherUpdated(_)) => true,
+        (
+            HomeEvent::CameraFrame {
+                camera_id: id_a, ..
+            },
+            HomeEvent::CameraFrame {
+                camera_id: id_b, ..
+            },
+        ) => id_a == id_b,
+        (
+            HomeEvent::LinkStatusChanged { app: app_a, .. },
+            HomeEvent::LinkStatusChanged { app: app_b, .. },
+        ) => app_a == app_b,
+        _ => false,
+    }
+}
+
 fn save_screenshot_png(path: &str, shot: &iced::window::Screenshot) -> anyhow::Result<()> {
     if let Some(parent) = std::path::Path::new(path).parent() {
         std::fs::create_dir_all(parent)?;
@@ -2762,4 +3028,63 @@ fn save_screenshot_png(path: &str, shot: &iced::window::Screenshot) -> anyhow::R
     let mut png_writer = encoder.write_header()?;
     png_writer.write_image_data(&shot.bytes)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use homeview_core::models::SonosState;
+
+    #[test]
+    fn urgent_events_bypass_the_transition_gate_while_background_updates_are_coalesced() {
+        assert!(is_urgent_event(&HomeEvent::PlayLocalChime));
+        assert!(is_urgent_event(&HomeEvent::Notice {
+            title: "Notice".into(),
+            message: "Now".into(),
+        }));
+        assert!(!is_urgent_event(&HomeEvent::SonosUpdated(Box::new(
+            SonosState::idle()
+        ))));
+        assert!(!is_urgent_event(&HomeEvent::LightsUpdated(Vec::new())));
+
+        let mut queue = Vec::new();
+        let mut first_sonos = SonosState::idle();
+        first_sonos.track_title = "First".into();
+        let mut second_sonos = SonosState::idle();
+        second_sonos.track_title = "Second".into();
+
+        push_deferred_event(&mut queue, HomeEvent::SonosUpdated(Box::new(first_sonos)));
+        push_deferred_event(&mut queue, HomeEvent::LightsUpdated(Vec::new()));
+        push_deferred_event(&mut queue, HomeEvent::SonosUpdated(Box::new(second_sonos)));
+
+        assert_eq!(queue.len(), 2);
+        assert!(matches!(queue[0], HomeEvent::LightsUpdated(_)));
+        match &queue[1] {
+            HomeEvent::SonosUpdated(state) => assert_eq!(state.track_title, "Second"),
+            other => panic!("expected coalesced SonosUpdated, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn transition_gate_holds_until_released_and_never_holds_when_disabled() {
+        let disabled = TransitionGate::new(false);
+        disabled.hold(Duration::from_secs(5));
+        assert!(!disabled.is_holding());
+        disabled.wait_until_settled().await;
+
+        let gate = Arc::new(TransitionGate::new(true));
+        gate.hold(Duration::from_secs(5));
+        assert!(gate.is_holding());
+
+        let releaser = Arc::clone(&gate);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            releaser.release();
+        });
+
+        tokio::time::timeout(Duration::from_secs(1), gate.wait_until_settled())
+            .await
+            .expect("release wakes waiter promptly");
+        assert!(!gate.is_holding());
+    }
 }
