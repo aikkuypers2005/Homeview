@@ -117,6 +117,7 @@ impl Storage {
         encoder: &mut wgpu::CommandEncoder,
         format: wgpu::TextureFormat,
         state: &glyphon::Cache,
+        swash_cache: &mut glyphon::SwashCache,
         cache: &Cache,
         new_transformation: Transformation,
         bounds: Rectangle,
@@ -157,6 +158,7 @@ impl Storage {
                             &mut upload.renderer,
                             &mut group.atlas,
                             &mut upload.buffer_cache,
+                            swash_cache,
                             &cache.text,
                             bounds,
                             new_transformation,
@@ -194,6 +196,7 @@ impl Storage {
                         &mut renderer,
                         &mut group.atlas,
                         &mut buffer_cache,
+                        swash_cache,
                         &cache.text,
                         bounds,
                         new_transformation,
@@ -272,6 +275,10 @@ impl Viewport {
     }
 }
 
+/// Homeview: trim the shaped `BufferCache` periodically rather than every frame, so `fill_text`
+/// buffers stay warm across screen switches while memory stays bounded over long uptime.
+const BUFFER_CACHE_TRIM_FRAMES: u32 = 600;
+
 #[allow(missing_debug_implementations)]
 pub struct Pipeline {
     state: glyphon::Cache,
@@ -280,6 +287,10 @@ pub struct Pipeline {
     renderers: Vec<glyphon::TextRenderer>,
     prepare_layer: usize,
     cache: BufferCache,
+    // Homeview: reused across layers and frames instead of allocating a fresh SwashCache per layer.
+    swash_cache: glyphon::SwashCache,
+    // Homeview: frames since `self.cache.trim()` last ran.
+    frames_since_cache_trim: u32,
 }
 
 impl Pipeline {
@@ -300,9 +311,14 @@ impl Pipeline {
             atlas,
             prepare_layer: 0,
             cache: BufferCache::new(),
+            swash_cache: glyphon::SwashCache::new(),
+            frames_since_cache_trim: 0,
         }
     }
 
+    /// Homeview: returns `false` if the shared glyph atlas hit `AtlasFull`, signalling
+    /// `Renderer::prepare` to trim unused glyphs and re-prepare all text layers of this frame
+    /// from layer 0 so no earlier layer keeps stale atlas coordinates.
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
@@ -313,7 +329,9 @@ impl Pipeline {
         batch: &Batch,
         layer_bounds: Rectangle,
         layer_transformation: Transformation,
-    ) {
+    ) -> bool {
+        let mut ok = true;
+
         for item in batch {
             match item {
                 Item::Group {
@@ -338,6 +356,7 @@ impl Pipeline {
                         renderer,
                         &mut self.atlas,
                         &mut self.cache,
+                        &mut self.swash_cache,
                         text,
                         layer_bounds * layer_transformation,
                         layer_transformation * *transformation,
@@ -348,9 +367,7 @@ impl Pipeline {
                             self.prepare_layer += 1;
                         }
                         Err(glyphon::PrepareError::AtlasFull) => {
-                            // If the atlas cannot grow, then all bets are off.
-                            // Instead of panicking, we will just pray that the result
-                            // will be somewhat readable...
+                            ok = false;
                         }
                     }
                 }
@@ -365,6 +382,7 @@ impl Pipeline {
                         encoder,
                         self.format,
                         &self.state,
+                        &mut self.swash_cache,
                         cache,
                         layer_transformation * *transformation,
                         layer_bounds * layer_transformation,
@@ -372,6 +390,19 @@ impl Pipeline {
                 }
             }
         }
+
+        ok
+    }
+
+    /// Homeview: called only when `prepare` hit `AtlasFull` (at the device's max texture size).
+    /// Clears `glyphs_in_use` so LRU eviction can reclaim space and resets `prepare_layer` so
+    /// every text layer of this frame can be re-prepared cleanly against the trimmed atlas.
+    pub(crate) fn trim_atlas_and_reset(&mut self) {
+        log::debug!("Text atlas full; trimming unused glyphs and re-preparing frame");
+        self.atlas.trim();
+        self.swash_cache.image_cache.clear();
+        self.swash_cache.outline_command_cache.clear();
+        self.prepare_layer = 0;
     }
 
     pub fn render<'a>(
@@ -424,8 +455,18 @@ impl Pipeline {
     }
 
     pub fn end_frame(&mut self) {
-        self.atlas.trim();
-        self.cache.trim();
+        // Homeview: do NOT call `self.atlas.trim()` every frame. Trimming clears
+        // `glyphs_in_use`, which makes glyphon evict glyphs between screens instead of letting
+        // the atlas grow (up to `max_texture_dimension_2d`) to hold all screens' glyphs warm.
+        // Trimming runs only if `prepare` hits `AtlasFull` (`trim_atlas_and_reset`).
+        //
+        // Keep `BufferCache` warm across screen switches too, trimming periodically so memory
+        // stays bounded over long uptime.
+        self.frames_since_cache_trim += 1;
+        if self.frames_since_cache_trim >= BUFFER_CACHE_TRIM_FRAMES {
+            self.cache.trim();
+            self.frames_since_cache_trim = 0;
+        }
 
         self.prepare_layer = 0;
     }
@@ -439,6 +480,7 @@ fn prepare(
     renderer: &mut glyphon::TextRenderer,
     atlas: &mut glyphon::TextAtlas,
     buffer_cache: &mut BufferCache,
+    swash_cache: &mut glyphon::SwashCache,
     sections: &[Text],
     layer_bounds: Rectangle,
     layer_transformation: Transformation,
@@ -646,6 +688,6 @@ fn prepare(
         atlas,
         viewport,
         text_areas,
-        &mut glyphon::SwashCache::new(),
+        swash_cache,
     )
 }

@@ -165,6 +165,8 @@ impl Renderer {
         self.text_viewport.update(queue, viewport.physical_size());
         bench::finish(bench::Phase::Text, started);
 
+        let mut text_atlas_full = false;
+
         for layer in self.layers.iter_mut() {
             if !layer.quads.is_empty() {
                 // Homeview: time each kind of preparation for `--bench`.
@@ -224,9 +226,9 @@ impl Renderer {
                 bench::finish(bench::Phase::Images, started);
             }
 
-            if !layer.text.is_empty() {
+            if !layer.text.is_empty() && !text_atlas_full {
                 let started = bench::start();
-                engine.text_pipeline.prepare(
+                if !engine.text_pipeline.prepare(
                     device,
                     queue,
                     &self.text_viewport,
@@ -235,9 +237,35 @@ impl Renderer {
                     &layer.text,
                     layer.bounds,
                     Transformation::scale(scale_factor),
-                );
+                ) {
+                    text_atlas_full = true;
+                }
                 bench::finish(bench::Phase::Text, started);
             }
+        }
+
+        if text_atlas_full {
+            // Homeview: the glyph atlas is kept warm across frames instead of trimmed every
+            // frame. If it fills up at the device's max texture size, trim unused glyphs and
+            // re-prepare every text layer of this frame from layer 0 so no earlier layer keeps
+            // stale atlas coordinates.
+            let started = bench::start();
+            engine.text_pipeline.trim_atlas_and_reset();
+            for layer in self.layers.iter() {
+                if !layer.text.is_empty() {
+                    let _ = engine.text_pipeline.prepare(
+                        device,
+                        queue,
+                        &self.text_viewport,
+                        encoder,
+                        &mut self.text_storage,
+                        &layer.text,
+                        layer.bounds,
+                        Transformation::scale(scale_factor),
+                    );
+                }
+            }
+            bench::finish(bench::Phase::Text, started);
         }
     }
 
