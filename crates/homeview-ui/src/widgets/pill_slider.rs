@@ -2,10 +2,11 @@ use std::time::{Duration, Instant};
 
 use iced::mouse;
 use iced::touch;
-use iced::widget::canvas::{self, Event, Frame, Geometry, Path, Stroke};
+use iced::widget::canvas::{self, Event, Geometry, Path, Stroke};
 use iced::{Color, Point, Rectangle, Renderer, Size, Theme};
 
 use crate::motion::clock;
+use crate::widgets::cached::Cached;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PillOrientation {
@@ -38,6 +39,9 @@ const REPORT_INTERVAL: Duration = Duration::from_millis(33);
 /// jump back while the device is still catching up.
 const HOLD_AFTER_RELEASE: Duration = Duration::from_millis(600);
 
+/// Everything the slider's drawn geometry depends on.
+type SliderKey = (f32, PillOrientation, SliderVisualStyle, Color, bool, bool);
+
 #[derive(Default)]
 pub struct PillSliderState {
     dragging: bool,
@@ -46,6 +50,7 @@ pub struct PillSliderState {
     last_report: Option<Instant>,
     /// The value under the finger has not been reported yet.
     unreported: bool,
+    cache: Cached<SliderKey>,
 }
 
 impl PillSliderState {
@@ -214,108 +219,119 @@ impl<'a, Message> canvas::Program<Message> for PillSlider<'a, Message> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
         let w = bounds.width;
         let h = bounds.height;
         let ratio = self.normalized(state.shown(self.value, clock::instant()));
-
-        if self.style == SliderVisualStyle::MediaScrubber {
-            let track_h = 6.0_f32;
-            let track_y = (h - track_h) * 0.5;
-            let track = Path::rounded_rectangle(
-                Point::new(0.0, track_y),
-                Size::new(w, track_h),
-                3.0.into(),
-            );
-            frame.fill(&track, Color::from_rgba(1.0, 1.0, 1.0, 0.14));
-
-            let fill_w = (w * ratio).max(track_h).min(w);
-            if ratio > 0.005 {
-                let filled = Path::rounded_rectangle(
-                    Point::new(0.0, track_y),
-                    Size::new(fill_w, track_h),
-                    3.0.into(),
-                );
-                frame.fill(&filled, Color::from_rgba(0.96, 0.97, 0.98, 0.88));
-            }
-
-            let active = state.dragging || cursor.is_over(bounds);
-            let knob_r = if active { 6.5 } else { 4.8 };
-            let knob_x = (w * ratio).clamp(knob_r, (w - knob_r).max(knob_r));
-            frame.fill(
-                &Path::circle(Point::new(knob_x, h * 0.5), knob_r),
-                self.accent,
-            );
-            return vec![frame.into_geometry()];
-        }
-
-        let radius = (w.min(h) * 0.44).min(22.0);
-
-        // Recessed dark pill track
-        let track = Path::rounded_rectangle(Point::ORIGIN, Size::new(w, h), radius.into());
-        frame.fill(&track, Color::from_rgba(1.0, 1.0, 1.0, 0.09));
-
-        let fill_color = if self.muted {
-            Color::from_rgba(0.45, 0.48, 0.56, 0.55)
-        } else {
-            Color {
-                a: 0.94,
-                ..self.accent
-            }
-        };
-
-        if ratio > 0.01 {
-            let lum = 0.2126 * fill_color.r + 0.7152 * fill_color.g + 0.0722 * fill_color.b;
-            let grip_color = if lum > 0.55 {
-                Color::from_rgba(0.08, 0.10, 0.14, 0.45)
-            } else {
-                Color::from_rgba(1.0, 1.0, 1.0, 0.85)
-            };
-
-            match self.orientation {
-                PillOrientation::Horizontal => {
-                    let fill_w = (w * ratio).max(radius * 1.2).min(w);
-                    let fill_path =
-                        Path::rounded_rectangle(Point::ORIGIN, Size::new(fill_w, h), radius.into());
-                    frame.fill(&fill_path, fill_color);
-
-                    let bar_x = (fill_w - 11.0).max(radius * 0.5);
-                    let grip = Path::rounded_rectangle(
-                        Point::new(bar_x, h * 0.28),
-                        Size::new(3.2, h * 0.44),
-                        2.0.into(),
-                    );
-                    frame.fill(&grip, grip_color);
-                }
-                PillOrientation::Vertical => {
-                    let fill_h = (h * ratio).max(radius * 1.2).min(h);
-                    let top_y = h - fill_h;
-                    let fill_path = Path::rounded_rectangle(
-                        Point::new(0.0, top_y),
-                        Size::new(w, fill_h),
-                        radius.into(),
-                    );
-                    frame.fill(&fill_path, fill_color);
-
-                    let bar_y = (top_y + 11.0).min(h - radius * 0.5);
-                    let grip = Path::rounded_rectangle(
-                        Point::new(w * 0.30, bar_y),
-                        Size::new(w * 0.40, 3.5),
-                        2.0.into(),
-                    );
-                    frame.fill(&grip, grip_color);
-                }
-            }
-        }
-
-        frame.stroke(
-            &track,
-            Stroke::default()
-                .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.14))
-                .with_width(1.0),
+        let active = self.style == SliderVisualStyle::MediaScrubber
+            && (state.dragging || cursor.is_over(bounds));
+        let key: SliderKey = (
+            ratio,
+            self.orientation,
+            self.style,
+            self.accent,
+            self.muted,
+            active,
         );
 
-        vec![frame.into_geometry()]
+        vec![state.cache.draw(renderer, bounds.size(), key, |frame| {
+            if self.style == SliderVisualStyle::MediaScrubber {
+                let track_h = 6.0_f32;
+                let track_y = (h - track_h) * 0.5;
+                let track = Path::rounded_rectangle(
+                    Point::new(0.0, track_y),
+                    Size::new(w, track_h),
+                    3.0.into(),
+                );
+                frame.fill(&track, Color::from_rgba(1.0, 1.0, 1.0, 0.14));
+
+                let fill_w = (w * ratio).max(track_h).min(w);
+                if ratio > 0.005 {
+                    let filled = Path::rounded_rectangle(
+                        Point::new(0.0, track_y),
+                        Size::new(fill_w, track_h),
+                        3.0.into(),
+                    );
+                    frame.fill(&filled, Color::from_rgba(0.96, 0.97, 0.98, 0.88));
+                }
+
+                let knob_r = if active { 6.5 } else { 4.8 };
+                let knob_x = (w * ratio).clamp(knob_r, (w - knob_r).max(knob_r));
+                frame.fill(
+                    &Path::circle(Point::new(knob_x, h * 0.5), knob_r),
+                    self.accent,
+                );
+                return;
+            }
+
+            let radius = (w.min(h) * 0.44).min(22.0);
+
+            // Recessed dark pill track
+            let track = Path::rounded_rectangle(Point::ORIGIN, Size::new(w, h), radius.into());
+            frame.fill(&track, Color::from_rgba(1.0, 1.0, 1.0, 0.09));
+
+            let fill_color = if self.muted {
+                Color::from_rgba(0.45, 0.48, 0.56, 0.55)
+            } else {
+                Color {
+                    a: 0.94,
+                    ..self.accent
+                }
+            };
+
+            if ratio > 0.01 {
+                let lum = 0.2126 * fill_color.r + 0.7152 * fill_color.g + 0.0722 * fill_color.b;
+                let grip_color = if lum > 0.55 {
+                    Color::from_rgba(0.08, 0.10, 0.14, 0.45)
+                } else {
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.85)
+                };
+
+                match self.orientation {
+                    PillOrientation::Horizontal => {
+                        let fill_w = (w * ratio).max(radius * 1.2).min(w);
+                        let fill_path = Path::rounded_rectangle(
+                            Point::ORIGIN,
+                            Size::new(fill_w, h),
+                            radius.into(),
+                        );
+                        frame.fill(&fill_path, fill_color);
+
+                        let bar_x = (fill_w - 11.0).max(radius * 0.5);
+                        let grip = Path::rounded_rectangle(
+                            Point::new(bar_x, h * 0.28),
+                            Size::new(3.2, h * 0.44),
+                            2.0.into(),
+                        );
+                        frame.fill(&grip, grip_color);
+                    }
+                    PillOrientation::Vertical => {
+                        let fill_h = (h * ratio).max(radius * 1.2).min(h);
+                        let top_y = h - fill_h;
+                        let fill_path = Path::rounded_rectangle(
+                            Point::new(0.0, top_y),
+                            Size::new(w, fill_h),
+                            radius.into(),
+                        );
+                        frame.fill(&fill_path, fill_color);
+
+                        let bar_y = (top_y + 11.0).min(h - radius * 0.5);
+                        let grip = Path::rounded_rectangle(
+                            Point::new(w * 0.30, bar_y),
+                            Size::new(w * 0.40, 3.5),
+                            2.0.into(),
+                        );
+                        frame.fill(&grip, grip_color);
+                    }
+                }
+            }
+
+            frame.stroke(
+                &track,
+                Stroke::default()
+                    .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.14))
+                    .with_width(1.0),
+            );
+        })]
     }
 
     fn mouse_interaction(

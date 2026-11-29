@@ -543,6 +543,7 @@ fn outside_comparison(room_c: f32, outside_c: f32, unit: TempUnit) -> String {
 }
 
 /// The room temperature over the last day as a line with a soft fill under it.
+#[derive(Clone, PartialEq)]
 struct HistoryChart {
     points: Vec<f32>,
     low: f32,
@@ -551,66 +552,72 @@ struct HistoryChart {
 }
 
 impl<Message> canvas::Program<Message> for HistoryChart {
-    type State = ();
+    type State = crate::widgets::cached::Cached<HistoryChart>;
 
     fn draw(
         &self,
-        _state: &Self::State,
+        state: &Self::State,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        if self.points.len() < 2 {
-            return vec![frame.into_geometry()];
-        }
-        let inset = 4.0;
-        let width = bounds.width;
-        let height = bounds.height - inset * 2.0;
-        let span = (self.high - self.low).max(f32::EPSILON);
-        let at = |index: usize, value: f32| {
-            let x = index as f32 / (self.points.len() - 1) as f32 * width;
-            let y = inset + (1.0 - (value - self.low) / span) * height;
-            Point::new(x, y)
-        };
+        vec![state.draw_by(
+            renderer,
+            bounds.size(),
+            |stored| stored == self,
+            || self.clone(),
+            |frame| {
+                if self.points.len() < 2 {
+                    return;
+                }
+                let inset = 4.0;
+                let width = bounds.width;
+                let height = bounds.height - inset * 2.0;
+                let span = (self.high - self.low).max(f32::EPSILON);
+                let at = |index: usize, value: f32| {
+                    let x = index as f32 / (self.points.len() - 1) as f32 * width;
+                    let y = inset + (1.0 - (value - self.low) / span) * height;
+                    Point::new(x, y)
+                };
 
-        let line = Path::new(|path| {
-            path.move_to(at(0, self.points[0]));
-            for (index, value) in self.points.iter().enumerate().skip(1) {
-                path.line_to(at(index, *value));
-            }
-        });
-        let area = Path::new(|path| {
-            path.move_to(Point::new(0.0, bounds.height));
-            for (index, value) in self.points.iter().enumerate() {
-                path.line_to(at(index, *value));
-            }
-            path.line_to(Point::new(width, bounds.height));
-            path.close();
-        });
-        frame.fill(
-            &area,
-            Color {
-                a: 0.14,
-                ..self.color
+                let line = Path::new(|path| {
+                    path.move_to(at(0, self.points[0]));
+                    for (index, value) in self.points.iter().enumerate().skip(1) {
+                        path.line_to(at(index, *value));
+                    }
+                });
+                let area = Path::new(|path| {
+                    path.move_to(Point::new(0.0, bounds.height));
+                    for (index, value) in self.points.iter().enumerate() {
+                        path.line_to(at(index, *value));
+                    }
+                    path.line_to(Point::new(width, bounds.height));
+                    path.close();
+                });
+                frame.fill(
+                    &area,
+                    Color {
+                        a: 0.14,
+                        ..self.color
+                    },
+                );
+                frame.stroke(
+                    &line,
+                    Stroke::default()
+                        .with_width(3.0)
+                        .with_line_cap(canvas::LineCap::Round)
+                        .with_line_join(canvas::LineJoin::Round)
+                        .with_color(self.color),
+                );
+                // The newest reading is marked with a dot.
+                let last = at(self.points.len() - 1, self.points[self.points.len() - 1]);
+                frame.fill(
+                    &Path::circle(Point::new(last.x - 5.0, last.y), 5.0),
+                    Color::WHITE,
+                );
             },
-        );
-        frame.stroke(
-            &line,
-            Stroke::default()
-                .with_width(3.0)
-                .with_line_cap(canvas::LineCap::Round)
-                .with_line_join(canvas::LineJoin::Round)
-                .with_color(self.color),
-        );
-        // The newest reading is marked with a dot.
-        let last = at(self.points.len() - 1, self.points[self.points.len() - 1]);
-        frame.fill(
-            &Path::circle(Point::new(last.x - 5.0, last.y), 5.0),
-            Color::WHITE,
-        );
-        vec![frame.into_geometry()]
+        )]
     }
 }
 

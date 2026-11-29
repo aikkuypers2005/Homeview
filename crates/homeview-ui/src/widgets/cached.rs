@@ -23,6 +23,29 @@ impl<K> Default for Cached<K> {
     }
 }
 
+impl<K> Cached<K> {
+    /// Returns the cached geometry, redrawing first if `same` reports the stored key no longer
+    /// matches or the canvas has been resized. Lets callers with heap-owned keys (such as a
+    /// `Vec<f32>`) compare by reference without allocating on cache hits.
+    pub fn draw_by(
+        &self,
+        renderer: &Renderer,
+        size: Size,
+        same: impl FnOnce(&K) -> bool,
+        make_key: impl FnOnce() -> K,
+        draw: impl FnOnce(&mut Frame),
+    ) -> Geometry {
+        {
+            let mut current = self.key.borrow_mut();
+            if !current.as_ref().is_some_and(same) {
+                self.cache.clear();
+                *current = Some(make_key());
+            }
+        }
+        self.cache.draw(renderer, size, draw)
+    }
+}
+
 impl<K: PartialEq> Cached<K> {
     /// Returns the cached geometry, redrawing first if `key` differs from the last call or the
     /// canvas has been resized.

@@ -49,51 +49,53 @@ pub(super) fn countdown_ring<'a, Message: 'a>(
     stack![ring, reading].into()
 }
 
+#[derive(Clone, Copy, PartialEq)]
 struct Ring {
     fraction: f32,
     high_contrast: bool,
 }
 
 impl<Message> canvas::Program<Message> for Ring {
-    type State = ();
+    type State = crate::widgets::cached::Cached<Ring>;
 
     fn draw(
         &self,
-        _state: &Self::State,
+        state: &Self::State,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let center = frame.center();
-        let radius = (bounds.width.min(bounds.height) - RING_THICKNESS) / 2.0;
-        let stroke = |color: Color| {
-            Stroke::default()
-                .with_width(RING_THICKNESS)
-                .with_line_cap(canvas::LineCap::Round)
-                .with_color(color)
-        };
+        let ring = *self;
+        vec![state.draw(renderer, bounds.size(), ring, |frame| {
+            let center = frame.center();
+            let radius = (bounds.width.min(bounds.height) - RING_THICKNESS) / 2.0;
+            let stroke = |color: Color| {
+                Stroke::default()
+                    .with_width(RING_THICKNESS)
+                    .with_line_cap(canvas::LineCap::Round)
+                    .with_color(color)
+            };
 
-        // The empty track, then the time left drawn over it clockwise from the top.
-        let track_alpha = if self.high_contrast { 0.32 } else { 0.14 };
-        frame.stroke(
-            &Path::circle(center, radius),
-            stroke(Color::from_rgba(1.0, 1.0, 1.0, track_alpha)),
-        );
-        if self.fraction > 0.0 {
-            let top = -std::f32::consts::FRAC_PI_2;
-            let remaining = Path::new(|builder| {
-                builder.arc(canvas::path::Arc {
-                    center,
-                    radius,
-                    start_angle: Radians(top),
-                    end_angle: Radians(top + self.fraction * std::f32::consts::TAU),
+            // The empty track, then the time left drawn over it clockwise from the top.
+            let track_alpha = if self.high_contrast { 0.32 } else { 0.14 };
+            frame.stroke(
+                &Path::circle(center, radius),
+                stroke(Color::from_rgba(1.0, 1.0, 1.0, track_alpha)),
+            );
+            if self.fraction > 0.0 {
+                let top = -std::f32::consts::FRAC_PI_2;
+                let remaining = Path::new(|builder| {
+                    builder.arc(canvas::path::Arc {
+                        center,
+                        radius,
+                        start_angle: Radians(top),
+                        end_angle: Radians(top + self.fraction * std::f32::consts::TAU),
+                    });
                 });
-            });
-            frame.stroke(&remaining, stroke(theme::SYSTEM_BLUE));
-        }
-        vec![frame.into_geometry()]
+                frame.stroke(&remaining, stroke(theme::SYSTEM_BLUE));
+            }
+        })]
     }
 }
 

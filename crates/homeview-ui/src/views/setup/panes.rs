@@ -5,7 +5,7 @@
 use homeview_core::accounts::{IntegrationApp, TempUnit, TextSize};
 use homeview_core::setup::{LinkStatus, SetupState};
 use homeview_i18n::{tr, trf, trn};
-use iced::widget::canvas::{self, Canvas, Frame, Geometry, Path, Stroke};
+use iced::widget::canvas::{self, Canvas, Geometry, Path, Stroke};
 use iced::widget::{button, column, container, row, text, Space};
 use iced::{
     alignment, mouse, Alignment, Background, Border, Color, Element, Length, Point, Rectangle,
@@ -702,43 +702,43 @@ fn welcome(ctx: Context<'_>) -> Step<'_> {
 struct Shield;
 
 impl canvas::Program<Message> for Shield {
-    type State = ();
+    type State = crate::widgets::cached::Cached<()>;
 
     fn draw(
         &self,
-        _state: &(),
+        state: &Self::State,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let s = bounds.width.min(bounds.height) / 72.0;
-        let p = |x: f32, y: f32| Point::new(x * s, y * s);
-        let shield = Path::new(|b| {
-            b.move_to(p(36.0, 4.0));
-            b.bezier_curve_to(p(45.0, 10.0), p(55.0, 12.0), p(64.0, 12.5));
-            b.line_to(p(64.0, 34.0));
-            b.bezier_curve_to(p(64.0, 51.0), p(52.0, 62.0), p(36.0, 69.0));
-            b.bezier_curve_to(p(20.0, 62.0), p(8.0, 51.0), p(8.0, 34.0));
-            b.line_to(p(8.0, 12.5));
-            b.bezier_curve_to(p(17.0, 12.0), p(27.0, 10.0), p(36.0, 4.0));
-            b.close();
-        });
-        frame.fill(&shield, theme::SYSTEM_BLUE);
-        let tick = Path::new(|b| {
-            b.move_to(p(24.0, 36.0));
-            b.line_to(p(32.5, 44.5));
-            b.line_to(p(49.0, 27.0));
-        });
-        frame.stroke(
-            &tick,
-            Stroke::default()
-                .with_color(Color::BLACK)
-                .with_width(5.5 * s)
-                .with_line_cap(canvas::LineCap::Round)
-                .with_line_join(canvas::LineJoin::Round),
-        );
-        vec![frame.into_geometry()]
+        vec![state.draw(renderer, bounds.size(), (), |frame| {
+            let s = bounds.width.min(bounds.height) / 72.0;
+            let p = |x: f32, y: f32| Point::new(x * s, y * s);
+            let shield = Path::new(|b| {
+                b.move_to(p(36.0, 4.0));
+                b.bezier_curve_to(p(45.0, 10.0), p(55.0, 12.0), p(64.0, 12.5));
+                b.line_to(p(64.0, 34.0));
+                b.bezier_curve_to(p(64.0, 51.0), p(52.0, 62.0), p(36.0, 69.0));
+                b.bezier_curve_to(p(20.0, 62.0), p(8.0, 51.0), p(8.0, 34.0));
+                b.line_to(p(8.0, 12.5));
+                b.bezier_curve_to(p(17.0, 12.0), p(27.0, 10.0), p(36.0, 4.0));
+                b.close();
+            });
+            frame.fill(&shield, theme::SYSTEM_BLUE);
+            let tick = Path::new(|b| {
+                b.move_to(p(24.0, 36.0));
+                b.line_to(p(32.5, 44.5));
+                b.line_to(p(49.0, 27.0));
+            });
+            frame.stroke(
+                &tick,
+                Stroke::default()
+                    .with_color(Color::BLACK)
+                    .with_width(5.5 * s)
+                    .with_line_cap(canvas::LineCap::Round)
+                    .with_line_join(canvas::LineJoin::Round),
+            );
+        })]
     }
 }
