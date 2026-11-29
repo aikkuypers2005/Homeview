@@ -147,7 +147,7 @@ hv_status() {
     mp=$(systemctl show -p MainPID --value homeview.service)
     echo "service_main_pid=$mp"
     [ "$mp" != 0 ] && echo "service_age_s=$(ps -o etimes= -p "$mp" | tr -d ' ')"
-    hp=$(pgrep -xn homeview)
+    hp=$(pgrep -n '^homeview')
     if [ -n "$hp" ]; then
         echo "program=$(readlink /proc/$hp/exe)"
         echo "program_cmdline=$(tr '\0' ' ' < /proc/$hp/cmdline)"
@@ -185,7 +185,7 @@ sample_line() {
     for c in 0 1 2 3; do f="$f	$(cat /sys/devices/system/cpu/cpu$c/cpufreq/scaling_cur_freq)"; done
     uv=$(dmesg | grep -c 'Undervoltage detected')
     g=$(awk '$1=="bin"{b=$3"\t"$4} $1=="render"{r=$3"\t"$4; ts=$2} END{print ts"\t"b"\t"r}' "$GPU")
-    hp=$(pgrep -xn homeview); hv=""; [ -n "$hp" ] && hv=$(cut -d' ' -f14,15 "/proc/$hp/stat" | tr ' ' '\t')
+    hp=$(pgrep -n '^homeview'); hv=""; [ -n "$hp" ] && hv=$(cut -d' ' -f14,15 "/proc/$hp/stat" | tr ' ' '\t')
     cp=$(pgrep -xn cage); cg=""; [ -n "$cp" ] && cg=$(cut -d' ' -f14,15 "/proc/$cp/stat" | tr ' ' '\t')
     printf '%s\t%s\t%s%s\t%s\t%s\t%s\t%s\n' "$t" "$th" "$tc" "$f" "$uv" "$g" "${hv:-	}" "${cg:-	}"
 }

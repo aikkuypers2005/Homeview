@@ -1,0 +1,378 @@
+<#
+.SYNOPSIS
+    Proves that a change looks exactly like the reference and that every check still passes.
+
+.DESCRIPTION
+    Runs, in order: cargo fmt --check, cargo check (any warning fails), cargo test, then the
+    three picture sets (92 screens in English, 92 in Dutch, 29 filmstrips) and compares every
+    picture with the reference, point by point, with zero tolerance outside the agreed masks.
+    Writes one line per differing picture, a side-by-side picture of each difference and a
+    summary to the output folder. Exits non-zero on any failure.
+
+    Runs in Windows PowerShell 5.1. Never touches the owner's settings: the pictures are made
+    in the source folder, which must not hold config/preferences.json, homeview.toml or
+    accounts.json (the sample home is used, which saves nothing).
+
+.PARAMETER Source
+    A working copy folder (checked as it is, uncommitted changes included) or a git branch or
+    commit of this repository (checked out fresh, detached, under target\look-check\wt).
+
+.PARAMETER Reference
+    Folder holding en\, nl\, film\ and masks.txt. With -MakeReference the sets are written there.
+
+.PARAMETER Out
+    Where logs, pictures and the summary go. Default target\look-check\<label>-<time>.
+
+.PARAMETER CompareOnly
+    Skip cargo and the picture runs; compare the sets already in -Out with the reference.
+
+.EXAMPLE
+    powershell -NoProfile -File scripts\look-check.ps1 -Source perf/pager -Reference target\look-ref
+#>
+param(
+    [string]$Source = '.',
+    [string]$Reference = 'target\look-ref',
+    [string]$Out = '',
+    [string[]]$Sets = @('en', 'nl', 'film'),
+    [switch]$MakeReference,
+    [switch]$SkipCargoChecks,
+    [switch]$CompareOnly,
+    [int]$RunTimeoutSeconds = 300
+)
+
+$ErrorActionPreference = 'Stop'
+$started = Get-Date
+# The repository this script belongs to: worktrees and the shared build folder live in its target.
+$home_repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$lookDir = Join-Path $home_repo 'target\look-check'
+New-Item -ItemType Directory -Force -Path $lookDir | Out-Null
+
+Add-Type -AssemblyName System.Drawing
+if (-not ('LookDiff' -as [type])) {
+    Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+
+public class LookResult {
+    public string Status;   // same, size, differ
+    public long Count;      // differing points outside the masks
+    public long Masked;     // differing points inside the masks (allowed)
+    public int X0, Y0, X1, Y1, MaxDelta;
+    public string Detail;
+}
+
+public static class LookDiff {
+    static byte[] Read(Bitmap b, out int stride) {
+        var r = new Rectangle(0, 0, b.Width, b.Height);
+        var d = b.LockBits(r, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        stride = d.Stride;
+        var bytes = new byte[d.Stride * b.Height];
+        Marshal.Copy(d.Scan0, bytes, 0, bytes.Length);
+        b.UnlockBits(d);
+        return bytes;
+    }
+
+    // masks: x, y, w, h repeated. Every channel, alpha too, must match exactly elsewhere.
+    public static LookResult Compare(string refPath, string newPath, int[] masks, string sidePath) {
+        var res = new LookResult();
+        using (var a = new Bitmap(refPath)) using (var b = new Bitmap(newPath)) {
+            if (a.Width != b.Width || a.Height != b.Height) {
+                res.Status = "size";
+                res.Detail = "size " + b.Width + "x" + b.Height + ", reference " + a.Width + "x" + a.Height;
+                return res;
+            }
+            int w = a.Width, h = a.Height, sa, sb;
+            var pa = Read(a, out sa); var pb = Read(b, out sb);
+            var inMask = new bool[w * h];
+            for (int m = 0; m + 3 < masks.Length; m += 4)
+                for (int y = Math.Max(0, masks[m + 1]); y < Math.Min(h, masks[m + 1] + masks[m + 3]); y++)
+                    for (int x = Math.Max(0, masks[m]); x < Math.Min(w, masks[m] + masks[m + 2]); x++)
+                        inMask[y * w + x] = true;
+            var differ = new bool[w * h];
+            res.X0 = int.MaxValue; res.Y0 = int.MaxValue; res.X1 = -1; res.Y1 = -1;
+            for (int y = 0; y < h; y++) {
+                for (int x = 0; x < w; x++) {
+                    int i = y * sa + x * 4, j = y * sb + x * 4, d = 0;
+                    for (int c = 0; c < 4; c++) d = Math.Max(d, Math.Abs(pa[i + c] - pb[j + c]));
+                    if (d == 0) continue;
+                    if (inMask[y * w + x]) { res.Masked++; continue; }
+                    differ[y * w + x] = true;
+                    res.Count++;
+                    if (d > res.MaxDelta) res.MaxDelta = d;
+                    if (x < res.X0) res.X0 = x; if (y < res.Y0) res.Y0 = y;
+                    if (x > res.X1) res.X1 = x; if (y > res.Y1) res.Y1 = y;
+                }
+            }
+            if (res.Count == 0) { res.Status = "same"; return res; }
+            res.Status = "differ";
+            res.Detail = res.Count + " points differ, within x " + res.X0 + ".." + res.X1 + " y " + res.Y0 + ".." + res.Y1 + ", largest step " + res.MaxDelta + " of 255";
+            if (sidePath != null) Side(a, b, pa, sa, differ, inMask, res, sidePath);
+            return res;
+        }
+    }
+
+    // Reference | new | where they differ (magenta on a dimmed reference, masks blue), and a
+    // magnified crop of both when the difference is small enough to be missed at full size.
+    static void Side(Bitmap a, Bitmap b, byte[] pa, int sa, bool[] differ, bool[] inMask, LookResult r, string path) {
+        int w = a.Width, h = a.Height;
+        var map = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+        var md = map.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+        var mb = new byte[md.Stride * h];
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+            int i = y * sa + x * 4, o = y * md.Stride + x * 4, p = y * w + x;
+            byte g = (byte)((pa[i] + pa[i + 1] + pa[i + 2]) / 9);
+            if (differ[p]) { mb[o] = 255; mb[o + 1] = 0; mb[o + 2] = 255; }
+            else if (inMask[p]) { mb[o] = (byte)Math.Min(255, g + 90); mb[o + 1] = g; mb[o + 2] = g; }
+            else { mb[o] = g; mb[o + 1] = g; mb[o + 2] = g; }
+            mb[o + 3] = 255;
+        }
+        Marshal.Copy(mb, 0, md.Scan0, mb.Length);
+        map.UnlockBits(md);
+
+        int bw = r.X1 - r.X0 + 1, bh = r.Y1 - r.Y0 + 1;
+        bool zoom = bw <= 400 && bh <= 400;
+        int zoomH = zoom ? 640 : 0, label = 28;
+        using (var sheet = new Bitmap(w * 3, label + h + zoomH, PixelFormat.Format32bppArgb))
+        using (var g = Graphics.FromImage(sheet))
+        using (var font = new Font("Segoe UI", 13))
+        using (var box = new Pen(Color.Yellow, 3)) {
+            g.Clear(Color.FromArgb(30, 30, 30));
+            g.DrawString("reference", font, Brushes.White, 8, 3);
+            g.DrawString("new", font, Brushes.White, w + 8, 3);
+            g.DrawString("differs (magenta), masked (blue): " + r.Detail, font, Brushes.White, 2 * w + 8, 3);
+            g.DrawImageUnscaled(a, 0, label);
+            g.DrawImageUnscaled(b, w, label);
+            g.DrawImageUnscaled(map, 2 * w, label);
+            for (int k = 0; k < 3; k++)
+                g.DrawRectangle(box, k * w + r.X0 - 12, label + r.Y0 - 12, bw + 24, bh + 24);
+            if (zoom) {
+                int pad = 12;
+                var crop = Rectangle.Intersect(new Rectangle(r.X0 - pad, r.Y0 - pad, bw + 2 * pad, bh + 2 * pad), new Rectangle(0, 0, w, h));
+                float scale = Math.Min((zoomH - 8) / (float)crop.Height, (1.5f * w - 16) / crop.Width);
+                var dest = new Size((int)(crop.Width * scale), (int)(crop.Height * scale));
+                g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                g.PixelOffsetMode = PixelOffsetMode.Half;
+                g.DrawImage(a, new Rectangle(8, label + h + 4, dest.Width, dest.Height), crop, GraphicsUnit.Pixel);
+                g.DrawImage(b, new Rectangle((int)(1.5f * w) + 8, label + h + 4, dest.Width, dest.Height), crop, GraphicsUnit.Pixel);
+            }
+            sheet.Save(path, ImageFormat.Png);
+        }
+        map.Dispose();
+    }
+}
+"@
+}
+
+# --- helpers -----------------------------------------------------------------------------
+
+$lines = New-Object System.Collections.Generic.List[string]
+$failures = New-Object System.Collections.Generic.List[string]
+function Say([string]$text) { $lines.Add($text); Write-Host $text }
+function Fail([string]$text) { $failures.Add($text); Say "FAIL $text" }
+
+# masks.txt: "<set>/<picture or wildcard> x y w h  # why". Lines starting with # are notes.
+# "skip <set>/<picture or wildcard>  # why" leaves a picture out entirely (it does not repeat
+# between two runs of the same code); every skipped picture is named in the summary.
+function Read-Masks([string]$file) {
+    $list = @()
+    if (-not (Test-Path $file)) { return $list }
+    foreach ($raw in Get-Content $file) {
+        $line = ($raw -replace '#.*$', '').Trim()
+        if ($line -eq '') { continue }
+        $f = $line -split '\s+'
+        if ($f.Count -eq 2 -and $f[0] -eq 'skip') {
+            $list += [pscustomobject]@{ Pattern = $f[1]; Rect = $null }
+            continue
+        }
+        if ($f.Count -ne 5) { throw "masks.txt: cannot read line '$raw'" }
+        $list += [pscustomobject]@{ Pattern = $f[0]; Rect = @([int]$f[1], [int]$f[2], [int]$f[3], [int]$f[4]) }
+    }
+    return $list
+}
+
+function Is-Skipped([object[]]$masks, [string]$set, [string]$name) {
+    foreach ($m in $masks) { if ($null -eq $m.Rect -and "$set/$name" -like $m.Pattern) { return $true } }
+    return $false
+}
+
+function Masks-For([object[]]$masks, [string]$set, [string]$name) {
+    $r = @()
+    foreach ($m in $masks) { if ($null -ne $m.Rect -and "$set/$name" -like $m.Pattern) { $r += $m.Rect } }
+    # The comma keeps an empty list a list: PowerShell would otherwise hand back nothing at all.
+    return , ([int[]]$r)
+}
+
+# Runs Homeview from the source folder, with a time limit; returns its exit code.
+function Run-Homeview([string]$exe, [string]$workDir, [string[]]$arguments, [string]$log) {
+    # Windows PowerShell joins the arguments with spaces as they are; folders with spaces need quotes.
+    $quoted = $arguments | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }
+    $p = Start-Process -FilePath $exe -ArgumentList $quoted -WorkingDirectory $workDir -NoNewWindow -PassThru `
+        -RedirectStandardOutput "$log.out" -RedirectStandardError $log
+    # Without asking for the handle now, Windows PowerShell reports no exit code afterwards.
+    $null = $p.Handle
+    if (-not $p.WaitForExit($RunTimeoutSeconds * 1000)) {
+        $p.Kill()
+        return 'timeout'
+    }
+    return $p.ExitCode
+}
+
+function Cargo([string]$workDir, [string]$arguments, [string]$log) {
+    Push-Location $workDir
+    try { cmd /c "cargo $arguments > `"$log`" 2>&1" } finally { Pop-Location }
+    return $LASTEXITCODE
+}
+
+# --- where the code comes from ----------------------------------------------------------
+
+if (Test-Path $Source -PathType Container) {
+    $src = (Resolve-Path $Source).Path
+    $label = Split-Path $src -Leaf
+} else {
+    # A branch or commit: a fresh detached checkout, so nothing uncommitted can creep in.
+    $wt = Join-Path $lookDir 'wt'
+    Push-Location $home_repo
+    try {
+        $commit = (git rev-parse --verify --quiet "$Source^{commit}")
+        if (-not $commit) { $commit = (git rev-parse --verify --quiet "origin/$Source^{commit}") }
+        if (-not $commit) { throw "No folder, branch or commit called '$Source'." }
+        # Through cmd: Windows PowerShell turns git's progress lines on stderr into errors.
+        if (Test-Path $wt) { cmd /c "git worktree remove --force `"$wt`" 2>&1" | Out-Null }
+        if (Test-Path $wt) { Remove-Item -Recurse -Force $wt }
+        cmd /c "git worktree prune 2>&1" | Out-Null
+        cmd /c "git worktree add --detach `"$wt`" $commit 2>&1" | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "git worktree add failed for $commit" }
+    } finally { Pop-Location }
+    $src = $wt
+    $label = ($Source -replace '[^A-Za-z0-9._-]', '_')
+}
+foreach ($private in 'config\preferences.json', 'config\homeview.toml', 'config\accounts.json') {
+    if (Test-Path (Join-Path $src $private)) {
+        throw "$src holds ${private}: refusing to run Homeview there. Use a clean checkout."
+    }
+}
+
+if ($MakeReference) { $Out = $Reference }
+if ($Out -eq '') { $Out = Join-Path $lookDir ("$label-" + (Get-Date -Format 'yyyyMMdd-HHmmss')) }
+New-Item -ItemType Directory -Force -Path $Out | Out-Null
+$Out = (Resolve-Path $Out).Path
+$diffDir = Join-Path $Out 'diff'
+
+Push-Location $src
+$head = (git log --oneline -1 2>$null)
+$dirty = (git status --short 2>$null | Measure-Object).Count
+Pop-Location
+Say "look-check of $src"
+Say "code: $head (uncommitted files: $dirty)"
+Say "reference: $Reference"
+
+# One build folder for every check, so a branch only rebuilds what it changed.
+$env:CARGO_TARGET_DIR = Join-Path $lookDir 'cargo'
+$exe = Join-Path $env:CARGO_TARGET_DIR 'debug\homeview.exe'
+
+# --- cargo -------------------------------------------------------------------------------
+
+if (-not $CompareOnly -and -not $SkipCargoChecks) {
+    $t = Get-Date
+    $code = Cargo $src 'fmt --all -- --check' "$Out\fmt.log"
+    if ($code -ne 0) { Fail "cargo fmt --check: exit $code (see fmt.log)" } else { Say 'ok   cargo fmt --check' }
+
+    $code = Cargo $src 'check --workspace --all-targets' "$Out\check.log"
+    $warnings = (Select-String -Path "$Out\check.log" -Pattern '^warning' | Measure-Object).Count
+    if ($code -ne 0 -or $warnings -gt 0) { Fail "cargo check: exit $code, warnings $warnings (see check.log)" }
+    else { Say 'ok   cargo check --workspace --all-targets, no warnings' }
+
+    # Every crate's tests, even after one fails, so the summary counts them all.
+    $code = Cargo $src 'test --workspace --no-fail-fast' "$Out\test.log"
+    $passed = 0; $failed = 0; $ignored = 0
+    Select-String -Path "$Out\test.log" -Pattern '^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored' | ForEach-Object {
+        $passed += [int]$_.Matches[0].Groups[1].Value
+        $failed += [int]$_.Matches[0].Groups[2].Value
+        $ignored += [int]$_.Matches[0].Groups[3].Value
+    }
+    if ($code -ne 0 -or $failed -gt 0) {
+        Fail "cargo test: exit $code, $passed passed, $failed failed (see test.log)"
+        Select-String -Path "$Out\test.log" -Pattern '^test (\S+) \.\.\. FAILED' | ForEach-Object { Say "     failed: $($_.Matches[0].Groups[1].Value)" }
+    }
+    else { Say "ok   cargo test --workspace: $passed passed, $ignored ignored" }
+    Say ("     cargo took {0:N0} s" -f ((Get-Date) - $t).TotalSeconds)
+}
+
+# --- pictures ----------------------------------------------------------------------------
+
+$runArgs = @{
+    en   = @('--smoke-test-dir', '{0}')
+    nl   = @('--language', 'nl', '--smoke-test-dir', '{0}')
+    film = @('--filmstrip', '{0}')
+}
+if (-not $CompareOnly) {
+    $t = Get-Date
+    $code = Cargo $src 'build -q -p homeview-ui' "$Out\build.log"
+    if ($code -ne 0) { Fail "cargo build -p homeview-ui: exit $code (see build.log)" }
+    foreach ($set in $Sets) {
+        if ($code -ne 0) { break }
+        $dir = Join-Path $Out $set
+        if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        $arguments = $runArgs[$set] | ForEach-Object { $_ -f $dir }
+        $ts = Get-Date
+        $exit = Run-Homeview $exe $src $arguments "$Out\$set.log"
+        $n = (Get-ChildItem $dir -Filter *.png).Count
+        $bad = (Select-String -Path "$Out\$set.log" -Pattern ' (WARN|ERROR) ' | Measure-Object).Count
+        $took = ((Get-Date) - $ts).TotalSeconds
+        if ("$exit" -ne '0') { Fail ("pictures {0}: exit {1} after {2:N0} s, {3} pictures (see {0}.log)" -f $set, $exit, $took, $n) }
+        else { Say ("ok   pictures {0}: {1} in {2:N0} s, {3} WARN/ERROR lines in {0}.log" -f $set, $n, $took, $bad) }
+    }
+    Say ("     pictures took {0:N0} s" -f ((Get-Date) - $t).TotalSeconds)
+}
+
+# --- compare -----------------------------------------------------------------------------
+
+if ($MakeReference) {
+    Push-Location $src
+    $commitFull = (git rev-parse HEAD 2>$null)
+    Pop-Location
+    @("made from $commitFull ($head), uncommitted files: $dirty", "made at $(Get-Date -Format s) on $env:COMPUTERNAME") |
+        Set-Content -Encoding ASCII (Join-Path $Out 'made-from.txt')
+} else {
+    # .NET resolves relative paths against the process folder, not the PowerShell location.
+    $Reference = (Resolve-Path $Reference).Path
+    $masks = Read-Masks (Join-Path $Reference 'masks.txt')
+    if (Test-Path $diffDir) { Remove-Item -Recurse -Force $diffDir }
+    $differing = 0; $compared = 0; $maskedPics = 0
+    $skipped = New-Object System.Collections.Generic.List[string]
+    foreach ($set in $Sets) {
+        $refDir = Join-Path $Reference $set
+        $newDir = Join-Path $Out $set
+        if (-not (Test-Path $refDir)) { Fail "reference has no $set folder"; continue }
+        $refNames = @(Get-ChildItem $refDir -Filter *.png | ForEach-Object Name)
+        $newNames = @(if (Test-Path $newDir) { Get-ChildItem $newDir -Filter *.png | ForEach-Object Name })
+        foreach ($name in $refNames) {
+            if ($newNames -notcontains $name) { Fail "$set/$name is missing"; $differing++; continue }
+            if (Is-Skipped $masks $set $name) { $skipped.Add("$set/$name"); continue }
+            $compared++
+            $side = Join-Path $diffDir ("$set-" + $name)
+            New-Item -ItemType Directory -Force -Path $diffDir | Out-Null
+            $r = [LookDiff]::Compare((Join-Path $refDir $name), (Join-Path $newDir $name), (Masks-For $masks $set $name), $side)
+            if ($r.Masked -gt 0) { $maskedPics++ }
+            if ($r.Status -ne 'same') { $differing++; Fail "$set/${name}: $($r.Detail)" }
+        }
+        foreach ($name in $newNames) {
+            if ($refNames -notcontains $name) { Fail "$set/$name is new (not in the reference)"; $differing++ }
+        }
+    }
+    Say "compared $compared pictures: $differing differ; $maskedPics had differences only inside agreed masks"
+    if ($skipped.Count -gt 0) {
+        Say ("NOT JUDGED ({0}, they do not repeat between runs of the same code): {1}" -f $skipped.Count, ($skipped -join ' '))
+    }
+    if ($differing -gt 0) { Say "side-by-side pictures: $diffDir" }
+}
+
+$total = ((Get-Date) - $started).TotalSeconds
+if ($failures.Count -eq 0) { Say ("PASS in {0:N0} s" -f $total) } else { Say ("FAILED ({0} problems) in {1:N0} s" -f $failures.Count, $total) }
+$lines | Set-Content -Encoding ASCII (Join-Path $Out 'summary.txt')
+if ($failures.Count -eq 0) { exit 0 } else { exit 1 }
