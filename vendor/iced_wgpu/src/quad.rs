@@ -11,6 +11,15 @@ use crate::graphics::color;
 use bytemuck::{Pod, Zeroable};
 
 use std::mem;
+use std::ops::Range;
+
+/// Homeview: one recorded draw call in a prepared quad layer, preserving exact painter's order
+/// across solid fast paths and gradients.
+#[derive(Debug, Clone)]
+pub(crate) enum Draw {
+    Solid(solid::PassKind, Range<usize>),
+    Gradient(Range<usize>),
+}
 
 const INITIAL_INSTANCES: usize = 2_000;
 
@@ -103,10 +112,14 @@ impl Pipeline {
         &'a self,
         layer: usize,
         bounds: Rectangle<u32>,
-        quads: &Batch,
+        _quads: &Batch,
         render_pass: &mut wgpu::RenderPass<'a>,
     ) {
         if let Some(layer) = self.layers.get(layer) {
+            if layer.draws.is_empty() {
+                return;
+            }
+
             render_pass.set_scissor_rect(
                 bounds.x,
                 bounds.y,
@@ -114,30 +127,24 @@ impl Pipeline {
                 bounds.height,
             );
 
-            let mut solid_offset = 0;
-            let mut gradient_offset = 0;
-
-            for (kind, count) in &quads.order {
-                match kind {
-                    Kind::Solid => {
+            for draw in &layer.draws {
+                match draw {
+                    Draw::Solid(kind, range) => {
                         self.solid.render(
                             render_pass,
                             &layer.constants,
                             &layer.solid,
-                            solid_offset..(solid_offset + count),
+                            *kind,
+                            range.clone(),
                         );
-
-                        solid_offset += count;
                     }
-                    Kind::Gradient => {
+                    Draw::Gradient(range) => {
                         self.gradient.render(
                             render_pass,
                             &layer.constants,
                             &layer.gradient,
-                            gradient_offset..(gradient_offset + count),
+                            range.clone(),
                         );
-
-                        gradient_offset += count;
                     }
                 }
             }
@@ -161,6 +168,7 @@ pub struct Layer {
     constants_buffer: wgpu::Buffer,
     solid: solid::Layer,
     gradient: gradient::Layer,
+    draws: Vec<Draw>,
 }
 
 impl Layer {
@@ -189,6 +197,7 @@ impl Layer {
             constants_buffer,
             solid: solid::Layer::new(device),
             gradient: gradient::Layer::new(device),
+            draws: Vec::new(),
         }
     }
 
@@ -201,11 +210,38 @@ impl Layer {
         transformation: Transformation,
         scale: f32,
     ) {
-        self.update(device, encoder, belt, transformation, scale);
+        self.draws.clear();
+        self.solid.begin_frame();
 
-        if !quads.solids.is_empty() {
-            self.solid.prepare(device, encoder, belt, &quads.solids);
+        let mut solid_offset = 0;
+        let mut gradient_offset = 0;
+
+        for &(kind, count) in &quads.order {
+            match kind {
+                Kind::Solid => {
+                    for solid in &quads.solids[solid_offset..solid_offset + count]
+                    {
+                        self.solid.push(solid, scale, &mut self.draws);
+                    }
+                    solid_offset += count;
+                }
+                Kind::Gradient => {
+                    self.solid.flush(&mut self.draws);
+                    self.draws.push(Draw::Gradient(
+                        gradient_offset..gradient_offset + count,
+                    ));
+                    gradient_offset += count;
+                }
+            }
         }
+        self.solid.flush(&mut self.draws);
+
+        if self.draws.is_empty() {
+            return;
+        }
+
+        self.update(device, encoder, belt, transformation, scale);
+        self.solid.upload(device, encoder, belt);
 
         if !quads.gradients.is_empty() {
             self.gradient
