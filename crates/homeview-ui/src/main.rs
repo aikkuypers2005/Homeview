@@ -107,6 +107,7 @@ fn main() -> iced::Result {
                 if let Some(secs) = value_of("--rest").and_then(|n| n.parse().ok()) {
                     plan.rest_secs = secs;
                 }
+                plan.gpu_sync = args.iter().any(|a| a == "--gpu-sync");
                 ScriptKind::Bench(plan)
             })
         });

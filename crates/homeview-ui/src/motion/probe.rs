@@ -223,7 +223,7 @@ pub struct FrameCost {
     /// Milliseconds since the frame before (or the tap, whichever was later).
     pub gap_ms: f32,
     /// Milliseconds in each phase, in the order of `Phase::ALL`.
-    pub phases_ms: [f32; 15],
+    pub phases_ms: [f32; 16],
     pub passes: u32,
     pub draws: u32,
     pub uploads: u32,
@@ -334,7 +334,7 @@ mod tests {
     fn frame(at: Instant, moving: bool) -> Frame {
         Frame {
             at,
-            micros: [0; 15],
+            micros: [0; 16],
             passes: 1,
             draws: 2,
             uploads: 0,

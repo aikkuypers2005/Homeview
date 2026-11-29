@@ -6,7 +6,7 @@ use crate::motion::probe::{self, FrameCost, Phase};
 
 /// The phases a frame's time is split into in the report: the renderer's, grouped where
 /// a table has no room for every one, and what no phase accounts for.
-pub fn grouped(cost: &FrameCost) -> [(&'static str, f32); 9] {
+pub fn grouped(cost: &FrameCost) -> [(&'static str, f32); 10] {
     [
         ("update", cost.phase(Phase::Update)),
         (
@@ -22,6 +22,7 @@ pub fn grouped(cost: &FrameCost) -> [(&'static str, f32); 9] {
             "acquire+present",
             cost.phase(Phase::Acquire) + cost.phase(Phase::Present),
         ),
+        ("gpu", cost.phase(Phase::Gpu)),
         ("other", cost.other_ms()),
     ]
 }
@@ -34,7 +35,17 @@ pub struct Sample {
     pub rest: bool,
     /// How long the step was watched, in seconds.
     pub secs: f32,
+    /// When the step began, in seconds since the system started (Linux `/proc/uptime`), so
+    /// it can be lined up with what was sampled outside the program; `None` elsewhere.
+    pub uptime_s: Option<f64>,
     pub costs: Vec<FrameCost>,
+}
+
+/// Seconds since the system started, `secs` ago; `None` where the system does not say.
+pub fn uptime_before(secs: f32) -> Option<f64> {
+    let text = std::fs::read_to_string("/proc/uptime").ok()?;
+    let now: f64 = text.split_whitespace().next()?.parse().ok()?;
+    Some(now - f64::from(secs))
 }
 
 /// What the run was measured on.
@@ -50,6 +61,7 @@ pub struct Header {
     pub language: String,
     pub repeat: u32,
     pub rest_secs: u32,
+    pub gpu_sync: bool,
     pub budget_ms: f32,
 }
 
@@ -79,7 +91,7 @@ pub struct Transition {
     pub uploads: f32,
     /// Mean passes per frame by kind, most first.
     pub pass_kinds: Vec<(&'static str, f32)>,
-    pub mean: [(&'static str, f32); 9],
+    pub mean: [(&'static str, f32); 10],
     /// The three slowest frames that count, with their round.
     pub worst: Vec<(u32, FrameCost)>,
 }
@@ -100,7 +112,7 @@ pub struct Rest {
     /// Share of the time the main thread spent in the measured phases.
     pub busy_share: f32,
     /// Mean milliseconds per redraw in each group (without "other").
-    pub mean: [(&'static str, f32); 9],
+    pub mean: [(&'static str, f32); 10],
     pub worst: Vec<(u32, FrameCost)>,
 }
 
@@ -118,11 +130,11 @@ fn median(mut values: Vec<f32>) -> Option<f32> {
 }
 
 /// Mean of each group over `costs`.
-fn mean_groups(costs: &[&FrameCost]) -> [(&'static str, f32); 9] {
+fn mean_groups(costs: &[&FrameCost]) -> [(&'static str, f32); 10] {
     let mut sums = grouped(&FrameCost {
         at_ms: 0.0,
         gap_ms: 0.0,
-        phases_ms: [0.0; 15],
+        phases_ms: [0.0; 16],
         passes: 0,
         draws: 0,
         uploads: 0,
@@ -390,8 +402,17 @@ pub fn table(header: &Header, summary: &Summary) -> String {
     );
     let _ = writeln!(
         out,
-        "graphics {}  language {}  rounds {}  rest {} s  frame budget {:.1} ms",
-        header.graphics, header.language, header.repeat, header.rest_secs, header.budget_ms
+        "graphics {}  language {}  rounds {}  rest {} s  frame budget {:.1} ms{}",
+        header.graphics,
+        header.language,
+        header.repeat,
+        header.rest_secs,
+        header.budget_ms,
+        if header.gpu_sync {
+            "  GPU-SYNC (each frame waits for the chip)"
+        } else {
+            ""
+        }
     );
     let _ = writeln!(
         out,
@@ -582,7 +603,7 @@ pub fn json(header: &Header, summary: &Summary, samples: &[Sample]) -> String {
     let mut out = String::from("{\n");
     let _ = writeln!(
         out,
-        "\"header\":{{\"commit\":{},\"version\":{},\"optimised\":{},\"surface\":{},\"window\":{},\"backend\":{},\"adapter\":{},\"graphics\":{},\"language\":{},\"rounds\":{},\"rest_secs\":{},\"budget_ms\":{}}},",
+        "\"header\":{{\"commit\":{},\"version\":{},\"optimised\":{},\"surface\":{},\"window\":{},\"backend\":{},\"adapter\":{},\"graphics\":{},\"language\":{},\"rounds\":{},\"rest_secs\":{},\"gpu_sync\":{},\"budget_ms\":{}}},",
         json_str(header.commit),
         json_str(header.version),
         header.optimised,
@@ -594,6 +615,7 @@ pub fn json(header: &Header, summary: &Summary, samples: &[Sample]) -> String {
         json_str(&header.language),
         header.repeat,
         header.rest_secs,
+        header.gpu_sync,
         json_num(header.budget_ms)
     );
     let transitions: Vec<String> = summary
@@ -663,11 +685,14 @@ pub fn json(header: &Header, summary: &Summary, samples: &[Sample]) -> String {
                 .map(|cost| json_frame(None, cost))
                 .collect();
             format!(
-                "{{\"name\":{},\"round\":{},\"rest\":{},\"secs\":{},\"frames\":[{}]}}",
+                "{{\"name\":{},\"round\":{},\"rest\":{},\"secs\":{},\"uptime_s\":{},\"frames\":[{}]}}",
                 json_str(sample.name),
                 sample.round + 1,
                 sample.rest,
                 json_num(sample.secs),
+                sample
+                    .uptime_s
+                    .map_or_else(|| "null".to_string(), |at| format!("{at:.3}")),
                 frames.join(",")
             )
         })
@@ -682,7 +707,7 @@ mod tests {
     use super::*;
 
     fn cost(at_ms: f32, gap_ms: f32, moving: bool, draw_ms: f32) -> FrameCost {
-        let mut phases_ms = [0.0; 15];
+        let mut phases_ms = [0.0; 16];
         phases_ms[Phase::Draw as usize] = draw_ms;
         FrameCost {
             at_ms,
@@ -710,6 +735,7 @@ mod tests {
             language: "en".into(),
             repeat: 2,
             rest_secs: 10,
+            gpu_sync: false,
             budget_ms: probe::BUDGET_MS,
         }
     }
@@ -720,6 +746,7 @@ mod tests {
             round,
             rest: false,
             secs: 1.4,
+            uptime_s: None,
             costs: vec![
                 cost(8.0, 8.0, true, 2.0),
                 cost(25.0, 17.0, true, 2.0),
@@ -735,6 +762,7 @@ mod tests {
                 round: 0,
                 rest: false,
                 secs: 1.4,
+                uptime_s: None,
                 costs: vec![cost(30.0, 30.0, false, 12.0)],
             },
             Sample {
@@ -742,6 +770,7 @@ mod tests {
                 round: 0,
                 rest: true,
                 secs: 2.0,
+                uptime_s: Some(3061.5),
                 costs: (0..30)
                     .map(|i| cost(i as f32 * 66.0, 66.0, false, 1.0))
                     .collect(),

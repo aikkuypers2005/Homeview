@@ -41,6 +41,9 @@ pub struct BenchPlan {
     pub repeat: u32,
     /// `--rest SECS`: how long each rest step watches an untouched screen.
     pub rest_secs: u32,
+    /// `--gpu-sync`: wait for the graphics chip after every frame, so each frame shows its
+    /// own chip time (frames come slower; see `iced_wgpu::bench::enable_gpu_sync`).
+    pub gpu_sync: bool,
 }
 
 impl BenchPlan {
@@ -49,6 +52,7 @@ impl BenchPlan {
             path,
             repeat: 1,
             rest_secs: 10,
+            gpu_sync: false,
         }
     }
 }
@@ -404,7 +408,12 @@ impl ScriptRun {
         }
         match kind {
             ScriptKind::Filmstrip(_) => clock::use_manual(),
-            ScriptKind::Bench(_) => probe::enable(),
+            ScriptKind::Bench(ref plan) => {
+                probe::enable();
+                if plan.gpu_sync {
+                    iced_wgpu::bench::enable_gpu_sync();
+                }
+            }
         }
         Self {
             kind,
@@ -626,11 +635,13 @@ impl HomeviewApp {
             Beat::Tapped(tapped) => {
                 // What the transition that has just finished looked like.
                 let costs = probe::costs(tapped, &probe::take());
+                let secs = now.duration_since(tapped).as_secs_f32();
                 run.samples.push(report::Sample {
                     name: run.steps[run.step].name,
                     round: run.round,
                     rest: false,
-                    secs: now.duration_since(tapped).as_secs_f32(),
+                    secs,
+                    uptime_s: report::uptime_before(secs),
                     costs,
                 });
                 run.step += 1;
@@ -647,11 +658,13 @@ impl HomeviewApp {
                     return Task::none();
                 }
                 let costs = probe::costs(since, &probe::take());
+                let secs = now.duration_since(since).as_secs_f32();
                 run.samples.push(report::Sample {
                     name: run.steps[run.step].name,
                     round: run.round,
                     rest: true,
-                    secs: now.duration_since(since).as_secs_f32(),
+                    secs,
+                    uptime_s: report::uptime_before(secs),
                     costs,
                 });
                 run.step += 1;
@@ -687,6 +700,7 @@ impl HomeviewApp {
             language: homeview_i18n::current().code.to_string(),
             repeat: plan.repeat.max(1),
             rest_secs: plan.rest_secs,
+            gpu_sync: plan.gpu_sync,
             budget_ms: probe::BUDGET_MS,
         };
         let table_path = std::path::Path::new(&plan.path);

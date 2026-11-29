@@ -20,6 +20,7 @@ static PASSES: AtomicU32 = AtomicU32::new(0);
 static DRAWS: AtomicU32 = AtomicU32::new(0);
 static UPLOADS: AtomicU32 = AtomicU32::new(0);
 static MOVING: AtomicBool = AtomicBool::new(false);
+static GPU_SYNC: AtomicBool = AtomicBool::new(false);
 static STATE: Mutex<State> = Mutex::new(State::new());
 
 /// The parts a frame's time is split into, in the order they happen.
@@ -55,10 +56,14 @@ pub enum Phase {
     Submit,
     /// Handing the finished picture to the window.
     Present,
+    /// Waiting for the graphics chip to finish this frame's work. Only with
+    /// [`enable_gpu_sync`]; otherwise a frame's chip time shows up later, in the acquire of
+    /// a following frame.
+    Gpu,
 }
 
 impl Phase {
-    pub const ALL: [Phase; 15] = [
+    pub const ALL: [Phase; 16] = [
         Phase::Update,
         Phase::View,
         Phase::Diff,
@@ -74,6 +79,7 @@ impl Phase {
         Phase::Encode,
         Phase::Submit,
         Phase::Present,
+        Phase::Gpu,
     ];
 
     /// A short name, for tables and JSON keys.
@@ -94,6 +100,7 @@ impl Phase {
             Phase::Encode => "encode",
             Phase::Submit => "submit",
             Phase::Present => "present",
+            Phase::Gpu => "gpu",
         }
     }
 
@@ -109,7 +116,7 @@ pub struct Frame {
     pub at: Instant,
     /// Microseconds spent in each [`Phase`], indexed as [`Phase::ALL`], since the frame
     /// before.
-    pub micros: [u32; 15],
+    pub micros: [u32; 16],
     /// Render passes begun for this frame.
     pub passes: u32,
     /// Draw calls recorded for this frame.
@@ -131,7 +138,7 @@ impl Frame {
 }
 
 struct State {
-    micros: [u32; 15],
+    micros: [u32; 16],
     messages: Vec<String>,
     kinds: Vec<(&'static str, u32)>,
     frames: Vec<Frame>,
@@ -140,7 +147,7 @@ struct State {
 impl State {
     const fn new() -> Self {
         Self {
-            micros: [0; 15],
+            micros: [0; 16],
             messages: Vec::new(),
             kinds: Vec::new(),
             frames: Vec::new(),
@@ -151,6 +158,19 @@ impl State {
 /// Starts measuring. There is no way back: a benchmark run measures until it exits.
 pub fn enable() {
     ON.store(true, Ordering::Relaxed);
+}
+
+/// After each frame is submitted, waits until the graphics chip has finished it, and counts
+/// the wait as [`Phase::Gpu`]. This gives every frame its own chip time, at the price of no
+/// longer overlapping one frame's drawing with the next frame's preparation: frames come
+/// slower than without it. For measuring only.
+pub fn enable_gpu_sync() {
+    GPU_SYNC.store(true, Ordering::Relaxed);
+}
+
+#[inline]
+pub(crate) fn gpu_sync() -> bool {
+    is_on() && GPU_SYNC.load(Ordering::Relaxed)
 }
 
 #[inline]
