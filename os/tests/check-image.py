@@ -290,6 +290,8 @@ def check_rootfs(rootfs: Path, repo_root: Path, artifact_dir: Path) -> None:
         assert path.is_file() and os.access(path, os.X_OK), f"Missing or not executable: /{script}"
     country_unit = (rootfs / "etc/systemd/system/homeos-wifi-country.service").read_text()
     assert "Before=NetworkManager.service" in country_unit
+    assert (rootfs / "etc/udev/rules.d/99-homeos-wifi-country.rules").is_file(), \
+        "Missing /etc/udev/rules.d/99-homeos-wifi-country.rules"
     assert (rootfs / "etc/systemd/system/multi-user.target.wants/homeos-wifi-country.service").is_symlink(), \
         "homeos-wifi-country.service is not enabled"
     assert (rootfs / "etc/systemd/system/timers.target.wants/homeos-wifi-retry.timer").is_symlink(), \

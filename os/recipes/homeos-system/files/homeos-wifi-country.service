@@ -1,7 +1,8 @@
 [Unit]
 Description=Set the Wi-Fi regulatory country before NetworkManager starts
 DefaultDependencies=no
-# udev loads the Wi-Fi driver; the script also waits for the chip itself.
+# udev loads the Wi-Fi driver; if it appears later, 99-homeos-wifi-country.rules runs the
+# script immediately on the add event, so this service never blocks waiting for hardware.
 After=local-fs.target systemd-udev-trigger.service
 Wants=systemd-udev-trigger.service
 Before=NetworkManager.service network-pre.target
@@ -10,7 +11,6 @@ Wants=network-pre.target
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/homeos-wifi-country.sh
-TimeoutStartSec=45
 
 [Install]
 WantedBy=multi-user.target

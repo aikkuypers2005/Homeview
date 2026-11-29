@@ -92,6 +92,7 @@ install -D -m 0644 "${FILES_DIR}/homeos-report.timer" /etc/systemd/system/homeos
 # the router), and a retry while NetworkManager has given up on the saved network.
 install -D -m 0755 "${FILES_DIR}/homeos-wifi-country.sh" /usr/local/bin/homeos-wifi-country.sh
 install -D -m 0644 "${FILES_DIR}/homeos-wifi-country.service" /etc/systemd/system/homeos-wifi-country.service
+install -D -m 0644 "${FILES_DIR}/99-homeos-wifi-country.rules" /etc/udev/rules.d/99-homeos-wifi-country.rules
 install -D -m 0755 "${FILES_DIR}/nm-dispatcher-wifi-country.sh" /etc/NetworkManager/dispatcher.d/50-homeos-wifi-country
 install -D -m 0755 "${FILES_DIR}/homeos-wifi-retry.sh" /usr/local/bin/homeos-wifi-retry.sh
 install -D -m 0644 "${FILES_DIR}/homeos-wifi-retry.service" /etc/systemd/system/homeos-wifi-retry.service
