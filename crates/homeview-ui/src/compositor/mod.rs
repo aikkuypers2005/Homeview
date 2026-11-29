@@ -16,7 +16,7 @@ pub mod material;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytemuck::{Pod, Zeroable};
@@ -390,9 +390,17 @@ struct List {
     used: Instant,
 }
 
-/// Everything this module keeps on the graphics chip.
+/// Everything this module keeps on the graphics chip, kept as it is in the renderer's
+/// storage (not behind a lock), so a draw can borrow from it for as long as a render pass
+/// lives.
 struct Gpu {
     format: wgpu::TextureFormat,
+    /// How a picture (or the frame) is bound for sampling. Made with exactly the entries of
+    /// the frame's own layout (`FrameSource::layout`), so the graphics library treats the two
+    /// as one and the frame binds wherever a picture does.
+    picture_layout: wgpu::BindGroupLayout,
+    /// The same filtering as the frame's sampler.
+    sampler: wgpu::Sampler,
     /// Overwrites the target. Used between pictures.
     replace: wgpu::RenderPipeline,
     /// Blends over the target. Used onto the frame.
@@ -415,25 +423,18 @@ struct Gpu {
     last_cleanup: Instant,
 }
 
-/// Makes sure the shared state exists for `format`. False when it cannot be made yet.
-fn ensure_shared(
+/// Makes sure the state exists for `format`, and returns it with the size of the frame.
+/// `None` when it cannot be made yet (before the renderer has a frame for primitives).
+fn gpu_for<'a>(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
-    storage: &mut Storage,
-) -> bool {
-    let needs_new = match (storage.get::<Shared>(), storage.get::<FrameSource>()) {
-        (_, None) => return false,
-        (None, Some(_)) => true,
-        (Some(shared), Some(_)) => shared.0.lock().map(|g| g.format != format).unwrap_or(true),
-    };
-    if needs_new {
-        let Some(source) = storage.get::<FrameSource>() else {
-            return false;
-        };
-        let gpu = Gpu::new(device, format, source);
-        storage.store(Shared(Mutex::new(gpu)));
+    storage: &'a mut Storage,
+) -> Option<(&'a mut Gpu, (u32, u32))> {
+    let frame_size = storage.get::<FrameSource>()?.size;
+    if storage.get::<Gpu>().map(|gpu| gpu.format) != Some(format) {
+        storage.store(Gpu::new(device, format));
     }
-    true
+    Some((storage.get_mut::<Gpu>()?, frame_size))
 }
 
 /// For a background that is cheaper to draw small: gets ready to draw it at one `divisor`th
@@ -450,11 +451,10 @@ pub fn prepare_stretched(
     slot: Slot,
     divisor: u32,
 ) -> Option<(u32, u32)> {
-    if divisor <= 1 || !ensure_shared(device, format, storage) {
+    if divisor <= 1 {
         return None;
     }
-    let (shared, source) = (storage.get::<Shared>()?, storage.get::<FrameSource>()?);
-    let mut gpu = shared.0.lock().ok()?;
+    let (gpu, frame_size) = gpu_for(device, format, storage)?;
     let scale = viewport.scale_factor() as f32;
     let physical = Rectangle {
         x: bounds.x * scale,
@@ -463,13 +463,13 @@ pub fn prepare_stretched(
         height: bounds.height * scale,
     };
     let size = small_size(physical, divisor);
-    gpu.ensure_picture(device, source, slot.0, size);
+    gpu.ensure_picture(device, slot.0, size);
     gpu.set(
         device,
         queue,
         derived(slot.0, STRETCH_SETTING),
         Params {
-            dest: to_clip(physical, source.size),
+            dest: to_clip(physical, frame_size),
             ..Params::copy(WHOLE_PICTURE)
         },
     );
@@ -491,7 +491,7 @@ pub fn with_picture<R>(
     slot: Slot,
     draw: impl FnOnce(&wgpu::TextureView) -> R,
 ) -> Option<R> {
-    let gpu = storage.get::<Shared>()?.0.lock().ok()?;
+    let gpu = storage.get::<Gpu>()?;
     gpu.pictures.get(&slot.0).map(|picture| draw(&picture.view))
 }
 
@@ -503,7 +503,7 @@ pub fn stretch(
     clip_bounds: &Rectangle<u32>,
     slot: Slot,
 ) {
-    let Some(Ok(gpu)) = storage.get::<Shared>().map(|shared| shared.0.lock()) else {
+    let Some(gpu) = storage.get::<Gpu>() else {
         return;
     };
     gpu.draw_on_frame(
@@ -524,10 +524,39 @@ fn derived(base: u64, purpose: u64) -> u64 {
 const BLANK: u64 = u64::MAX;
 
 impl Gpu {
-    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, source: &FrameSource) -> Self {
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("homeview compositor shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/compositor.wgsl").into()),
+        });
+        // Exactly the entries of `FrameSource::layout` in vendor/iced_wgpu/src/frame.rs.
+        let picture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("homeview compositor picture layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        // The same settings as the frame's sampler.
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("homeview compositor sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..wgpu::SamplerDescriptor::default()
         });
         let settings_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("homeview compositor settings layout"),
@@ -544,7 +573,7 @@ impl Gpu {
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("homeview compositor pipeline layout"),
-            bind_group_layouts: &[&source.layout, &settings_layout],
+            bind_group_layouts: &[&picture_layout, &settings_layout],
             push_constant_ranges: &[],
         });
         let list_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -562,7 +591,7 @@ impl Gpu {
         });
         let list_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("homeview compositor list pipeline layout"),
-            bind_group_layouts: &[&source.layout, &list_layout],
+            bind_group_layouts: &[&picture_layout, &list_layout],
             push_constant_ranges: &[],
         });
         let pipeline = |label, layout: &wgpu::PipelineLayout, blend| {
@@ -592,6 +621,8 @@ impl Gpu {
         let alignment = device.limits().min_uniform_buffer_offset_alignment as usize;
         Self {
             format,
+            picture_layout,
+            sampler,
             replace: pipeline(
                 "homeview compositor replace",
                 &layout,
@@ -619,13 +650,7 @@ impl Gpu {
     }
 
     /// Makes sure the picture `key` exists with `size`, creating or replacing it if not.
-    fn ensure_picture(
-        &mut self,
-        device: &wgpu::Device,
-        source: &FrameSource,
-        key: u64,
-        size: (u32, u32),
-    ) {
+    fn ensure_picture(&mut self, device: &wgpu::Device, key: u64, size: (u32, u32)) {
         let size = (size.0.max(1), size.1.max(1));
         if let Some(picture) = self.pictures.get_mut(&key) {
             if picture.size == size {
@@ -659,7 +684,7 @@ impl Gpu {
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("homeview compositor picture"),
-            layout: &source.layout,
+            layout: &self.picture_layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -667,7 +692,7 @@ impl Gpu {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&source.sampler),
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
                 },
             ],
         });
@@ -949,9 +974,6 @@ impl Gpu {
     }
 }
 
-/// The shared state, kept in the renderer's storage.
-struct Shared(Mutex<Gpu>);
-
 // Purposes for `derived`: the settings and helper pictures that belong to one named picture.
 const CAPTURE_SETTING: u64 = 1;
 const STRETCH_SETTING: u64 = 2;
@@ -970,21 +992,13 @@ impl Primitive for Op {
         bounds: &Rectangle,
         viewport: &Viewport,
     ) {
-        if !ensure_shared(device, format, storage) {
-            return;
-        }
-        let (Some(shared), Some(source)) = (storage.get::<Shared>(), storage.get::<FrameSource>())
-        else {
-            return;
-        };
-        let Ok(mut gpu) = shared.0.lock() else {
+        let Some((gpu, frame_size)) = gpu_for(device, format, storage) else {
             return;
         };
         gpu.cleanup();
-        gpu.ensure_picture(device, source, BLANK, (1, 1));
+        gpu.ensure_picture(device, BLANK, (1, 1));
 
         let scale = viewport.scale_factor() as f32;
-        let frame_size = source.size;
         let physical = Rectangle {
             x: bounds.x * scale,
             y: bounds.y * scale,
@@ -997,7 +1011,7 @@ impl Primitive for Op {
                 let Some(region) = physical.snap() else {
                     return;
                 };
-                gpu.ensure_picture(device, source, slot.0, (region.width, region.height));
+                gpu.ensure_picture(device, slot.0, (region.width, region.height));
                 let (w, h) = (frame_size.0.max(1) as f32, frame_size.1.max(1) as f32);
                 let src = [
                     region.x as f32 / w,
@@ -1024,7 +1038,7 @@ impl Primitive for Op {
                     } else {
                         derived(to.0, BLUR_STEP + u64::from(step))
                     };
-                    gpu.ensure_picture(device, source, key, size);
+                    gpu.ensure_picture(device, key, size);
                     gpu.set(
                         device,
                         queue,
@@ -1032,7 +1046,7 @@ impl Primitive for Op {
                         Params::copy(WHOLE_PICTURE),
                     );
                 }
-                gpu.ensure_picture(device, source, derived(to.0, BLUR_ACROSS), size);
+                gpu.ensure_picture(device, derived(to.0, BLUR_ACROSS), size);
                 let texel = [1.0 / size.0 as f32, 1.0 / size.1 as f32];
                 gpu.set(
                     device,
@@ -1096,11 +1110,7 @@ impl Primitive for Op {
         target: &wgpu::TextureView,
         clip_bounds: &Rectangle<u32>,
     ) {
-        let (Some(shared), Some(source)) = (storage.get::<Shared>(), storage.get::<FrameSource>())
-        else {
-            return;
-        };
-        let Ok(gpu) = shared.0.lock() else {
+        let (Some(gpu), Some(source)) = (storage.get::<Gpu>(), storage.get::<FrameSource>()) else {
             return;
         };
         match self {
