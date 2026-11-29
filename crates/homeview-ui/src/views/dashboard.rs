@@ -1,4 +1,4 @@
-use chrono::Local;
+use chrono::NaiveDateTime;
 use homeview_core::accounts::{SystemPreferences, TempUnit};
 use homeview_core::config::room_sensor_label;
 use homeview_core::models::{
@@ -42,6 +42,9 @@ pub enum WeatherAvailability {
     Ready,
 }
 
+/// `now` is the local time the header clock shows: the real time, or the fixed moment of a
+/// scripted picture run.
+#[allow(clippy::too_many_arguments)]
 pub fn view<'a>(
     snapshot: &'a HomeStateSnapshot,
     prefs: &'a SystemPreferences,
@@ -49,6 +52,7 @@ pub fn view<'a>(
     weather_state: WeatherAvailability,
     demo: bool,
     update_waiting: bool,
+    now: NaiveDateTime,
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
     let weather = &snapshot.weather;
@@ -85,6 +89,7 @@ pub fn view<'a>(
             &snapshot.sonos,
             prefs.use_24h_time,
             demo,
+            now,
             access
         ),
         row![left, right]
@@ -139,16 +144,16 @@ fn top_header<'a>(
     sonos: &'a SonosState,
     use_24h_time: bool,
     demo: bool,
+    now: NaiveDateTime,
     access: UiAccessSettings,
 ) -> Element<'a, Message> {
-    let now = Local::now();
     let time_str = if use_24h_time {
         now.format("%-H:%M").to_string()
     } else {
         now.format("%-I:%M").to_string()
     };
     let meridiem = (!use_24h_time).then(|| now.format("%p").to_string());
-    let date_str = date(DatePattern::WeekdayDayMonth, now.naive_local());
+    let date_str = date(DatePattern::WeekdayDayMonth, now);
 
     let mut clock = row![text(time_str)
         .size(access.px(64.0))
