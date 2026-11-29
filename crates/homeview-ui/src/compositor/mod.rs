@@ -16,7 +16,7 @@ pub mod material;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use bytemuck::{Pod, Zeroable};
@@ -106,6 +106,46 @@ pub fn composite(renderer: &mut Renderer, dest: Rectangle, slot: Slot, key: u64,
     renderer.draw_primitive(dest, Op::Composite { slot, key, look });
 }
 
+/// Measuring-only switch (`HOMEVIEW_COMPOSITOR_SKIP=back|dim|shadow|front|stretch|all`), read
+/// once at startup so normal runs pay nothing. Leaves out one kind of draw at a time to measure
+/// its chip time on the Pi.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Skip {
+    None,
+    Back,
+    Dim,
+    Shadow,
+    Front,
+    Stretch,
+    All,
+}
+
+fn parse_skip(value: Option<&str>) -> Skip {
+    match value.map(str::trim) {
+        Some(v) if v.eq_ignore_ascii_case("back") => Skip::Back,
+        Some(v) if v.eq_ignore_ascii_case("dim") => Skip::Dim,
+        Some(v) if v.eq_ignore_ascii_case("shadow") => Skip::Shadow,
+        Some(v) if v.eq_ignore_ascii_case("front") => Skip::Front,
+        Some(v) if v.eq_ignore_ascii_case("stretch") => Skip::Stretch,
+        Some(v) if v.eq_ignore_ascii_case("all") => Skip::All,
+        _ => Skip::None,
+    }
+}
+
+fn skip() -> Skip {
+    static SKIP: OnceLock<Skip> = OnceLock::new();
+    *SKIP.get_or_init(|| parse_skip(std::env::var("HOMEVIEW_COMPOSITOR_SKIP").ok().as_deref()))
+}
+
+/// What part of a moving layer a picture in [`Pictures`] draws. Used only by
+/// `HOMEVIEW_COMPOSITOR_SKIP` when attributing draw time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Back,
+    Dim,
+    Front,
+}
+
 /// One picture or shadow in a [`Pictures`] list.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Draw {
@@ -113,6 +153,7 @@ enum Draw {
         dest: Rectangle,
         slot: Slot,
         look: Look,
+        role: Role,
     },
     Shadow {
         rect: Rectangle,
@@ -136,6 +177,33 @@ impl Draw {
         match *self {
             Draw::Picture { slot, .. } => slot.0,
             Draw::Shadow { .. } => BLANK,
+        }
+    }
+
+    fn skipped(&self, skip: Skip) -> bool {
+        match (self, skip) {
+            (_, Skip::None) => false,
+            (_, Skip::All) => true,
+            (
+                Draw::Picture {
+                    role: Role::Back, ..
+                },
+                Skip::Back,
+            ) => true,
+            (
+                Draw::Picture {
+                    role: Role::Dim, ..
+                },
+                Skip::Dim,
+            ) => true,
+            (
+                Draw::Picture {
+                    role: Role::Front, ..
+                },
+                Skip::Front,
+            ) => true,
+            (Draw::Shadow { .. }, Skip::Shadow) => true,
+            _ => false,
         }
     }
 }
@@ -163,11 +231,16 @@ impl Pictures {
     }
 
     /// Adds what [`composite`] would draw.
-    pub fn composite(&mut self, dest: Rectangle, slot: Slot, look: Look) {
+    pub fn composite(&mut self, dest: Rectangle, slot: Slot, look: Look, role: Role) {
         if dest.width <= 0.0 || dest.height <= 0.0 || look.opacity <= 0.0 {
             return;
         }
-        self.draws.push(Draw::Picture { dest, slot, look });
+        self.draws.push(Draw::Picture {
+            dest,
+            slot,
+            look,
+            role,
+        });
     }
 
     /// Adds a soft shadow around the rounded rectangle `rect`.
@@ -503,6 +576,9 @@ pub fn stretch<'a>(
     clip_bounds: &Rectangle<u32>,
     slot: Slot,
 ) {
+    if skip() == Skip::Stretch {
+        return;
+    }
     let Some(gpu) = storage.get::<Gpu>() else {
         return;
     };
@@ -914,11 +990,18 @@ impl Gpu {
         key: u64,
         draws: &[Draw],
     ) {
+        let skip = skip();
+        if skip == Skip::All {
+            return;
+        }
         let Some(list) = self.lists.get(&key) else {
             return;
         };
         let mut pipeline_set = false;
         for (index, (draw, area)) in draws.iter().zip(&list.areas).enumerate() {
+            if draw.skipped(skip) {
+                continue;
+            }
             let Some(source) = self.pictures.get(&draw.source()) else {
                 continue;
             };
@@ -1209,7 +1292,7 @@ mod tests {
         let window = Rectangle::new((0.0, 0.0).into(), (1920.0, 1200.0).into());
         let card = Rectangle::new((400.0, 200.0).into(), (1100.0, 800.0).into());
         let mut pictures = Pictures::new(7);
-        pictures.composite(window, Slot(1), Look::default());
+        pictures.composite(window, Slot(1), Look::default(), Role::Back);
         pictures.composite(
             window,
             Slot(1),
@@ -1217,6 +1300,7 @@ mod tests {
                 opacity: 0.0,
                 ..Look::default()
             },
+            Role::Dim,
         );
         pictures.shadow(card, 24.0, 40.0, 0.3);
         pictures.shadow(card, 24.0, 40.0, 0.0);
@@ -1225,11 +1309,58 @@ mod tests {
             Rectangle::new((5.0, 5.0).into(), (0.0, 10.0).into()),
             Slot(2),
             Look::default(),
+            Role::Front,
         );
-        pictures.composite(card, Slot(3), Look::default());
+        pictures.composite(card, Slot(3), Look::default(), Role::Front);
         let sources: Vec<u64> = pictures.draws.iter().map(Draw::source).collect();
         assert_eq!(sources, vec![1, BLANK, 3]);
         assert_eq!(pictures.draws[1].bounds(), card.expand(40.0));
+    }
+
+    #[test]
+    fn the_measuring_switch_skips_only_the_named_draw_kind() {
+        assert_eq!(parse_skip(None), Skip::None);
+        assert_eq!(parse_skip(Some("")), Skip::None);
+        assert_eq!(parse_skip(Some("BACK")), Skip::Back);
+        assert_eq!(parse_skip(Some("dim")), Skip::Dim);
+        assert_eq!(parse_skip(Some("shadow")), Skip::Shadow);
+        assert_eq!(parse_skip(Some("front")), Skip::Front);
+        assert_eq!(parse_skip(Some("stretch")), Skip::Stretch);
+        assert_eq!(parse_skip(Some("all")), Skip::All);
+
+        let rect = Rectangle::new((0.0, 0.0).into(), (100.0, 100.0).into());
+        let back = Draw::Picture {
+            dest: rect,
+            slot: Slot(1),
+            look: Look::default(),
+            role: Role::Back,
+        };
+        let dim = Draw::Picture {
+            dest: rect,
+            slot: Slot(1),
+            look: Look::default(),
+            role: Role::Dim,
+        };
+        let shadow = Draw::Shadow {
+            rect,
+            corner_radius: 12.0,
+            spread: 20.0,
+            opacity: 0.3,
+        };
+        let front = Draw::Picture {
+            dest: rect,
+            slot: Slot(2),
+            look: Look::default(),
+            role: Role::Front,
+        };
+        for draw in [back, dim, shadow, front] {
+            assert!(!draw.skipped(Skip::None));
+            assert!(draw.skipped(Skip::All));
+        }
+        assert!(back.skipped(Skip::Back) && !dim.skipped(Skip::Back));
+        assert!(dim.skipped(Skip::Dim) && !front.skipped(Skip::Dim));
+        assert!(shadow.skipped(Skip::Shadow) && !back.skipped(Skip::Shadow));
+        assert!(front.skipped(Skip::Front) && !shadow.skipped(Skip::Front));
     }
 
     #[test]
