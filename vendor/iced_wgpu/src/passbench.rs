@@ -745,6 +745,43 @@ impl PassBench {
 
 const CLEAR: wgpu::LoadOp<wgpu::Color> = wgpu::LoadOp::Clear(wgpu::Color::BLACK);
 
+/// Kinds of drawing a measuring run can leave out, to see what each costs on the chip.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Skip {
+    pub quads: bool,
+    pub meshes: bool,
+    pub primitives: bool,
+    pub images: bool,
+    pub text: bool,
+}
+
+/// What `HOMEVIEW_DRAW_SKIP` (a comma-separated list of `quads`, `meshes`, `primitives`,
+/// `images`, `text`) asks to leave out. Read once; without the variable nothing is left out.
+/// Measuring only: pictures are wrong while it is set.
+pub(crate) fn skip() -> Skip {
+    static SKIP: std::sync::OnceLock<Skip> = std::sync::OnceLock::new();
+    *SKIP.get_or_init(|| {
+        let skip = std::env::var("HOMEVIEW_DRAW_SKIP")
+            .map(|list| parse_skip(&list))
+            .unwrap_or_default();
+        if skip != Skip::default() {
+            log::warn!("Measuring run: leaving out {skip:?}");
+        }
+        skip
+    })
+}
+
+fn parse_skip(list: &str) -> Skip {
+    let has = |name| list.split(',').any(|part| part.trim() == name);
+    Skip {
+        quads: has("quads"),
+        meshes: has("meshes"),
+        primitives: has("primitives"),
+        images: has("images"),
+        text: has("text"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -765,6 +802,19 @@ mod tests {
             })
         );
         assert_eq!(Counters::parse("queue\ttimestamp\tjobs\truntime\n"), None);
+    }
+
+    #[test]
+    fn a_skip_list_names_the_kinds_left_out() {
+        assert_eq!(parse_skip(""), Skip::default());
+        assert_eq!(
+            parse_skip("quads, text"),
+            Skip {
+                quads: true,
+                text: true,
+                ..Skip::default()
+            }
+        );
     }
 
     #[test]
