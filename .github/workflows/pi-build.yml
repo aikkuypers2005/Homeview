@@ -52,6 +52,8 @@ jobs:
       - name: Build
         env:
           HOMEVIEW_UPDATE_REPOSITORY: ${{ github.repository }}
+          # Named in bench reports, so every number can be traced to its commit.
+          HOMEVIEW_BUILD_COMMIT: ${{ github.sha }}
         run: |
           case "${RUSTFLAGS:-}" in *target-cpu*|*+aes*|*+sha2*|*+crypto*) echo "::error::RUSTFLAGS must not raise the CPU level"; exit 1 ;; esac
           cargo build --release --locked -p homeview-ui
