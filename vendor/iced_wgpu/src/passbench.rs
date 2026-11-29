@@ -629,7 +629,7 @@ impl PassBench {
                 }
             };
             // Counted like every other pass, so `--bench` shows the extra passes too.
-            crate::bench::pass();
+            crate::bench::pass_named("pass bench");
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("homeview pass bench"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {

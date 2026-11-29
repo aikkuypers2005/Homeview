@@ -31,7 +31,7 @@ mod script;
 mod setup;
 mod system;
 
-pub use script::ScriptKind;
+pub use script::{graphics_level, BenchPlan, ScriptKind};
 use setup::opens_something_else;
 pub use setup::{Page, Room, SetupAssistant, SetupMessage, SetupStep, TimeZone};
 pub use system::{SystemMessage, SystemUi};
@@ -255,6 +255,10 @@ pub struct Toast {
 /// Command-line switches that change what the app shows.
 #[derive(Debug, Clone, Default)]
 pub struct RunFlags {
+    /// `--graphics full|balanced|reduced`: the graphics level for a screenshot, filmstrip or
+    /// benchmark run, so pictures and timings can be made at the Pi's level on a desktop.
+    /// Ignored without one of those: the real program uses the saved level.
+    pub graphics: Option<GraphicsLevel>,
     /// `--capture FILE`: save one picture of the real screen after a few seconds and exit.
     pub capture: Option<String>,
     /// `--demo`: show a sample home instead of connecting to real devices. Nothing is saved.
@@ -437,6 +441,11 @@ impl HomeviewApp {
             }
         }
 
+        if scripted {
+            if let Some(level) = flags.graphics {
+                prefs.graphics = level;
+            }
+        }
         let graphics_in_force = crate::graphics::resolve(prefs.graphics);
         crate::graphics::apply(graphics_in_force);
 

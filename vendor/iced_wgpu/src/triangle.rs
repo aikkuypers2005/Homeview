@@ -387,7 +387,7 @@ fn render<'a>(
             (target, None, wgpu::LoadOp::Load)
         };
 
-        crate::bench::pass(); // Homeview: counted for `--bench`.
+        crate::bench::pass_named("iced meshes"); // Homeview: counted for `--bench`.
         let mut render_pass =
             encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("iced_wgpu.triangle.render_pass"),
