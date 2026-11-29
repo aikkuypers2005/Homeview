@@ -289,8 +289,15 @@ pub fn present<T: AsRef<str>>(
             );
 
             let started = crate::bench::start();
-            let _ = compositor.engine.submit(&compositor.queue, encoder);
+            let submission = compositor.engine.submit(&compositor.queue, encoder);
             crate::bench::finish(crate::bench::Phase::Submit, started);
+            if crate::bench::gpu_sync() {
+                let started = crate::bench::start();
+                let _ = compositor
+                    .device
+                    .poll(wgpu::Maintain::WaitForSubmissionIndex(submission));
+                crate::bench::finish(crate::bench::Phase::Gpu, started);
+            }
 
             // Present the frame
             let started = crate::bench::start();

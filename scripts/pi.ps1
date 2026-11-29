@@ -147,7 +147,7 @@ hv_status() {
     mp=$(systemctl show -p MainPID --value homeview.service)
     echo "service_main_pid=$mp"
     [ "$mp" != 0 ] && echo "service_age_s=$(ps -o etimes= -p "$mp" | tr -d ' ')"
-    hp=$(pgrep -xn homeview)
+    hp=$(pgrep -n '^homeview')
     if [ -n "$hp" ]; then
         echo "program=$(readlink /proc/$hp/exe)"
         echo "program_cmdline=$(tr '\0' ' ' < /proc/$hp/cmdline)"
@@ -185,7 +185,7 @@ sample_line() {
     for c in 0 1 2 3; do f="$f	$(cat /sys/devices/system/cpu/cpu$c/cpufreq/scaling_cur_freq)"; done
     uv=$(dmesg | grep -c 'Undervoltage detected')
     g=$(awk '$1=="bin"{b=$3"\t"$4} $1=="render"{r=$3"\t"$4; ts=$2} END{print ts"\t"b"\t"r}' "$GPU")
-    hp=$(pgrep -xn homeview); hv=""; [ -n "$hp" ] && hv=$(cut -d' ' -f14,15 "/proc/$hp/stat" | tr ' ' '\t')
+    hp=$(pgrep -n '^homeview'); hv=""; [ -n "$hp" ] && hv=$(cut -d' ' -f14,15 "/proc/$hp/stat" | tr ' ' '\t')
     cp=$(pgrep -xn cage); cg=""; [ -n "$cp" ] && cg=$(cut -d' ' -f14,15 "/proc/$cp/stat" | tr ' ' '\t')
     printf '%s\t%s\t%s%s\t%s\t%s\t%s\t%s\n' "$t" "$th" "$tc" "$f" "$uv" "$g" "${hv:-	}" "${cg:-	}"
 }
@@ -307,8 +307,14 @@ function Invoke-PiScript([string]$Body, [hashtable]$Vars = @{}) {
     $out = "$tmp.out"; $err = "$tmp.err"
     try {
         [System.IO.File]::WriteAllText($tmp, $text, $Utf8NoBom)
-        $p = Start-Process -FilePath 'ssh' -ArgumentList ($SshOpts + @($PiHost, 'sh', '-s')) -NoNewWindow -Wait -PassThru `
+        $p = Start-Process -FilePath 'ssh' -ArgumentList ($SshOpts + @($PiHost, 'sh', '-s')) -NoNewWindow -PassThru `
             -RedirectStandardInput $tmp -RedirectStandardOutput $out -RedirectStandardError $err
+        $null = $p.Handle  # PS 5.1 reports no ExitCode unless the handle is taken right away
+        if (-not $p.WaitForExit(180 * 1000)) {
+            try { $p.Kill() } catch {}
+            return [pscustomobject]@{ Code = 255; Lines = @('error=ssh gave no answer within 180 s') }
+        }
+        $p.WaitForExit()
         $o = @(Get-Content -LiteralPath $out) + @(Get-Content -LiteralPath $err)
         return [pscustomobject]@{ Code = $p.ExitCode; Lines = $o }
     }
@@ -317,9 +323,27 @@ function Invoke-PiScript([string]$Body, [hashtable]$Vars = @{}) {
     }
 }
 
-function Invoke-PiLine([string]$Cmd) {
-    $o = & ssh @SshOpts $PiHost $Cmd 2>&1
-    return [pscustomobject]@{ Code = $LASTEXITCODE; Lines = @($o | ForEach-Object { "$_" }) }
+function Invoke-PiLine([string]$Cmd, [int]$TimeoutSec = 60) {
+    # A hard limit of our own: over Wi-Fi an ssh can stall during its handshake, where neither
+    # ConnectTimeout nor ServerAliveInterval applies (seen: a status poll hung for minutes).
+    $tmp = [System.IO.Path]::GetTempFileName()
+    $out = "$tmp.out"; $err = "$tmp.err"
+    try {
+        $argList = $SshOpts + @($PiHost, "`"$Cmd`"")
+        $p = Start-Process -FilePath 'ssh' -ArgumentList $argList -NoNewWindow -PassThru `
+            -RedirectStandardInput $tmp -RedirectStandardOutput $out -RedirectStandardError $err
+        $null = $p.Handle  # PS 5.1 reports no ExitCode unless the handle is taken right away
+        if (-not $p.WaitForExit($TimeoutSec * 1000)) {
+            try { $p.Kill() } catch {}
+            return [pscustomobject]@{ Code = 255; Lines = @("error=ssh gave no answer within $TimeoutSec s") }
+        }
+        $p.WaitForExit()
+        $o = @(Get-Content -LiteralPath $out) + @(Get-Content -LiteralPath $err)
+        return [pscustomobject]@{ Code = $p.ExitCode; Lines = @($o | ForEach-Object { "$_" }) }
+    }
+    finally {
+        Remove-Item -LiteralPath $tmp, $out, $err -ErrorAction SilentlyContinue
+    }
 }
 
 function Get-Kv($lines) {
@@ -467,7 +491,7 @@ echo "started=hv-bench-$ID"
             $deadline = (Get-Date).AddSeconds($TimeLimit + 300)
             while ((Get-Date) -lt $deadline) {
                 Start-Sleep -Seconds 3
-                $s = Invoke-PiLine "cat /tmp/hv-bench/runs/$id/state"
+                $s = Invoke-PiLine "cat /tmp/hv-bench/runs/$id/state" 20
                 if ($s.Code -ne 0) { Write-Host '  (no answer from the Pi; trying again)'; continue }
                 $now = ($s.Lines -join '').Trim()
                 if ($now -ne $state) { Write-Host "  $(Get-Date -Format HH:mm:ss) $now"; $state = $now }
@@ -479,7 +503,7 @@ echo "started=hv-bench-$ID"
                 # Interrupted or no end in sight: stopping the unit runs its ExecStopPost, which
                 # starts homeview.service again.
                 Write-Host "Stopping run $id on the Pi and putting the service back..."
-                $null = Invoke-PiLine "systemctl stop hv-bench-$id; cat /tmp/hv-bench/runs/$id/state"
+                $null = Invoke-PiLine "systemctl stop hv-bench-$id; cat /tmp/hv-bench/runs/$id/state" 150
             }
         }
 

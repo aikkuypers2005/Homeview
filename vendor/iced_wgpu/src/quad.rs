@@ -218,6 +218,7 @@ impl Layer {
         let uniforms = Uniforms::new(transformation, scale);
         let bytes = bytemuck::bytes_of(&uniforms);
 
+        crate::bench::upload(); // Homeview: counted for `--bench`.
         belt.write_buffer(
             encoder,
             &self.constants_buffer,

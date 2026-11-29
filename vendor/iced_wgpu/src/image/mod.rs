@@ -381,6 +381,7 @@ impl Layer {
 
         let bytes = bytemuck::bytes_of(&uniforms);
 
+        crate::bench::upload(); // Homeview: counted for `--bench`.
         belt.write_buffer(
             encoder,
             &self.uniforms,

@@ -251,7 +251,7 @@ impl Renderer {
         use std::mem::ManuallyDrop;
 
         // Homeview: count render passes for `--bench`.
-        bench::pass();
+        bench::pass_named("iced first");
         let mut render_pass = ManuallyDrop::new(encoder.begin_render_pass(
             &wgpu::RenderPassDescriptor {
                 label: Some("iced_wgpu render pass"),
@@ -334,7 +334,7 @@ impl Renderer {
                     scale,
                 );
 
-                bench::pass(); // Homeview
+                bench::pass_named("iced after meshes"); // Homeview
                 render_pass = ManuallyDrop::new(encoder.begin_render_pass(
                     &wgpu::RenderPassDescriptor {
                         label: Some("iced_wgpu render pass"),
@@ -372,7 +372,7 @@ impl Renderer {
                     }
                 }
 
-                bench::pass(); // Homeview
+                bench::pass_named("iced after primitives"); // Homeview
                 render_pass = ManuallyDrop::new(encoder.begin_render_pass(
                     &wgpu::RenderPassDescriptor {
                         label: Some("iced_wgpu render pass"),

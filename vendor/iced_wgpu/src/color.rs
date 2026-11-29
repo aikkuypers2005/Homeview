@@ -168,7 +168,7 @@ pub fn convert(
             }],
         });
 
-    crate::bench::pass(); // Homeview: counted for `--bench`.
+    crate::bench::pass_named("iced color blit"); // Homeview: counted for `--bench`.
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("iced_wgpu.offscreen.blit.render_pass"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
