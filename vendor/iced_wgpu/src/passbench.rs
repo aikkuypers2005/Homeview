@@ -77,12 +77,17 @@ enum Kind {
     FrameLoadEmpty,
     /// Load and the blended textured triangle on the frame itself.
     FrameLoadBlendTextured,
+    /// Clear an offscreen target and draw the blended triangle sampling the frame itself, as a
+    /// capture does. On V3D the frame is a linear (scan-out) picture the texture unit cannot
+    /// read, so the driver copies the whole frame into a tiled shadow first, each time a new
+    /// binding of it is used; every pass here binds a fresh one.
+    ClearSampleFrame,
     /// No pass: small buffer-to-buffer copies, the way iced uploads vertices and uniforms.
     /// On V3D 4.2 the driver may run each copy as a job of its own.
     BufferCopies,
 }
 
-const MEASURED: [Kind; 13] = [
+const MEASURED: [Kind; 14] = [
     Kind::ClearOnly,
     Kind::LoadEmpty,
     Kind::ClearOpaque,
@@ -95,6 +100,7 @@ const MEASURED: [Kind; 13] = [
     Kind::QuarterClearBlendTextured,
     Kind::FrameLoadEmpty,
     Kind::FrameLoadBlendTextured,
+    Kind::ClearSampleFrame,
     Kind::BufferCopies,
 ];
 
@@ -163,6 +169,8 @@ struct Gpu {
     opaque: wgpu::RenderPipeline,
     blend: wgpu::RenderPipeline,
     picture: wgpu::BindGroup,
+    picture_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
     shadow_quad: quad::Batch,
     small_quads: quad::Batch,
     copy_from: wgpu::Buffer,
@@ -417,6 +425,8 @@ impl Gpu {
             opaque,
             blend,
             picture,
+            picture_layout: layout,
+            sampler,
             shadow_quad,
             small_quads,
             copy_from,
@@ -562,11 +572,44 @@ impl PassBench {
             );
         }
 
-        for _ in 0..PASSES {
+        // A fresh binding of the frame for every pass, so each one makes the driver convert
+        // the frame again, as separate captures do. Nothing to measure when it cannot be read.
+        let frame_bindings: Vec<wgpu::BindGroup> = if kind == Kind::ClearSampleFrame {
+            if !engine.frame_readable {
+                return;
+            }
+            (0..PASSES)
+                .map(|_| {
+                    device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("homeview pass bench frame"),
+                        layout: &gpu.picture_layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(
+                                    frame,
+                                ),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::Sampler(
+                                    &gpu.sampler,
+                                ),
+                            },
+                        ],
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        for index in 0..PASSES as usize {
             let (view, load, store) = match kind {
                 Kind::Baseline | Kind::BufferCopies => return,
                 Kind::ClearOnly
                 | Kind::ClearOpaque
+                | Kind::ClearSampleFrame
                 | Kind::ClearBlendTextured => (&gpu.full, CLEAR, wgpu::StoreOp::Store),
                 Kind::ClearBlendTexturedDiscard => {
                     (&gpu.full, CLEAR, wgpu::StoreOp::Discard)
@@ -611,6 +654,11 @@ impl PassBench {
                 | Kind::FrameLoadBlendTextured => {
                     pass.set_pipeline(&gpu.blend);
                     pass.set_bind_group(0, &gpu.picture, &[]);
+                    pass.draw(0..3, 0..1);
+                }
+                Kind::ClearSampleFrame => {
+                    pass.set_pipeline(&gpu.blend);
+                    pass.set_bind_group(0, &frame_bindings[index], &[]);
                     pass.draw(0..3, 0..1);
                 }
                 Kind::LoadTinyScissored => {
