@@ -1,0 +1,86 @@
+name: Pi build
+
+# Builds Homeview for the Raspberry Pi from a perf/ branch so it can be tried on the display
+# with `scripts/pi.ps1 bench -Branch <branch>` (which fetches the artifact with gh).
+# Same build as the HomeOS image and the releases: native arm64 on Ubuntu 22.04 (glibc 2.35,
+# older than Debian 13's 2.41), release profile, no target-cpu, so no CPU feature a Pi 4 lacks.
+
+on:
+  push:
+    branches: ["perf/**"]
+    paths:
+      - "crates/**"
+      - "vendor/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/**"
+      - ".github/workflows/pi-build.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pi-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build Homeview for the Pi (aarch64)
+    runs-on: ubuntu-22.04-arm
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install what the build needs
+        run: |
+          sudo apt-get update
+          sudo apt-get install --assume-yes --no-install-recommends \
+            build-essential pkg-config libasound2-dev libwayland-dev libxkbcommon-dev libvulkan-dev
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      # Keeps the compiled libraries between runs, so a branch rebuild only compiles our crates.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # One cache for all perf/ branches: they share almost every dependency.
+          shared-key: pi-release
+          cache-on-failure: true
+
+      - name: Build
+        env:
+          HOMEVIEW_UPDATE_REPOSITORY: ${{ github.repository }}
+        run: |
+          case "${RUSTFLAGS:-}" in *target-cpu*|*+aes*|*+sha2*|*+crypto*) echo "::error::RUSTFLAGS must not raise the CPU level"; exit 1 ;; esac
+          cargo build --release --locked -p homeview-ui
+
+      - name: Check the program suits the Pi
+        run: |
+          file target/release/homeview
+          newest="$(objdump -T target/release/homeview | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)"
+          echo "Newest glibc symbol: $newest"
+          case "$newest" in
+            GLIBC_2.[0-9]|GLIBC_2.[0-3][0-9]|GLIBC_2.4[01]) ;;
+            *) echo "::error::$newest is newer than Debian 13 (2.41)"; exit 1 ;;
+          esac
+          {
+            echo "commit=${GITHUB_SHA}"
+            echo "branch=${GITHUB_REF_NAME}"
+            echo "run=${GITHUB_RUN_ID}"
+            echo "built=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "rustc=$(rustc --version)"
+            echo "glibc_newest=$newest"
+            echo "sha256=$(sha256sum target/release/homeview | cut -d' ' -f1)"
+          } > target/release/build-info.txt
+          cat target/release/build-info.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: homeview-aarch64
+          path: |
+            target/release/homeview
+            target/release/build-info.txt
+          retention-days: 14
+          compression-level: 6
