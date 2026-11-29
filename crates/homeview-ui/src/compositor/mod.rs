@@ -495,20 +495,19 @@ pub fn with_picture<R>(
     gpu.pictures.get(&slot.0).map(|picture| draw(&picture.view))
 }
 
-/// Stretches the picture in `slot` over the place given to [`prepare_stretched`].
-pub fn stretch(
-    storage: &Storage,
-    encoder: &mut wgpu::CommandEncoder,
-    target: &wgpu::TextureView,
+/// Stretches the picture in `slot` over the place given to [`prepare_stretched`], inside the
+/// frame's open render pass.
+pub fn stretch<'a>(
+    storage: &'a Storage,
+    render_pass: &mut wgpu::RenderPass<'a>,
     clip_bounds: &Rectangle<u32>,
     slot: Slot,
 ) {
     let Some(gpu) = storage.get::<Gpu>() else {
         return;
     };
-    gpu.draw_on_frame(
-        encoder,
-        target,
+    gpu.draw_in_pass(
+        render_pass,
         clip_bounds,
         slot.0,
         derived(slot.0, STRETCH_SETTING),
@@ -878,11 +877,12 @@ impl Gpu {
         pass.draw(0..6, 0..1);
     }
 
-    /// Draws picture `source` onto the frame using the settings under `setting`.
-    fn draw_on_frame(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        frame: &wgpu::TextureView,
+    /// Draws picture `source` onto the frame using the settings under `setting`, inside the
+    /// frame's open render pass. A pass of its own would load and store the whole frame on
+    /// a tile-based chip; the draw itself is the same.
+    fn draw_in_pass<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
         clip: &Rectangle<u32>,
         source: u64,
         setting: u64,
@@ -895,23 +895,8 @@ impl Gpu {
         if clip.width == 0 || clip.height == 0 {
             return;
         }
-        // Counted for `--bench`; does nothing otherwise. One pass, one draw.
-        iced_wgpu::bench::pass_named("compositor onto frame");
+        // Counted for `--bench`; does nothing otherwise.
         iced_wgpu::bench::draw();
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("homeview compositor frame pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: frame,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-        });
         pass.set_scissor_rect(clip.x, clip.y, clip.width, clip.height);
         pass.set_pipeline(&self.blend);
         pass.set_bind_group(0, &source.bind_group, &[]);
@@ -919,13 +904,12 @@ impl Gpu {
         pass.draw(0..6, 0..1);
     }
 
-    /// Draws a [`Pictures`] list onto the frame in one pass. Every draw is exactly what
-    /// [`Gpu::draw_on_frame`] would do for it on its own: same pipeline, settings and clip,
-    /// skipped in the same cases. The pass is only begun once there is something to draw.
-    fn draw_pictures(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        frame: &wgpu::TextureView,
+    /// Draws a [`Pictures`] list inside the frame's open render pass. Every draw is exactly
+    /// what [`Gpu::draw_in_pass`] would do for it on its own: same blending, settings and
+    /// clip, skipped in the same cases.
+    fn draw_pictures<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
         clip: &Rectangle<u32>,
         key: u64,
         draws: &[Draw],
@@ -933,41 +917,25 @@ impl Gpu {
         let Some(list) = self.lists.get(&key) else {
             return;
         };
-        let ready: Vec<_> = draws
-            .iter()
-            .zip(&list.areas)
-            .enumerate()
-            .filter_map(|(index, (draw, area))| {
-                let source = self.pictures.get(&draw.source())?;
-                let scissor = clip_within(*area, clip)?;
-                let offset = u32::try_from(index * self.list_stride).ok()?;
-                Some((&source.bind_group, offset, scissor))
-            })
-            .collect();
-        if ready.is_empty() {
-            return;
-        }
-        // Counted for `--bench`; does nothing otherwise.
-        iced_wgpu::bench::pass_named("compositor pictures");
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("homeview compositor pictures pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: frame,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-        });
-        pass.set_pipeline(&self.blend_listed);
-        for (source, offset, scissor) in ready {
+        let mut pipeline_set = false;
+        for (index, (draw, area)) in draws.iter().zip(&list.areas).enumerate() {
+            let Some(source) = self.pictures.get(&draw.source()) else {
+                continue;
+            };
+            let Some(scissor) = clip_within(*area, clip) else {
+                continue;
+            };
+            let Ok(offset) = u32::try_from(index * self.list_stride) else {
+                continue;
+            };
+            if !pipeline_set {
+                pass.set_pipeline(&self.blend_listed);
+                pipeline_set = true;
+            }
+            // Counted for `--bench`; does nothing otherwise.
             iced_wgpu::bench::draw();
             pass.set_scissor_rect(scissor.x, scissor.y, scissor.width, scissor.height);
-            pass.set_bind_group(0, source, &[]);
+            pass.set_bind_group(0, &source.bind_group, &[]);
             pass.set_bind_group(1, &list.bind_group, &[offset]);
             pass.draw(0..6, 0..1);
         }
@@ -1107,8 +1075,8 @@ impl Primitive for Op {
         &self,
         encoder: &mut wgpu::CommandEncoder,
         storage: &Storage,
-        target: &wgpu::TextureView,
-        clip_bounds: &Rectangle<u32>,
+        _target: &wgpu::TextureView,
+        _clip_bounds: &Rectangle<u32>,
     ) {
         let (Some(gpu), Some(source)) = (storage.get::<Gpu>(), storage.get::<FrameSource>()) else {
             return;
@@ -1150,12 +1118,35 @@ impl Primitive for Op {
                     gpu.fill_picture(encoder, to.0, &input.bind_group, derived(to.0, BLUR_DOWN));
                 }
             }
+            Op::Composite { .. } | Op::Pictures { .. } => {
+                // Drawn inside the frame's pass by `draw`.
+            }
+        }
+    }
+
+    fn draws_in_pass(&self) -> bool {
+        // These only sample our own pictures, never the frame, so they can go into the
+        // frame's open pass; captures read the frame and blurs fill pictures of their own.
+        matches!(self, Op::Composite { .. } | Op::Pictures { .. })
+    }
+
+    fn draw<'a>(
+        &self,
+        storage: &'a Storage,
+        render_pass: &mut wgpu::RenderPass<'a>,
+        clip_bounds: &Rectangle<u32>,
+    ) {
+        let Some(gpu) = storage.get::<Gpu>() else {
+            return;
+        };
+        match self {
             Op::Composite { slot, key, .. } => {
-                gpu.draw_on_frame(encoder, target, clip_bounds, slot.0, *key);
+                gpu.draw_in_pass(render_pass, clip_bounds, slot.0, *key);
             }
             Op::Pictures { key, draws, .. } => {
-                gpu.draw_pictures(encoder, target, clip_bounds, *key, draws);
+                gpu.draw_pictures(render_pass, clip_bounds, *key, draws);
             }
+            Op::Capture { .. } | Op::Blur { .. } => {}
         }
     }
 }
