@@ -237,6 +237,122 @@ impl WeatherSkyPipeline {
 /// Names the small picture the sky is drawn into.
 const SKY_PICTURE: Slot = Slot(0xA0A0_0002);
 
+fn ensure_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    storage: &mut shader::Storage,
+) {
+    if storage.has::<WeatherSkyPipeline>() {
+        return;
+    }
+    let shader_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("homeview_apple_weather_sky_shader"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/apple_weather_sky.wgsl").into()),
+    });
+
+    let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("homeview_weather_sky_uniform_buf"),
+        size: std::mem::size_of::<WeatherSkyUniforms>() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+
+    let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("homeview_weather_sky_bind_layout"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    });
+
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("homeview_weather_sky_bind_group"),
+        layout: &bind_layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: uniform_buf.as_entire_binding(),
+        }],
+    });
+
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("homeview_weather_sky_pipeline_layout"),
+        bind_group_layouts: &[&bind_layout],
+        push_constant_ranges: &[],
+    });
+
+    let build = |label: &str, entry: &str| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader_module,
+                entry_point: "vs_main",
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader_module,
+                entry_point: entry,
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview: None,
+        })
+    };
+
+    storage.store(WeatherSkyPipeline {
+        day_clear: build("homeview_weather_sky_day_clear", "fs_day_clear"),
+        day_clouds: build("homeview_weather_sky_day_clouds", "fs_day_clouds"),
+        night_clear: build("homeview_weather_sky_night_clear", "fs_night_clear"),
+        night_clouds: build("homeview_weather_sky_night_clouds", "fs_night_clouds"),
+        full: build("homeview_weather_sky_full", "fs_full"),
+        uniform_buf,
+        bind_group,
+        last_uniforms: None,
+        mode: SkyMode::Full,
+        target_size: (1, 1),
+        drawn_small: false,
+    });
+}
+
+/// Compiles the weather sky pipelines and reserves its offscreen picture during Home startup
+/// so the first tap on Weather never stalls on shader compilation or CMA texture allocation.
+/// Emits zero draws.
+pub(crate) fn warm(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    format: wgpu::TextureFormat,
+    storage: &mut shader::Storage,
+    bounds: &Rectangle,
+    viewport: &Viewport,
+) {
+    if storage.has::<WeatherSkyPipeline>() {
+        return;
+    }
+    ensure_pipeline(device, format, storage);
+    let _ = compositor::prepare_stretched(
+        device,
+        queue,
+        format,
+        storage,
+        bounds,
+        viewport,
+        SKY_PICTURE,
+        ambient::sky_divisor(),
+    );
+}
+
 impl<Message> shader::Program<Message> for AppleWeatherSky {
     type State = RunningClock;
     type Primitive = WeatherSkyPrimitive;
@@ -286,89 +402,7 @@ impl shader::Primitive for WeatherSkyPrimitive {
         bounds: &Rectangle,
         viewport: &Viewport,
     ) {
-        if !storage.has::<WeatherSkyPipeline>() {
-            let shader_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("homeview_apple_weather_sky_shader"),
-                source: wgpu::ShaderSource::Wgsl(
-                    include_str!("../shaders/apple_weather_sky.wgsl").into(),
-                ),
-            });
-
-            let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("homeview_weather_sky_uniform_buf"),
-                size: std::mem::size_of::<WeatherSkyUniforms>() as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-
-            let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("homeview_weather_sky_bind_layout"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::VERTEX,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                }],
-            });
-
-            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("homeview_weather_sky_bind_group"),
-                layout: &bind_layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: uniform_buf.as_entire_binding(),
-                }],
-            });
-
-            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("homeview_weather_sky_pipeline_layout"),
-                bind_group_layouts: &[&bind_layout],
-                push_constant_ranges: &[],
-            });
-
-            let build = |label: &str, entry: &str| {
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some(label),
-                    layout: Some(&pipeline_layout),
-                    vertex: wgpu::VertexState {
-                        module: &shader_module,
-                        entry_point: "vs_main",
-                        buffers: &[],
-                    },
-                    primitive: wgpu::PrimitiveState::default(),
-                    depth_stencil: None,
-                    multisample: wgpu::MultisampleState::default(),
-                    fragment: Some(wgpu::FragmentState {
-                        module: &shader_module,
-                        entry_point: entry,
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format,
-                            blend: None,
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                    }),
-                    multiview: None,
-                })
-            };
-
-            storage.store(WeatherSkyPipeline {
-                day_clear: build("homeview_weather_sky_day_clear", "fs_day_clear"),
-                day_clouds: build("homeview_weather_sky_day_clouds", "fs_day_clouds"),
-                night_clear: build("homeview_weather_sky_night_clear", "fs_night_clear"),
-                night_clouds: build("homeview_weather_sky_night_clouds", "fs_night_clouds"),
-                full: build("homeview_weather_sky_full", "fs_full"),
-                uniform_buf,
-                bind_group,
-                last_uniforms: None,
-                mode: SkyMode::Full,
-                target_size: (1, 1),
-                drawn_small: false,
-            });
-        }
+        ensure_pipeline(device, format, storage);
 
         // At the lower graphics levels the sky is drawn small and stretched: clouds and
         // haze lose little, and the graphics chip has a fraction of the work.
