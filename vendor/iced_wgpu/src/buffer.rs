@@ -79,6 +79,7 @@ impl<T: bytemuck::Pod> Buffer<T> {
 
         // Split write into multiple chunks if necessary
         while bytes_written + MAX_WRITE_SIZE < bytes.len() {
+            crate::bench::upload(); // Homeview: counted for `--bench`.
             belt.write_buffer(
                 encoder,
                 &self.raw,
@@ -100,6 +101,7 @@ impl<T: bytemuck::Pod> Buffer<T> {
             .expect("non-empty write");
 
         // Write them
+        crate::bench::upload(); // Homeview: counted for `--bench`.
         belt.write_buffer(
             encoder,
             &self.raw,

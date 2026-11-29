@@ -226,8 +226,11 @@ pub struct FrameCost {
     pub phases_ms: [f32; 15],
     pub passes: u32,
     pub draws: u32,
+    pub uploads: u32,
     pub moving: bool,
     pub messages: Vec<String>,
+    /// Passes by kind (their label), so the report can say who owns them.
+    pub pass_kinds: Vec<(&'static str, u32)>,
 }
 
 impl FrameCost {
@@ -269,8 +272,10 @@ pub fn costs(from: Instant, frames: &[Frame]) -> Vec<FrameCost> {
                 phases_ms: frame.micros.map(|micros| micros as f32 / 1000.0),
                 passes: frame.passes,
                 draws: frame.draws,
+                uploads: frame.uploads,
                 moving: frame.moving,
                 messages: frame.messages.clone(),
+                pass_kinds: frame.pass_kinds.clone(),
             };
             previous = frame.at;
             cost
@@ -332,8 +337,10 @@ mod tests {
             micros: [0; 15],
             passes: 1,
             draws: 2,
+            uploads: 0,
             moving,
             messages: Vec::new(),
+            pass_kinds: Vec::new(),
         }
     }
 

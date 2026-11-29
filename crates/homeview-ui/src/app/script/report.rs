@@ -76,6 +76,9 @@ pub struct Transition {
     /// Means over the frames that count (the moving ones, or all when none moved).
     pub passes: f32,
     pub draws: f32,
+    pub uploads: f32,
+    /// Mean passes per frame by kind, most first.
+    pub pass_kinds: Vec<(&'static str, f32)>,
     pub mean: [(&'static str, f32); 9],
     /// The three slowest frames that count, with their round.
     pub worst: Vec<(u32, FrameCost)>,
@@ -89,6 +92,9 @@ pub struct Rest {
     pub redraws_per_sec: f32,
     pub passes_per_redraw: f32,
     pub draws_per_redraw: f32,
+    pub uploads_per_redraw: f32,
+    /// Mean passes per redraw by kind, most first.
+    pub pass_kinds: Vec<(&'static str, f32)>,
     pub median_gap_ms: Option<f32>,
     pub worst_gap_ms: Option<f32>,
     /// Share of the time the main thread spent in the measured phases.
@@ -119,8 +125,10 @@ fn mean_groups(costs: &[&FrameCost]) -> [(&'static str, f32); 9] {
         phases_ms: [0.0; 15],
         passes: 0,
         draws: 0,
+        uploads: 0,
         moving: false,
         messages: Vec::new(),
+        pass_kinds: Vec::new(),
     })
     .map(|(name, _)| (name, 0.0));
     for cost in costs {
@@ -130,6 +138,26 @@ fn mean_groups(costs: &[&FrameCost]) -> [(&'static str, f32); 9] {
     }
     let count = costs.len().max(1) as f32;
     sums.map(|(name, sum)| (name, sum / count))
+}
+
+/// Mean passes per frame of each kind over `costs`, most first.
+fn mean_kinds(costs: &[&FrameCost]) -> Vec<(&'static str, f32)> {
+    let mut sums: Vec<(&'static str, f32)> = Vec::new();
+    for cost in costs {
+        for (kind, count) in &cost.pass_kinds {
+            match sums.iter_mut().find(|(name, _)| name == kind) {
+                Some((_, sum)) => *sum += *count as f32,
+                None => sums.push((kind, *count as f32)),
+            }
+        }
+    }
+    let count = costs.len().max(1) as f32;
+    let mut means: Vec<(&'static str, f32)> = sums
+        .into_iter()
+        .map(|(kind, sum)| (kind, sum / count))
+        .collect();
+    means.sort_by(|a, b| b.1.total_cmp(&a.1));
+    means
 }
 
 fn worst_three(mut frames: Vec<(u32, &FrameCost)>) -> Vec<(u32, FrameCost)> {
@@ -233,6 +261,8 @@ fn summarise_transition(name: &'static str, samples: &[&Sample]) -> Transition {
         over_budget_share: share(&|gap| gap > probe::BUDGET_MS),
         passes: costs.iter().map(|cost| cost.passes as f32).sum::<f32>() / count,
         draws: costs.iter().map(|cost| cost.draws as f32).sum::<f32>() / count,
+        uploads: costs.iter().map(|cost| cost.uploads as f32).sum::<f32>() / count,
+        pass_kinds: mean_kinds(&costs),
         mean: mean_groups(&costs),
         worst: worst_three(counted),
     }
@@ -262,6 +292,8 @@ fn summarise_rest(name: &'static str, samples: &[&Sample]) -> Rest {
         redraws_per_sec: if secs > 0.0 { redraws / secs } else { 0.0 },
         passes_per_redraw: costs.iter().map(|cost| cost.passes as f32).sum::<f32>() / per,
         draws_per_redraw: costs.iter().map(|cost| cost.draws as f32).sum::<f32>() / per,
+        uploads_per_redraw: costs.iter().map(|cost| cost.uploads as f32).sum::<f32>() / per,
+        pass_kinds: mean_kinds(&costs),
         median_gap_ms: median(gaps.clone()),
         worst_gap_ms: gaps.into_iter().reduce(f32::max),
         busy_share: if secs > 0.0 {
@@ -432,6 +464,31 @@ pub fn table(header: &Header, summary: &Summary) -> String {
             );
         }
     }
+    let _ = writeln!(
+        out,
+        "\nPasses per frame by kind (uploads: buffer writes and copies):"
+    );
+    for (name, kinds, uploads) in summary
+        .rests
+        .iter()
+        .map(|r| (r.name, &r.pass_kinds, r.uploads_per_redraw))
+        .chain(
+            summary
+                .transitions
+                .iter()
+                .map(|t| (t.name, &t.pass_kinds, t.uploads)),
+        )
+    {
+        let kinds: Vec<String> = kinds
+            .iter()
+            .map(|(kind, mean)| format!("{kind} {mean:.1}"))
+            .collect();
+        let _ = writeln!(
+            out,
+            "  {name:<30} uploads {uploads:>5.1}  {}",
+            kinds.join(", ")
+        );
+    }
     let _ = writeln!(out, "\nThe three slowest frames of each step:");
     for (name, worst) in summary
         .transitions
@@ -484,6 +541,14 @@ fn json_groups(groups: &[(&'static str, f32)]) -> String {
     format!("{{{}}}", fields.join(","))
 }
 
+fn json_kinds<T: std::fmt::Display>(kinds: &[(&'static str, T)]) -> String {
+    let fields: Vec<String> = kinds
+        .iter()
+        .map(|(kind, value)| format!("{}:{}", json_str(kind), value))
+        .collect();
+    format!("{{{}}}", fields.join(","))
+}
+
 fn json_frame(round: Option<u32>, cost: &FrameCost) -> String {
     let phases: Vec<String> = Phase::ALL
         .iter()
@@ -497,13 +562,15 @@ fn json_frame(round: Option<u32>, cost: &FrameCost) -> String {
         .collect();
     let messages: Vec<String> = cost.messages.iter().map(|m| json_str(m)).collect();
     format!(
-        "{{{}\"at_ms\":{},\"gap_ms\":{},\"moving\":{},\"passes\":{},\"draws\":{},\"other_ms\":{},\"phases_ms\":{{{}}},\"messages\":[{}]}}",
+        "{{{}\"at_ms\":{},\"gap_ms\":{},\"moving\":{},\"passes\":{},\"draws\":{},\"uploads\":{},\"pass_kinds\":{},\"other_ms\":{},\"phases_ms\":{{{}}},\"messages\":[{}]}}",
         round.map_or(String::new(), |round| format!("\"round\":{},", round + 1)),
         json_num(cost.at_ms),
         json_num(cost.gap_ms),
         cost.moving,
         cost.passes,
         cost.draws,
+        cost.uploads,
+        json_kinds(&cost.pass_kinds),
         json_num(cost.other_ms()),
         phases.join(","),
         messages.join(",")
@@ -539,7 +606,7 @@ pub fn json(header: &Header, summary: &Summary, samples: &[Sample]) -> String {
                 .map(|(round, cost)| json_frame(Some(*round), cost))
                 .collect();
             format!(
-                "{{\"name\":{},\"rounds\":{},\"tap_ms\":{},\"first_move_ms\":{},\"frames\":{},\"median_ms\":{},\"worst_ms\":{},\"first_round_worst_ms\":{},\"late_share\":{},\"over_budget_share\":{},\"passes\":{},\"draws\":{},\"mean_ms\":{},\"worst_frames\":[{}]}}",
+                "{{\"name\":{},\"rounds\":{},\"tap_ms\":{},\"first_move_ms\":{},\"frames\":{},\"median_ms\":{},\"worst_ms\":{},\"first_round_worst_ms\":{},\"late_share\":{},\"over_budget_share\":{},\"passes\":{},\"draws\":{},\"uploads\":{},\"pass_kinds\":{},\"mean_ms\":{},\"worst_frames\":[{}]}}",
                 json_str(t.name),
                 t.rounds,
                 json_opt(t.response_ms),
@@ -552,6 +619,8 @@ pub fn json(header: &Header, summary: &Summary, samples: &[Sample]) -> String {
                 json_opt(t.over_budget_share),
                 json_num(t.passes),
                 json_num(t.draws),
+                json_num(t.uploads),
+                json_kinds(&t.pass_kinds.iter().map(|(k, v)| (*k, json_num(*v))).collect::<Vec<_>>()),
                 json_groups(&t.mean),
                 worst.join(",")
             )
@@ -568,12 +637,14 @@ pub fn json(header: &Header, summary: &Summary, samples: &[Sample]) -> String {
                 .map(|(round, cost)| json_frame(Some(*round), cost))
                 .collect();
             format!(
-                "{{\"name\":{},\"secs\":{},\"redraws_per_sec\":{},\"passes_per_redraw\":{},\"draws_per_redraw\":{},\"median_gap_ms\":{},\"worst_gap_ms\":{},\"busy_share\":{},\"mean_ms\":{},\"worst_frames\":[{}]}}",
+                "{{\"name\":{},\"secs\":{},\"redraws_per_sec\":{},\"passes_per_redraw\":{},\"draws_per_redraw\":{},\"uploads_per_redraw\":{},\"pass_kinds\":{},\"median_gap_ms\":{},\"worst_gap_ms\":{},\"busy_share\":{},\"mean_ms\":{},\"worst_frames\":[{}]}}",
                 json_str(r.name),
                 json_num(r.secs),
                 json_num(r.redraws_per_sec),
                 json_num(r.passes_per_redraw),
                 json_num(r.draws_per_redraw),
+                json_num(r.uploads_per_redraw),
+                json_kinds(&r.pass_kinds.iter().map(|(k, v)| (*k, json_num(*v))).collect::<Vec<_>>()),
                 json_opt(r.median_gap_ms),
                 json_opt(r.worst_gap_ms),
                 json_num(r.busy_share),
@@ -619,8 +690,10 @@ mod tests {
             phases_ms,
             passes: 3,
             draws: 40,
+            uploads: 2,
             moving,
             messages: vec!["Tick".into()],
+            pass_kinds: vec![("iced first", 2), ("glow small", 1)],
         }
     }
 
@@ -728,6 +801,7 @@ mod tests {
             "settings_to_wifi",
             "rest_home",
             "messages: Tick",
+            "iced first 2.0, glow small 1.0",
         ] {
             assert!(table.contains(text), "{text} missing from\n{table}");
         }
@@ -737,6 +811,7 @@ mod tests {
             "\"name\":\"rest_home\"",
             "\"draw\":12.000",
             "\"messages\":[\"Tick\"]",
+            "\"pass_kinds\":{\"iced first\":2,\"glow small\":1}",
         ] {
             assert!(json.contains(text), "{text} missing from\n{json}");
         }

@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 static ON: AtomicBool = AtomicBool::new(false);
 static PASSES: AtomicU32 = AtomicU32::new(0);
 static DRAWS: AtomicU32 = AtomicU32::new(0);
+static UPLOADS: AtomicU32 = AtomicU32::new(0);
 static MOVING: AtomicBool = AtomicBool::new(false);
 static STATE: Mutex<State> = Mutex::new(State::new());
 
@@ -113,10 +114,14 @@ pub struct Frame {
     pub passes: u32,
     /// Draw calls recorded for this frame.
     pub draws: u32,
+    /// Buffer writes and texture copies recorded for this frame (see [`upload`]).
+    pub uploads: u32,
     /// Something was moving (a transition under way) in this frame.
     pub moving: bool,
     /// The messages handled since the frame before, shortened.
     pub messages: Vec<String>,
+    /// How many passes of each kind (by label) the frame had.
+    pub pass_kinds: Vec<(&'static str, u32)>,
 }
 
 impl Frame {
@@ -128,6 +133,7 @@ impl Frame {
 struct State {
     micros: [u32; 15],
     messages: Vec<String>,
+    kinds: Vec<(&'static str, u32)>,
     frames: Vec<Frame>,
 }
 
@@ -136,6 +142,7 @@ impl State {
         Self {
             micros: [0; 15],
             messages: Vec::new(),
+            kinds: Vec::new(),
             frames: Vec::new(),
         }
     }
@@ -154,8 +161,22 @@ pub fn is_on() -> bool {
 /// A render pass has been begun.
 #[inline]
 pub fn pass() {
-    if is_on() {
-        let _ = PASSES.fetch_add(1, Ordering::Relaxed);
+    pass_named("unnamed");
+}
+
+/// A render pass of the kind `kind` (its label) has been begun. Frames list how many of each
+/// kind they had, which says who owns the passes.
+#[inline]
+pub fn pass_named(kind: &'static str) {
+    if !is_on() {
+        return;
+    }
+    let _ = PASSES.fetch_add(1, Ordering::Relaxed);
+    if let Ok(mut state) = STATE.lock() {
+        match state.kinds.iter_mut().find(|(name, _)| *name == kind) {
+            Some((_, count)) => *count += 1,
+            None => state.kinds.push((kind, 1)),
+        }
     }
 }
 
@@ -164,6 +185,15 @@ pub fn pass() {
 pub fn draw() {
     if is_on() {
         let _ = DRAWS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// A buffer write or texture copy has been recorded. On V3D 4.2 each one is a job of its
+/// own for the graphics chip. Writes made inside glyphon (text) are not seen here.
+#[inline]
+pub fn upload() {
+    if is_on() {
+        let _ = UPLOADS.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -222,17 +252,21 @@ pub(crate) fn presented() {
     let at = Instant::now();
     let passes = PASSES.swap(0, Ordering::Relaxed);
     let draws = DRAWS.swap(0, Ordering::Relaxed);
+    let uploads = UPLOADS.swap(0, Ordering::Relaxed);
     let moving = MOVING.swap(false, Ordering::Relaxed);
     if let Ok(mut state) = STATE.lock() {
         let micros = std::mem::take(&mut state.micros);
         let messages = std::mem::take(&mut state.messages);
+        let pass_kinds = std::mem::take(&mut state.kinds);
         state.frames.push(Frame {
             at,
             micros,
             passes,
             draws,
+            uploads,
             moving,
             messages,
+            pass_kinds,
         });
     }
 }
