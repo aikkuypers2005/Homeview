@@ -1,11 +1,9 @@
 mod gradient;
 mod solid;
 
-use gradient::Gradient;
 use solid::Solid;
 
 use crate::core::{Background, Rectangle, Transformation};
-use crate::graphics;
 use crate::graphics::color;
 
 use bytemuck::{Pod, Zeroable};
@@ -18,7 +16,7 @@ use std::ops::Range;
 #[derive(Debug, Clone)]
 pub(crate) enum Draw {
     Solid(solid::PassKind, Range<usize>),
-    Gradient(Range<usize>),
+    Gradient(gradient::PassKind, Range<usize>),
 }
 
 const INITIAL_INSTANCES: usize = 2_000;
@@ -138,11 +136,12 @@ impl Pipeline {
                             range.clone(),
                         );
                     }
-                    Draw::Gradient(range) => {
+                    Draw::Gradient(kind, range) => {
                         self.gradient.render(
                             render_pass,
                             &layer.constants,
                             &layer.gradient,
+                            *kind,
                             range.clone(),
                         );
                     }
@@ -212,6 +211,7 @@ impl Layer {
     ) {
         self.draws.clear();
         self.solid.begin_frame();
+        self.gradient.begin_frame();
 
         let mut solid_offset = 0;
         let mut gradient_offset = 0;
@@ -219,6 +219,7 @@ impl Layer {
         for &(kind, count) in &quads.order {
             match kind {
                 Kind::Solid => {
+                    self.gradient.flush(&mut self.draws);
                     for solid in &quads.solids[solid_offset..solid_offset + count]
                     {
                         self.solid.push(solid, scale, &mut self.draws);
@@ -227,14 +228,17 @@ impl Layer {
                 }
                 Kind::Gradient => {
                     self.solid.flush(&mut self.draws);
-                    self.draws.push(Draw::Gradient(
-                        gradient_offset..gradient_offset + count,
-                    ));
+                    for entry in
+                        &quads.gradients[gradient_offset..gradient_offset + count]
+                    {
+                        self.gradient.push(entry, scale, &mut self.draws);
+                    }
                     gradient_offset += count;
                 }
             }
         }
         self.solid.flush(&mut self.draws);
+        self.gradient.flush(&mut self.draws);
 
         if self.draws.is_empty() {
             return;
@@ -242,11 +246,7 @@ impl Layer {
 
         self.update(device, encoder, belt, transformation, scale);
         self.solid.upload(device, encoder, belt);
-
-        if !quads.gradients.is_empty() {
-            self.gradient
-                .prepare(device, encoder, belt, &quads.gradients);
-        }
+        self.gradient.upload(device, encoder, belt);
     }
 
     pub fn update(
@@ -279,7 +279,7 @@ pub struct Batch {
     solids: Vec<Solid>,
 
     /// The gradient quads of the [`Layer`].
-    gradients: Vec<Gradient>,
+    gradients: Vec<gradient::Entry>,
 
     /// The quad order of the [`Layer`].
     order: Order,
@@ -306,13 +306,8 @@ impl Batch {
                 Kind::Solid
             }
             Background::Gradient(gradient) => {
-                self.gradients.push(Gradient {
-                    gradient: graphics::gradient::pack(
-                        gradient,
-                        Rectangle::new(quad.position.into(), quad.size.into()),
-                    ),
-                    quad,
-                });
+                self.gradients
+                    .push(gradient::Entry::from_core(gradient, quad));
 
                 Kind::Gradient
             }
