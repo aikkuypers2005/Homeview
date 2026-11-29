@@ -88,6 +88,15 @@ install -D -m 0755 "${FILES_DIR}/homeos-report.sh" /usr/local/bin/homeos-report.
 install -D -m 0644 "${FILES_DIR}/homeos-report.service" /etc/systemd/system/homeos-report.service
 install -D -m 0644 "${FILES_DIR}/homeos-report.timer" /etc/systemd/system/homeos-report.timer
 
+# Wi-Fi after a restart: the regulatory country before NetworkManager starts (remembered from
+# the router), and a retry while NetworkManager has given up on the saved network.
+install -D -m 0755 "${FILES_DIR}/homeos-wifi-country.sh" /usr/local/bin/homeos-wifi-country.sh
+install -D -m 0644 "${FILES_DIR}/homeos-wifi-country.service" /etc/systemd/system/homeos-wifi-country.service
+install -D -m 0755 "${FILES_DIR}/nm-dispatcher-wifi-country.sh" /etc/NetworkManager/dispatcher.d/50-homeos-wifi-country
+install -D -m 0755 "${FILES_DIR}/homeos-wifi-retry.sh" /usr/local/bin/homeos-wifi-retry.sh
+install -D -m 0644 "${FILES_DIR}/homeos-wifi-retry.service" /etc/systemd/system/homeos-wifi-retry.service
+install -D -m 0644 "${FILES_DIR}/homeos-wifi-retry.timer" /etc/systemd/system/homeos-wifi-retry.timer
+
 # Enable required services and timers.
 systemctl enable \
     seatd.service \
@@ -98,7 +107,9 @@ systemctl enable \
     homeos-timezone-restore.service \
     homeos-timezone-persist.path \
     homeos-ssh-check.service \
-    homeos-report.timer
+    homeos-report.timer \
+    homeos-wifi-country.service \
+    homeos-wifi-retry.timer
 
 # Disable SSH by default (only started by homeos-ssh-check if a key is on config).
 systemctl disable ssh.service ssh.socket 2>/dev/null || true

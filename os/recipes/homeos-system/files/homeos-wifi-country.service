@@ -1,0 +1,13 @@
+[Unit]
+Description=Set the Wi-Fi regulatory country before NetworkManager starts
+DefaultDependencies=no
+After=local-fs.target systemd-modules-load.service
+Before=NetworkManager.service network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/homeos-wifi-country.sh
+
+[Install]
+WantedBy=multi-user.target

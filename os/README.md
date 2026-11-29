@@ -116,6 +116,7 @@ frame-read=off
 Valid values:
 - `graphics=vulkan`, `graphics=gl`, or `graphics=auto`
 - `frame-read=on` or `frame-read=off`
+- `wifi-country=NL` (any two-letter country code): the Wi-Fi regulatory country, set before Wi-Fi starts. Without it HomeOS uses the country the router announced the last time it connected.
 
 ---
 
@@ -180,7 +181,8 @@ Timings and observations captured from the first real Raspberry Pi 4B test (`ker
 - `networking.service` (`ifupdown`) adds `0.4 s` even though NetworkManager manages all interfaces.
 - `systemd-binfmt` adds `0.7 s`.
 - Debugfs (`sys-kernel-debug.mount`) and tracefs (`sys-kernel-tracing.mount`) are mounted at boot.
-- The Wi-Fi regulatory country remains unset (`00`) until configured.
+- The Wi-Fi regulatory country is unset (`00`) on the very first start, until a router has announced one (it is then remembered) or `wifi-country=` is set in `homeos-settings.txt`.
+- If NetworkManager gives up on the saved Wi-Fi network at start (it then waits for someone to pick it by hand), `homeos-wifi-retry.timer` asks for it again every minute from two minutes after start.
 
 ---
 
