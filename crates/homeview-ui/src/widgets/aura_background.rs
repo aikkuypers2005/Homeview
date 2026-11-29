@@ -269,6 +269,9 @@ impl shader::Primitive for AuraPrimitive {
 
         if pipe.drawn_small {
             let drawn = compositor::with_picture(storage, AURA_PICTURE, |picture| {
+                // Counted for `--bench`; does nothing otherwise. One pass, one draw.
+                iced_wgpu::bench::pass();
+                iced_wgpu::bench::draw();
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("homeview_aura_small_pass"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -293,6 +296,9 @@ impl shader::Primitive for AuraPrimitive {
             }
         }
 
+        // Counted for `--bench`; does nothing otherwise. One pass, one draw.
+        iced_wgpu::bench::pass();
+        iced_wgpu::bench::draw();
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("homeview_aura_pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
