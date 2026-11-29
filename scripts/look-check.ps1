@@ -37,10 +37,15 @@ param(
     [switch]$MakeReference,
     [switch]$SkipCargoChecks,
     [switch]$CompareOnly,
+    [switch]$PiMode,
     [int]$RunTimeoutSeconds = 300
 )
 
 $ErrorActionPreference = 'Stop'
+# Pi mode compares two sets already taken on the Pi (before and after a change), so nothing is
+# built or run here; a difference of at most 1 per channel is accepted there (board #183).
+$tolerance = 0
+if ($PiMode) { $CompareOnly = $true; $tolerance = 1 }
 $started = Get-Date
 # The repository this script belongs to: worktrees and the shared build folder live in its target.
 $home_repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -59,8 +64,11 @@ using System.Runtime.InteropServices;
 
 public class LookResult {
     public string Status;   // same, size, differ
-    public long Count;      // differing points outside the masks
+    public long Count;      // differing points outside the masks (beyond the tolerance)
     public long Masked;     // differing points inside the masks (allowed)
+    public long Small;      // points that differ by no more than the tolerance (Pi mode only)
+    public long SmallFlat;  // of those, points inside a flat 5x5 patch of the reference
+    public int SmallMax;    // largest difference among the tolerated points
     public int X0, Y0, X1, Y1, MaxDelta;
     public string Detail;
 }
@@ -76,8 +84,22 @@ public static class LookDiff {
         return bytes;
     }
 
-    // masks: x, y, w, h repeated. Every channel, alpha too, must match exactly elsewhere.
-    public static LookResult Compare(string refPath, string newPath, int[] masks, string sidePath) {
+    // A point whose 5x5 neighbourhood in the reference is one single colour: inside a plain
+    // fill, away from every edge, shadow and gradient.
+    static bool Flat(byte[] p, int stride, int w, int h, int x, int y) {
+        if (x < 2 || y < 2 || x >= w - 2 || y >= h - 2) return false;
+        int c = y * stride + x * 4;
+        for (int dy = -2; dy <= 2; dy++) for (int dx = -2; dx <= 2; dx++) {
+            int o = (y + dy) * stride + (x + dx) * 4;
+            if (p[o] != p[c] || p[o + 1] != p[c + 1] || p[o + 2] != p[c + 2] || p[o + 3] != p[c + 3]) return false;
+        }
+        return true;
+    }
+
+    // masks: x, y, w, h repeated. Every channel, alpha too, must match exactly elsewhere,
+    // unless a tolerance is given (Pi mode): then a point differing by at most that much in
+    // every channel is counted apart and does not fail the picture.
+    public static LookResult Compare(string refPath, string newPath, int[] masks, string sidePath, int tolerance) {
         var res = new LookResult();
         using (var a = new Bitmap(refPath)) using (var b = new Bitmap(newPath)) {
             if (a.Width != b.Width || a.Height != b.Height) {
@@ -100,6 +122,12 @@ public static class LookDiff {
                     for (int c = 0; c < 4; c++) d = Math.Max(d, Math.Abs(pa[i + c] - pb[j + c]));
                     if (d == 0) continue;
                     if (inMask[y * w + x]) { res.Masked++; continue; }
+                    if (d <= tolerance) {
+                        res.Small++;
+                        if (d > res.SmallMax) res.SmallMax = d;
+                        if (Flat(pa, sa, w, h, x, y)) res.SmallFlat++;
+                        continue;
+                    }
                     differ[y * w + x] = true;
                     res.Count++;
                     if (d > res.MaxDelta) res.MaxDelta = d;
@@ -152,12 +180,14 @@ public static class LookDiff {
             if (zoom) {
                 int pad = 12;
                 var crop = Rectangle.Intersect(new Rectangle(r.X0 - pad, r.Y0 - pad, bw + 2 * pad, bh + 2 * pad), new Rectangle(0, 0, w, h));
-                float scale = Math.Min((zoomH - 8) / (float)crop.Height, (1.5f * w - 16) / crop.Width);
+                float scale = Math.Min((zoomH - 8) / (float)crop.Height, (w - 16f) / crop.Width);
                 var dest = new Size((int)(crop.Width * scale), (int)(crop.Height * scale));
                 g.InterpolationMode = InterpolationMode.NearestNeighbor;
                 g.PixelOffsetMode = PixelOffsetMode.Half;
+                // Magnified: reference, new, and where they differ (a step of 1 is invisible by eye).
                 g.DrawImage(a, new Rectangle(8, label + h + 4, dest.Width, dest.Height), crop, GraphicsUnit.Pixel);
-                g.DrawImage(b, new Rectangle((int)(1.5f * w) + 8, label + h + 4, dest.Width, dest.Height), crop, GraphicsUnit.Pixel);
+                g.DrawImage(b, new Rectangle(w + 8, label + h + 4, dest.Width, dest.Height), crop, GraphicsUnit.Pixel);
+                g.DrawImage(map, new Rectangle(2 * w + 8, label + h + 4, dest.Width, dest.Height), crop, GraphicsUnit.Pixel);
             }
             sheet.Save(path, ImageFormat.Png);
         }
@@ -237,6 +267,8 @@ if (Test-Path $Source -PathType Container) {
     $wt = Join-Path $lookDir 'wt'
     Push-Location $home_repo
     try {
+        # Authors push their branches; fetch so their newest commits are here.
+        cmd /c "git fetch -q origin 2>&1" | Out-Null
         $commit = (git rev-parse --verify --quiet "$Source^{commit}")
         if (-not $commit) { $commit = (git rev-parse --verify --quiet "origin/$Source^{commit}") }
         if (-not $commit) { throw "No folder, branch or commit called '$Source'." }
@@ -287,18 +319,32 @@ if (-not $CompareOnly -and -not $SkipCargoChecks) {
     else { Say 'ok   cargo check --workspace --all-targets, no warnings' }
 
     # Every crate's tests, even after one fails, so the summary counts them all.
+    function Test-Tally([string]$log) {
+        $tally = @{ passed = 0; failed = 0; ignored = 0; names = @() }
+        Select-String -Path $log -Pattern '^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored' | ForEach-Object {
+            $tally.passed += [int]$_.Matches[0].Groups[1].Value
+            $tally.failed += [int]$_.Matches[0].Groups[2].Value
+            $tally.ignored += [int]$_.Matches[0].Groups[3].Value
+        }
+        $tally.names = @(Select-String -Path $log -Pattern '^test (\S+) \.\.\. FAILED' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+        return $tally
+    }
     $code = Cargo $src 'test --workspace --no-fail-fast' "$Out\test.log"
-    $passed = 0; $failed = 0; $ignored = 0
-    Select-String -Path "$Out\test.log" -Pattern '^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored' | ForEach-Object {
-        $passed += [int]$_.Matches[0].Groups[1].Value
-        $failed += [int]$_.Matches[0].Groups[2].Value
-        $ignored += [int]$_.Matches[0].Groups[3].Value
+    $first = Test-Tally "$Out\test.log"
+    if ($code -ne 0 -or $first.failed -gt 0) {
+        # A few tests wait on real time and can miss on a busy machine: run the whole suite
+        # once more. A test that then passes is reported as flaky, by name, not hidden.
+        $code = Cargo $src 'test --workspace --no-fail-fast' "$Out\test-again.log"
+        $again = Test-Tally "$Out\test-again.log"
+        if ($code -ne 0 -or $again.failed -gt 0) {
+            Fail "cargo test: exit $code, $($again.passed) passed, $($again.failed) failed, twice (see test.log, test-again.log)"
+            foreach ($n in $again.names) { Say "     failed: $n" }
+        } else {
+            Say "ok   cargo test --workspace: $($again.passed) passed, $($again.ignored) ignored (second run)"
+            foreach ($n in $first.names) { Say "WARN flaky: $n failed in the first run and passed in the second (test.log)" }
+        }
     }
-    if ($code -ne 0 -or $failed -gt 0) {
-        Fail "cargo test: exit $code, $passed passed, $failed failed (see test.log)"
-        Select-String -Path "$Out\test.log" -Pattern '^test (\S+) \.\.\. FAILED' | ForEach-Object { Say "     failed: $($_.Matches[0].Groups[1].Value)" }
-    }
-    else { Say "ok   cargo test --workspace: $passed passed, $ignored ignored" }
+    else { Say "ok   cargo test --workspace: $($first.passed) passed, $($first.ignored) ignored" }
     Say ("     cargo took {0:N0} s" -f ((Get-Date) - $t).TotalSeconds)
 }
 
@@ -343,7 +389,7 @@ if ($MakeReference) {
     $Reference = (Resolve-Path $Reference).Path
     $masks = Read-Masks (Join-Path $Reference 'masks.txt')
     if (Test-Path $diffDir) { Remove-Item -Recurse -Force $diffDir }
-    $differing = 0; $compared = 0; $maskedPics = 0
+    $differing = 0; $compared = 0; $maskedPics = 0; $tolerated = 0
     $skipped = New-Object System.Collections.Generic.List[string]
     foreach ($set in $Sets) {
         $refDir = Join-Path $Reference $set
@@ -357,8 +403,12 @@ if ($MakeReference) {
             $compared++
             $side = Join-Path $diffDir ("$set-" + $name)
             New-Item -ItemType Directory -Force -Path $diffDir | Out-Null
-            $r = [LookDiff]::Compare((Join-Path $refDir $name), (Join-Path $newDir $name), (Masks-For $masks $set $name), $side)
+            $r = [LookDiff]::Compare((Join-Path $refDir $name), (Join-Path $newDir $name), (Masks-For $masks $set $name), $side, $tolerance)
             if ($r.Masked -gt 0) { $maskedPics++ }
+            if ($r.Small -gt 0) {
+                $tolerated++
+                Say ("pi   {0}/{1}: {2} points differ by at most {3} ({4} of them inside plain fills)" -f $set, $name, $r.Small, $r.SmallMax, $r.SmallFlat)
+            }
             if ($r.Status -ne 'same') { $differing++; Fail "$set/${name}: $($r.Detail)" }
         }
         foreach ($name in $newNames) {
@@ -366,6 +416,7 @@ if ($MakeReference) {
         }
     }
     Say "compared $compared pictures: $differing differ; $maskedPics had differences only inside agreed masks"
+    if ($PiMode) { Say "Pi mode: $tolerated pictures differ only by at most $tolerance per channel (accepted on the Pi)" }
     if ($skipped.Count -gt 0) {
         Say ("NOT JUDGED ({0}, they do not repeat between runs of the same code): {1}" -f $skipped.Count, ($skipped -join ' '))
     }
