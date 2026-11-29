@@ -105,7 +105,6 @@ enum Draw {
     Picture {
         dest: Rectangle,
         slot: Slot,
-        key: u64,
         look: Look,
     },
     Shadow {
@@ -113,7 +112,6 @@ enum Draw {
         corner_radius: f32,
         spread: f32,
         opacity: f32,
-        key: u64,
     },
 }
 
@@ -126,9 +124,11 @@ impl Draw {
         }
     }
 
-    fn key(&self) -> u64 {
+    /// The picture the draw samples.
+    fn source(&self) -> u64 {
         match *self {
-            Draw::Picture { key, .. } | Draw::Shadow { key, .. } => key,
+            Draw::Picture { slot, .. } => slot.0,
+            Draw::Shadow { .. } => BLANK,
         }
     }
 }
@@ -138,39 +138,33 @@ impl Draw {
 /// Each [`composite`] call costs a render pass of its own, and on a tile-based chip (the
 /// Raspberry Pi's) every pass reads and writes the whole frame however small the rectangle
 /// drawn in it. A moving card is four drawings a frame. Collected here, they are the same
-/// draws in the same order, with the same settings and clipping, in one pass.
-#[derive(Debug, Default)]
+/// draws in the same order, with the same settings and clipping, in one pass, and their
+/// settings reach the chip in one upload (each upload is a job of its own on that chip too).
+#[derive(Debug)]
 pub struct Pictures {
+    key: u64,
     draws: Vec<Draw>,
 }
 
 impl Pictures {
-    pub fn new() -> Self {
-        Self::default()
+    /// `key` names the list; it must differ between two lists drawn in one frame.
+    pub fn new(key: u64) -> Self {
+        Self {
+            key,
+            draws: Vec::new(),
+        }
     }
 
     /// Adds what [`composite`] would draw.
-    pub fn composite(&mut self, dest: Rectangle, slot: Slot, key: u64, look: Look) {
+    pub fn composite(&mut self, dest: Rectangle, slot: Slot, look: Look) {
         if dest.width <= 0.0 || dest.height <= 0.0 || look.opacity <= 0.0 {
             return;
         }
-        self.draws.push(Draw::Picture {
-            dest,
-            slot,
-            key,
-            look,
-        });
+        self.draws.push(Draw::Picture { dest, slot, look });
     }
 
     /// Adds a soft shadow around the rounded rectangle `rect`.
-    pub fn shadow(
-        &mut self,
-        rect: Rectangle,
-        corner_radius: f32,
-        spread: f32,
-        opacity: f32,
-        key: u64,
-    ) {
+    pub fn shadow(&mut self, rect: Rectangle, corner_radius: f32, spread: f32, opacity: f32) {
         if opacity <= 0.0 || spread <= 0.0 {
             return;
         }
@@ -179,7 +173,6 @@ impl Pictures {
             corner_radius,
             spread,
             opacity,
-            key,
         });
     }
 
@@ -193,6 +186,7 @@ impl Pictures {
         renderer.draw_primitive(
             area,
             Op::Pictures {
+                key: self.key,
                 area,
                 draws: self.draws,
             },
@@ -203,6 +197,7 @@ impl Pictures {
 #[derive(Debug)]
 enum Op {
     Pictures {
+        key: u64,
         area: Rectangle,
         draws: Vec<Draw>,
     },
@@ -259,6 +254,22 @@ impl Params {
             ..Self::copy(WHOLE_PICTURE)
         }
     }
+}
+
+/// Distance between two draws' settings in one buffer, for a device that only allows offsets
+/// that are a multiple of `alignment`.
+fn list_stride(alignment: usize) -> usize {
+    let alignment = alignment.max(1);
+    std::mem::size_of::<Params>().div_ceil(alignment) * alignment
+}
+
+/// The settings of a list's draws laid out one per `stride` bytes, as the shader reads them.
+fn pack(params: &[Params], stride: usize) -> Vec<u8> {
+    let mut bytes = vec![0_u8; params.len() * stride];
+    for (slot, params) in bytes.chunks_exact_mut(stride).zip(params) {
+        slot[..std::mem::size_of::<Params>()].copy_from_slice(bytemuck::bytes_of(params));
+    }
+    bytes
 }
 
 /// `rect` in logical pixels, in physical pixels.
@@ -352,9 +363,23 @@ struct Picture {
 struct Setting {
     buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
-    /// For a draw in a [`Pictures`] list: the area it covers in physical pixels, which it is
-    /// clipped to.
-    area: Rectangle,
+    /// What the buffer holds, so the same numbers are not uploaded again: on the Pi's chip
+    /// every upload is a job of its own.
+    params: Option<Params>,
+    used: Instant,
+}
+
+/// The settings of every draw in one [`Pictures`] list, side by side in one buffer and
+/// uploaded together. Each draw finds its own at `index * stride`.
+struct List {
+    buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    /// How many draws the buffer has room for.
+    capacity: usize,
+    /// What the buffer holds.
+    bytes: Vec<u8>,
+    /// For each draw, the area it covers in physical pixels, which it is clipped to.
+    areas: Vec<Rectangle>,
     used: Instant,
 }
 
@@ -365,9 +390,16 @@ struct Gpu {
     replace: wgpu::RenderPipeline,
     /// Blends over the target. Used onto the frame.
     blend: wgpu::RenderPipeline,
+    /// The same as `blend`, reading its settings from a place in a [`List`].
+    blend_listed: wgpu::RenderPipeline,
     settings_layout: wgpu::BindGroupLayout,
+    list_layout: wgpu::BindGroupLayout,
+    /// Distance between two draws' settings in a [`List`]: the size of one, rounded up to
+    /// what the device allows as an offset.
+    list_stride: usize,
     pictures: HashMap<u64, Picture>,
     settings: HashMap<u64, Setting>,
+    lists: HashMap<u64, List>,
     last_cleanup: Instant,
 }
 
@@ -503,10 +535,28 @@ impl Gpu {
             bind_group_layouts: &[&source.layout, &settings_layout],
             push_constant_ranges: &[],
         });
-        let pipeline = |label, blend| {
+        let list_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("homeview compositor list layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<Params>() as u64),
+                },
+                count: None,
+            }],
+        });
+        let list_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("homeview compositor list pipeline layout"),
+            bind_group_layouts: &[&source.layout, &list_layout],
+            push_constant_ranges: &[],
+        });
+        let pipeline = |label, layout: &wgpu::PipelineLayout, blend| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
-                layout: Some(&layout),
+                layout: Some(layout),
                 vertex: wgpu::VertexState {
                     module: &shader,
                     entry_point: "vs_main",
@@ -527,16 +577,30 @@ impl Gpu {
                 multiview: None,
             })
         };
+        let alignment = device.limits().min_uniform_buffer_offset_alignment as usize;
         Self {
             format,
-            replace: pipeline("homeview compositor replace", wgpu::BlendState::REPLACE),
+            replace: pipeline(
+                "homeview compositor replace",
+                &layout,
+                wgpu::BlendState::REPLACE,
+            ),
             blend: pipeline(
                 "homeview compositor blend",
+                &layout,
+                wgpu::BlendState::ALPHA_BLENDING,
+            ),
+            blend_listed: pipeline(
+                "homeview compositor blend listed",
+                &list_pipeline_layout,
                 wgpu::BlendState::ALPHA_BLENDING,
             ),
             settings_layout,
+            list_layout,
+            list_stride: list_stride(alignment),
             pictures: HashMap::new(),
             settings: HashMap::new(),
+            lists: HashMap::new(),
             last_cleanup: Instant::now(),
         }
     }
@@ -618,12 +682,80 @@ impl Gpu {
             Setting {
                 buffer,
                 bind_group,
-                area: Rectangle::default(),
+                params: None,
                 used: Instant::now(),
             }
         });
         setting.used = Instant::now();
-        queue.write_buffer(&setting.buffer, 0, bytemuck::bytes_of(&params));
+        let unchanged = setting
+            .params
+            .is_some_and(|old| bytemuck::bytes_of(&old) == bytemuck::bytes_of(&params));
+        if !unchanged {
+            queue.write_buffer(&setting.buffer, 0, bytemuck::bytes_of(&params));
+            setting.params = Some(params);
+        }
+    }
+
+    /// Stores the numbers for every draw of the list `key`, in one upload, and the area
+    /// each draw is clipped to. Nothing is uploaded when the numbers are the same as last
+    /// time.
+    fn set_list(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        key: u64,
+        params: &[Params],
+        areas: Vec<Rectangle>,
+    ) {
+        let stride = self.list_stride;
+        let bytes = pack(params, stride);
+        let fits = self
+            .lists
+            .get(&key)
+            .is_some_and(|list| list.capacity >= params.len());
+        if !fits {
+            // Room for a few more than needed, so a list that grows by one draw does not
+            // make a new buffer.
+            let capacity = params.len().max(4).next_power_of_two();
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("homeview compositor list"),
+                size: (capacity * stride) as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("homeview compositor list"),
+                layout: &self.list_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &buffer,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(std::mem::size_of::<Params>() as u64),
+                    }),
+                }],
+            });
+            self.lists.insert(
+                key,
+                List {
+                    buffer,
+                    bind_group,
+                    capacity,
+                    bytes: Vec::new(),
+                    areas: Vec::new(),
+                    used: Instant::now(),
+                },
+            );
+        }
+        let Some(list) = self.lists.get_mut(&key) else {
+            return;
+        };
+        list.used = Instant::now();
+        list.areas = areas;
+        if list.bytes != bytes {
+            queue.write_buffer(&list.buffer, 0, &bytes);
+            list.bytes = bytes;
+        }
     }
 
     fn cleanup(&mut self) {
@@ -636,6 +768,8 @@ impl Gpu {
             .retain(|key, p| *key == BLANK || now.duration_since(p.used) < UNUSED_AFTER);
         self.settings
             .retain(|_, s| now.duration_since(s.used) < UNUSED_AFTER);
+        self.lists
+            .retain(|_, l| now.duration_since(l.used) < UNUSED_AFTER);
     }
 
     /// Draws `source` over the whole of picture `target` using the settings under `setting`.
@@ -723,19 +857,21 @@ impl Gpu {
         encoder: &mut wgpu::CommandEncoder,
         frame: &wgpu::TextureView,
         clip: &Rectangle<u32>,
+        key: u64,
         draws: &[Draw],
     ) {
+        let Some(list) = self.lists.get(&key) else {
+            return;
+        };
         let ready: Vec<_> = draws
             .iter()
-            .filter_map(|draw| {
-                let source = match draw {
-                    Draw::Picture { slot, .. } => slot.0,
-                    Draw::Shadow { .. } => BLANK,
-                };
-                let source = self.pictures.get(&source)?;
-                let setting = self.settings.get(&draw.key())?;
-                let scissor = clip_within(setting.area, clip)?;
-                Some((&source.bind_group, &setting.bind_group, scissor))
+            .zip(&list.areas)
+            .enumerate()
+            .filter_map(|(index, (draw, area))| {
+                let source = self.pictures.get(&draw.source())?;
+                let scissor = clip_within(*area, clip)?;
+                let offset = u32::try_from(index * self.list_stride).ok()?;
+                Some((&source.bind_group, offset, scissor))
             })
             .collect();
         if ready.is_empty() {
@@ -757,12 +893,12 @@ impl Gpu {
             timestamp_writes: None,
             occlusion_query_set: None,
         });
-        pass.set_pipeline(&self.blend);
-        for (source, setting, scissor) in ready {
+        pass.set_pipeline(&self.blend_listed);
+        for (source, offset, scissor) in ready {
             iced_wgpu::bench::draw();
             pass.set_scissor_rect(scissor.x, scissor.y, scissor.width, scissor.height);
             pass.set_bind_group(0, source, &[]);
-            pass.set_bind_group(1, setting, &[]);
+            pass.set_bind_group(1, &list.bind_group, &[offset]);
             pass.draw(0..6, 0..1);
         }
     }
@@ -873,12 +1009,14 @@ impl Primitive for Op {
                 let params = composite_params(physical, frame_size, look, scale);
                 gpu.set(device, queue, *key, params);
             }
-            Op::Pictures { area, draws } => {
+            Op::Pictures { key, area, draws } => {
                 // The layer may have moved the whole list; each draw moves with it.
                 let shift = Vector::new(bounds.x - area.x, bounds.y - area.y);
+                let mut params = Vec::with_capacity(draws.len());
+                let mut areas = Vec::with_capacity(draws.len());
                 for draw in draws {
                     let physical = to_physical(draw.bounds() + shift, scale);
-                    let params = match draw {
+                    params.push(match draw {
                         Draw::Picture { slot, look, .. } => {
                             if let Some(picture) = gpu.pictures.get_mut(&slot.0) {
                                 picture.used = Instant::now();
@@ -898,12 +1036,10 @@ impl Primitive for Op {
                             *opacity,
                             scale,
                         ),
-                    };
-                    gpu.set(device, queue, draw.key(), params);
-                    if let Some(setting) = gpu.settings.get_mut(&draw.key()) {
-                        setting.area = physical;
-                    }
+                    });
+                    areas.push(physical);
                 }
+                gpu.set_list(device, queue, *key, &params, areas);
             }
         }
     }
@@ -962,8 +1098,8 @@ impl Primitive for Op {
             Op::Composite { slot, key, .. } => {
                 gpu.draw_on_frame(encoder, target, clip_bounds, slot.0, *key);
             }
-            Op::Pictures { draws, .. } => {
-                gpu.draw_pictures(encoder, target, clip_bounds, draws);
+            Op::Pictures { key, draws, .. } => {
+                gpu.draw_pictures(encoder, target, clip_bounds, *key, draws);
             }
         }
     }
@@ -1026,30 +1162,50 @@ mod tests {
     fn a_pictures_list_keeps_the_order_and_skips_what_a_single_call_would_skip() {
         let window = Rectangle::new((0.0, 0.0).into(), (1920.0, 1200.0).into());
         let card = Rectangle::new((400.0, 200.0).into(), (1100.0, 800.0).into());
-        let mut pictures = Pictures::new();
-        pictures.composite(window, Slot(1), 10, Look::default());
+        let mut pictures = Pictures::new(7);
+        pictures.composite(window, Slot(1), Look::default());
         pictures.composite(
             window,
             Slot(1),
-            11,
             Look {
                 opacity: 0.0,
                 ..Look::default()
             },
         );
-        pictures.shadow(card, 24.0, 40.0, 0.3, 12);
-        pictures.shadow(card, 24.0, 40.0, 0.0, 13);
-        pictures.shadow(card, 24.0, 0.0, 0.3, 14);
+        pictures.shadow(card, 24.0, 40.0, 0.3);
+        pictures.shadow(card, 24.0, 40.0, 0.0);
+        pictures.shadow(card, 24.0, 0.0, 0.3);
         pictures.composite(
             Rectangle::new((5.0, 5.0).into(), (0.0, 10.0).into()),
             Slot(2),
-            15,
             Look::default(),
         );
-        pictures.composite(card, Slot(2), 16, Look::default());
-        let keys: Vec<u64> = pictures.draws.iter().map(Draw::key).collect();
-        assert_eq!(keys, vec![10, 12, 16]);
+        pictures.composite(card, Slot(3), Look::default());
+        let sources: Vec<u64> = pictures.draws.iter().map(Draw::source).collect();
+        assert_eq!(sources, vec![1, BLANK, 3]);
         assert_eq!(pictures.draws[1].bounds(), card.expand(40.0));
+    }
+
+    #[test]
+    fn each_draw_of_a_list_finds_its_own_settings_at_its_offset() {
+        // A desktop card allows offsets every 256 bytes, some chips every 16 or 64.
+        assert_eq!(list_stride(256), 256);
+        assert_eq!(list_stride(64), 128);
+        assert_eq!(list_stride(16), std::mem::size_of::<Params>());
+        assert_eq!(list_stride(0), std::mem::size_of::<Params>());
+
+        let first = Params::copy([0.0, 0.0, 1.0, 1.0]);
+        let second = Params::blur([0.25, 0.0]);
+        let stride = list_stride(256);
+        let bytes = pack(&[first, second], stride);
+        let size = std::mem::size_of::<Params>();
+        assert_eq!(bytes.len(), 2 * stride);
+        assert_eq!(&bytes[..size], bytemuck::bytes_of(&first));
+        assert_eq!(&bytes[stride..stride + size], bytemuck::bytes_of(&second));
+        assert!(bytes[size..stride].iter().all(|&b| b == 0));
+        // The same numbers pack to the same bytes, which is what lets an unchanged list skip
+        // its upload.
+        assert_eq!(bytes, pack(&[first, second], stride));
     }
 
     #[test]
