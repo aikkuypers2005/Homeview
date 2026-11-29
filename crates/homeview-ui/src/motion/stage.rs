@@ -147,8 +147,12 @@ struct LayerState {
     pull: Animated,
     /// The last value of `present` that was acted on.
     shown: bool,
-    /// Set by the graphics chip once the pictures for the running move exist.
+    /// Set by the graphics chip once the front snapshot for the running move exists.
     pictured: Arc<AtomicBool>,
+    /// Set by the graphics chip once `BACK` holds a fresh snapshot of what is behind this layer.
+    /// Cleared while a layer below is moving without blur so we skip capturing an unused `BACK`,
+    /// then recaptured once if the lower layer finishes first.
+    back_ready: Arc<AtomicBool>,
     /// Where the layer grew from, and shrinks back to.
     origin: Option<Rectangle>,
     gone_reported: bool,
@@ -162,6 +166,7 @@ impl LayerState {
             pull: Animated::resting(0.0, tuning::CARD_SETTLE),
             shown: present,
             pictured: Arc::new(AtomicBool::new(false)),
+            back_ready: Arc::new(AtomicBool::new(false)),
             origin: None,
             gone_reported: !present,
         }
@@ -217,6 +222,24 @@ fn release_pictures(key: LayerKey) {
     compositor::release(Slot(named(key, BACK)));
     compositor::release(Slot(named(key, BACK_BLURRED)));
     compositor::release(Slot(named(key, FRONT)));
+}
+
+/// Whether a moving layer needs a fresh `BACK` capture on this frame.
+///
+/// While a layer underneath is also moving and blur is off, this layer draws straight over
+/// the frame below without reading `BACK`, so capturing it every frame would waste a full-screen
+/// pass. Once the layer below settles, `!back_ready` triggers one fresh capture of the settled
+/// screen.
+fn needs_back_capture(
+    pictured: bool,
+    below_moves: bool,
+    wants_blur: bool,
+    back_ready: bool,
+) -> bool {
+    if pictured && below_moves && !wants_blur {
+        return false;
+    }
+    !pictured || below_moves || !back_ready
 }
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
@@ -346,6 +369,7 @@ impl<Message> Stage<'_, Message> {
         let target = if present { 1.0 } else { 0.0 };
         if self.instant || presentation == Presentation::Root {
             state.progress.jump(target);
+            state.back_ready.store(false, Ordering::Release);
             if state.pictured.swap(false, Ordering::AcqRel) {
                 release_pictures(state.key);
             }
@@ -360,6 +384,7 @@ impl<Message> Stage<'_, Message> {
         if state.progress.at_rest() {
             // A fresh move needs fresh pictures; a redirected one keeps the ones it has.
             state.pictured = Arc::new(AtomicBool::new(false));
+            state.back_ready = Arc::new(AtomicBool::new(false));
         }
         state
             .progress
@@ -387,7 +412,9 @@ impl<Message> Stage<'_, Message> {
                 .skip(first + 1)
                 .find(|(_, layer_state)| layer_state.moving())
             {
-                if lowest_moving.pictured.load(Ordering::Acquire) {
+                if lowest_moving.pictured.load(Ordering::Acquire)
+                    && lowest_moving.back_ready.load(Ordering::Acquire)
+                {
                     frozen_under = Some(index);
                 }
             }
@@ -665,6 +692,7 @@ impl<Message> Stage<'_, Message> {
                 if layer_state.progress.is_moving(now) {
                     any_moving = true;
                 } else {
+                    layer_state.back_ready.store(false, Ordering::Release);
                     if layer_state.pictured.swap(false, Ordering::AcqRel) {
                         release_pictures(layer.key);
                     }
@@ -1011,11 +1039,18 @@ impl<Message> Stage<'_, Message> {
                 .iter()
                 .any(LayerState::moving);
 
-            if !pictured || below_moves {
+            let back_ready = layer_state.back_ready.load(Ordering::Acquire);
+            if pictured && below_moves && !wants_blur {
+                // While a layer underneath is still moving and blur is off, this layer draws
+                // straight over it without reading `back`. Mark `back` stale instead of paying
+                // a full-screen capture pass every frame; if the lower layer settles first we
+                // capture the fresh settled backdrop once.
+                layer_state.back_ready.store(false, Ordering::Release);
+            } else if needs_back_capture(pictured, below_moves, wants_blur, back_ready) {
                 // Photograph what is behind. On the first frame of a move the layer is then
                 // drawn in its resting place, photographed, and covered again below.
                 renderer.with_layer(window, |renderer| {
-                    capture(renderer, window, back, None);
+                    capture(renderer, window, back, Some(&layer_state.back_ready));
                     if wants_blur {
                         blur(renderer, window, back, back_blurred);
                     }
@@ -1029,7 +1064,8 @@ impl<Message> Stage<'_, Message> {
                 if !pictured {
                     capture(renderer, rest, front, Some(&layer_state.pictured));
                 }
-                let restore = !pictured || plan.frozen_under == Some(index);
+                let restore =
+                    !pictured || plan.frozen_under == Some(index) || (!below_moves && !back_ready);
                 // Every picture of this layer goes onto the frame in one pass.
                 let mut pictures = Pictures::new(named(layer.key, DRAW_LIST));
 
@@ -1236,5 +1272,22 @@ mod tests {
             fill_crop(card, rect(0.0, 0.0, 500.0, 400.0)),
             [0.0, 0.0, 1.0, 1.0]
         );
+    }
+
+    #[test]
+    fn a_moving_layer_skips_unused_backdrop_captures_while_something_below_moves_without_blur() {
+        // First frame always captures so the live draw can be covered back up.
+        assert!(needs_back_capture(false, false, false, false));
+        assert!(needs_back_capture(false, true, false, false));
+        // Normal single moving layer: once captured, never captured again.
+        assert!(!needs_back_capture(true, false, false, true));
+        assert!(!needs_back_capture(true, false, true, true));
+        // Two layers moving simultaneously: with blur we must refresh the blurred backdrop,
+        // without blur `BACK` is not read so capturing it would waste a full-screen pass.
+        assert!(needs_back_capture(true, true, true, true));
+        assert!(!needs_back_capture(true, true, false, true));
+        assert!(!needs_back_capture(true, true, false, false));
+        // Once the lower layer finishes first, a stale backdrop is captured once.
+        assert!(needs_back_capture(true, false, false, false));
     }
 }
