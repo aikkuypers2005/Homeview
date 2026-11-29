@@ -3,7 +3,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::Local;
 use homeview_i18n::{tr, trf};
 use tokio::sync::mpsc;
 
@@ -15,6 +14,7 @@ use crate::models::{
     HomeStateSnapshot, HvacMode, LightBackend, LightDevice, RgbaFrame, SensorReading, SonosState,
     SpotifyCatalog, SpotifyPlaylist, SpotifyTrack, TransportAction, TransportState,
 };
+use crate::pictures::{self, WallClock};
 use crate::qr_portal::{
     build_pairing_session, spawn_qr_portal_server, PairingRegistry, SharedPairing,
     DEFAULT_PORTAL_PORT,
@@ -24,6 +24,12 @@ use crate::weather::{build_simulated_weather, SavedLocation};
 
 /// The sample home shown with `--demo`. Nothing in it is a real device.
 pub fn build_initial_snapshot(cfg: &HomeviewConfig) -> HomeStateSnapshot {
+    build_initial_snapshot_at(cfg, WallClock::Real)
+}
+
+/// The sample home, with its sensor readings stamped by `clock`: picture runs pass the fixed
+/// clock so the "updated" times read the same in every run.
+pub fn build_initial_snapshot_at(cfg: &HomeviewConfig, clock: WallClock) -> HomeStateSnapshot {
     const DEMO_SPEAKER: &str = "Living Room";
     let lights = vec![
         LightDevice {
@@ -262,7 +268,7 @@ pub fn build_initial_snapshot(cfg: &HomeviewConfig) -> HomeStateSnapshot {
     })
     .collect();
 
-    let now_str = Local::now().format("%H:%M").to_string();
+    let now_str = clock.now().format("%H:%M").to_string();
     let climate = ClimateState {
         target_celsius: cfg.climate.default_target_celsius,
         min_celsius: cfg.climate.min_target_celsius,
@@ -321,6 +327,10 @@ pub fn build_initial_snapshot(cfg: &HomeviewConfig) -> HomeStateSnapshot {
     }
 }
 
+/// Runs the sample home. `picture_run` is true for scripted picture runs (`--smoke-test-dir`,
+/// `--filmstrip`), whose pictures must come out the same every time: the sample home then
+/// shows the fixed time, code and camera picture of [`crate::pictures`] and does not change
+/// by itself as time passes. Every other run passes false and gets the living sample home.
 pub fn spawn_simulator(
     cfg: HomeviewConfig,
     bus: EventBus,
@@ -328,7 +338,9 @@ pub fn spawn_simulator(
     accounts: Arc<Mutex<AccountStore>>,
     accounts_path: Option<PathBuf>,
     lan_ip: String,
+    picture_run: bool,
 ) {
+    let clock = WallClock::for_run(picture_run);
     let pairing: SharedPairing = Arc::new(Mutex::new(PairingRegistry::default()));
     let (portal_active_tx, portal_active_rx) = tokio::sync::watch::channel(false);
     let (portal_tx, mut portal_rx) = mpsc::unbounded_channel::<PortalRequest>();
@@ -341,7 +353,7 @@ pub fn spawn_simulator(
     );
 
     tokio::spawn(async move {
-        let mut state = build_initial_snapshot(&cfg);
+        let mut state = build_initial_snapshot_at(&cfg, clock);
         {
             let guard = accounts.lock().expect("account store poisoned");
             sync_snapshot_with_accounts(&mut state, &guard);
@@ -377,20 +389,26 @@ pub fn spawn_simulator(
                         &pairing,
                         &portal_active_tx,
                         &mut camera_preview,
+                        picture_run,
                     );
                 }
                 Some(request) = portal_rx.recv() => {
                     // The demo has nothing to connect to; setting up from the phone marks the
                     // integration as connected with sample details.
                     let app = request.app;
-                    connect_sample(app, &bus, &mut state, &accounts, accounts_path.as_deref());
+                    connect_sample(app, &bus, &mut state, &accounts, accounts_path.as_deref(), clock);
                     let _ = request.reply.send(PortalReply::Done {
                         heading: tr("Demo").into(),
                         detail: trf!("{app} is shown as connected with sample data.", app = app.title()),
                     });
                 }
                 _ = video_tick.tick(), if camera_preview || active_doorbell.is_some() => {
-                    frame_seq = frame_seq.wrapping_add(1);
+                    // A picture run shows the same camera picture whenever it is taken.
+                    frame_seq = if picture_run {
+                        pictures::CAMERA_FRAME
+                    } else {
+                        frame_seq.wrapping_add(1)
+                    };
                     let visitor_present = active_doorbell.is_some();
                     for (idx, cam) in state.cameras.iter().enumerate() {
                         let frame = generate_camera_frame(
@@ -407,7 +425,10 @@ pub fn spawn_simulator(
                         });
                     }
                 }
-                _ = second_tick.tick() => {
+                // Everything that changes by itself as seconds pass (the song playing on, the
+                // doorbell counting down, the room temperature drifting) stays still in a
+                // picture run: how far it had got would depend on how fast the run went.
+                _ = second_tick.tick(), if !picture_run => {
                     if state.sonos.transport == TransportState::Playing {
                         state.sonos.position_secs += 1;
                         if state.sonos.position_secs >= state.sonos.duration_secs {
@@ -439,7 +460,7 @@ pub fn spawn_simulator(
                     if drift.abs() > f32::EPSILON {
                         state.climate.pi_sensor.temperature_c =
                             ((current + drift) * 100.0).round() / 100.0;
-                        state.climate.pi_sensor.updated_at = Local::now().format("%H:%M").to_string();
+                        state.climate.pi_sensor.updated_at = clock.now().format("%H:%M").to_string();
                         bus.publish_event(HomeEvent::ClimateUpdated(Box::new(state.climate.clone())));
                     }
                 }
@@ -462,7 +483,9 @@ fn handle_command(
     pairing: &SharedPairing,
     portal_active: &tokio::sync::watch::Sender<bool>,
     camera_preview: &mut bool,
+    picture_run: bool,
 ) {
+    let clock = WallClock::for_run(picture_run);
     match cmd {
         HomeCommand::ToggleLight { id } => {
             if let Some(light) = state.lights.iter_mut().find(|l| l.id == id) {
@@ -623,7 +646,7 @@ fn handle_command(
             let alert = DoorbellAlert {
                 camera_id: cam_id,
                 camera_name: cam_name,
-                triggered_at: Local::now().format("%H:%M:%S").to_string(),
+                triggered_at: clock.now().format("%H:%M:%S").to_string(),
                 chime_muted: false,
                 remaining_secs: cfg.cameras.doorbell_auto_dismiss_secs.max(10),
             };
@@ -666,15 +689,19 @@ fn handle_command(
             let _ = portal_active.send(active);
         }
         HomeCommand::RefreshPairingQr { app } => {
-            let code = pairing
-                .lock()
-                .expect("pairing registry poisoned")
-                .issue(app);
+            let code = {
+                let mut registry = pairing.lock().expect("pairing registry poisoned");
+                if picture_run {
+                    registry.issue_for_pictures(app)
+                } else {
+                    registry.issue(app)
+                }
+            };
             let session = build_pairing_session(app, lan_ip, DEFAULT_PORTAL_PORT, &code);
             bus.publish_event(HomeEvent::PairingSessionUpdated(session));
         }
         HomeCommand::StartDiscovery { app } | HomeCommand::ChooseFoundDevice { app, .. } => {
-            connect_sample(app, bus, state, accounts, accounts_path);
+            connect_sample(app, bus, state, accounts, accounts_path, clock);
         }
         HomeCommand::CancelSetup { app } => {
             bus.publish_event(HomeEvent::SetupUpdated {
@@ -698,6 +725,7 @@ fn handle_command(
                     pairing,
                     portal_active,
                     camera_preview,
+                    picture_run,
                 );
             }
         }
@@ -729,10 +757,11 @@ fn connect_sample(
     state: &mut HomeStateSnapshot,
     accounts: &Arc<Mutex<AccountStore>>,
     accounts_path: Option<&std::path::Path>,
+    clock: WallClock,
 ) {
     let store_snap = {
         let mut guard = accounts.lock().expect("account store poisoned");
-        guard.set_account(app.sample_connected_account());
+        guard.set_account(app.sample_connected_account_at(clock.now()));
         if let Some(path) = accounts_path {
             let _ = guard.save_to_path(path);
         }

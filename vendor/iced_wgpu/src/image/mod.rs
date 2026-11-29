@@ -381,6 +381,7 @@ impl Layer {
 
         let bytes = bytemuck::bytes_of(&uniforms);
 
+        crate::bench::upload(); // Homeview: counted for `--bench`.
         belt.write_buffer(
             encoder,
             &self.uniforms,
@@ -476,6 +477,7 @@ impl Data {
         render_pass.set_bind_group(0, &self.constants, &[]);
         render_pass.set_vertex_buffer(0, self.instances.slice(..));
 
+        crate::bench::draw(); // Homeview: counted for `--bench`.
         render_pass.draw(0..6, 0..self.instance_count as u32);
     }
 }

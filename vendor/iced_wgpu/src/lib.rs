@@ -22,6 +22,7 @@
 )]
 #![cfg_attr(docsrs, feature(doc_auto_cfg))]
 #![allow(missing_docs)]
+pub mod bench;
 pub mod frame;
 pub mod layer;
 pub mod primitive;
@@ -136,7 +137,10 @@ impl Renderer {
         );
 
         self.prepare(engine, device, queue, format, encoder, viewport);
+        // Homeview: time the recording of the passes for `--bench`.
+        let started = bench::start();
         self.render(engine, encoder, frame, clear_color, viewport);
+        bench::finish(bench::Phase::Encode, started);
 
         self.triangle_storage.trim();
         self.text_storage.trim();
@@ -156,10 +160,14 @@ impl Renderer {
     ) {
         let scale_factor = viewport.scale_factor() as f32;
 
+        let started = bench::start();
         self.text_viewport.update(queue, viewport.physical_size());
+        bench::finish(bench::Phase::Text, started);
 
         for layer in self.layers.iter_mut() {
             if !layer.quads.is_empty() {
+                // Homeview: time each kind of preparation for `--bench`.
+                let started = bench::start();
                 engine.quad_pipeline.prepare(
                     device,
                     encoder,
@@ -168,9 +176,11 @@ impl Renderer {
                     viewport.projection(),
                     scale_factor,
                 );
+                bench::finish(bench::Phase::Quads, started);
             }
 
             if !layer.triangles.is_empty() {
+                let started = bench::start();
                 engine.triangle_pipeline.prepare(
                     device,
                     encoder,
@@ -180,9 +190,11 @@ impl Renderer {
                     Transformation::scale(scale_factor),
                     viewport.physical_size(),
                 );
+                bench::finish(bench::Phase::Meshes, started);
             }
 
             if !layer.primitives.is_empty() {
+                let started = bench::start();
                 for instance in &layer.primitives {
                     instance.primitive.prepare(
                         device,
@@ -193,10 +205,12 @@ impl Renderer {
                         viewport,
                     );
                 }
+                bench::finish(bench::Phase::Primitives, started);
             }
 
             #[cfg(any(feature = "svg", feature = "image"))]
             if !layer.images.is_empty() {
+                let started = bench::start();
                 engine.image_pipeline.prepare(
                     device,
                     encoder,
@@ -206,9 +220,11 @@ impl Renderer {
                     viewport.projection(),
                     scale_factor,
                 );
+                bench::finish(bench::Phase::Images, started);
             }
 
             if !layer.text.is_empty() {
+                let started = bench::start();
                 engine.text_pipeline.prepare(
                     device,
                     queue,
@@ -219,6 +235,7 @@ impl Renderer {
                     layer.bounds,
                     Transformation::scale(scale_factor),
                 );
+                bench::finish(bench::Phase::Text, started);
             }
         }
     }
@@ -233,6 +250,8 @@ impl Renderer {
     ) {
         use std::mem::ManuallyDrop;
 
+        // Homeview: count render passes for `--bench`.
+        bench::pass_named("iced first");
         let mut render_pass = ManuallyDrop::new(encoder.begin_render_pass(
             &wgpu::RenderPassDescriptor {
                 label: Some("iced_wgpu render pass"),
@@ -315,6 +334,7 @@ impl Renderer {
                     scale,
                 );
 
+                bench::pass_named("iced after meshes"); // Homeview
                 render_pass = ManuallyDrop::new(encoder.begin_render_pass(
                     &wgpu::RenderPassDescriptor {
                         label: Some("iced_wgpu render pass"),
@@ -352,6 +372,7 @@ impl Renderer {
                     }
                 }
 
+                bench::pass_named("iced after primitives"); // Homeview
                 render_pass = ManuallyDrop::new(encoder.begin_render_pass(
                     &wgpu::RenderPassDescriptor {
                         label: Some("iced_wgpu render pass"),

@@ -3,9 +3,10 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use homeview_core::accounts::AccountStore;
+use homeview_core::accounts::{AccountStore, IntegrationApp};
 use homeview_core::config::HomeviewConfig;
 use homeview_core::events::{EventBus, HomeCommand, HomeEvent};
+use homeview_core::pictures;
 use homeview_core::simulator::spawn_simulator;
 use tokio::sync::broadcast::error::TryRecvError;
 use tokio::sync::broadcast::Receiver;
@@ -34,6 +35,7 @@ async fn camera_frames_only_flow_while_previewing_and_never_flood() {
         Arc::new(Mutex::new(AccountStore::default())),
         None,
         "127.0.0.1".to_string(),
+        false,
     );
 
     // With no camera on screen, no frames are produced at all.
@@ -83,6 +85,7 @@ async fn a_resync_request_republishes_the_whole_state() {
         Arc::new(Mutex::new(AccountStore::default())),
         None,
         "127.0.0.1".to_string(),
+        false,
     );
     tokio::time::sleep(Duration::from_millis(100)).await;
     while events.try_recv().is_ok() {}
@@ -100,4 +103,97 @@ async fn a_resync_request_republishes_the_whole_state() {
         }
     }
     assert!(snapshot && doorbell && accounts);
+}
+
+/// Waits for the first event `pick` accepts.
+async fn first<T>(events: &mut Receiver<HomeEvent>, pick: impl Fn(HomeEvent) -> Option<T>) -> T {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match events.recv().await {
+                Ok(event) => {
+                    if let Some(found) = pick(event) {
+                        return found;
+                    }
+                }
+                Err(err) => panic!("event stream failed: {err}"),
+            }
+        }
+    })
+    .await
+    .expect("the event arrives promptly")
+}
+
+#[tokio::test]
+async fn a_picture_run_shows_the_same_time_code_and_camera_picture_and_stands_still() {
+    let (bus, commands) = EventBus::new();
+    let mut events = bus.subscribe();
+    spawn_simulator(
+        HomeviewConfig::default(),
+        bus.clone(),
+        commands,
+        Arc::new(Mutex::new(AccountStore::default())),
+        None,
+        pictures::LAN_IP.to_string(),
+        true,
+    );
+
+    let snapshot = first(&mut events, |event| match event {
+        HomeEvent::SnapshotReady(snapshot) => Some(snapshot),
+        _ => None,
+    })
+    .await;
+    assert_eq!(snapshot.climate.pi_sensor.updated_at, "14:10");
+
+    bus.send_command(HomeCommand::RefreshPairingQr {
+        app: IntegrationApp::PhilipsHue,
+    });
+    let session = first(&mut events, |event| match event {
+        HomeEvent::PairingSessionUpdated(session) => Some(session),
+        _ => None,
+    })
+    .await;
+    assert_eq!(session.code, pictures::PAIRING_CODE);
+    assert!(
+        session.pair_url.contains("192.168.1.42"),
+        "{}",
+        session.pair_url
+    );
+
+    bus.send_command(HomeCommand::TestDoorbell);
+    let rang = first(&mut events, |event| match event {
+        HomeEvent::DoorbellRang(alert) => Some(alert),
+        _ => None,
+    })
+    .await;
+    assert_eq!(rang.triggered_at, "14:10:00");
+
+    // With the doorbell up, camera pictures flow; every one is the same picture.
+    let camera = |event| match event {
+        HomeEvent::CameraFrame { camera_id, frame } if camera_id == rang.camera_id => Some(frame),
+        _ => None,
+    };
+    let one = first(&mut events, camera).await;
+    let two = first(&mut events, camera).await;
+    assert_eq!(one.data, two.data);
+
+    // Over more than a second nothing changes by itself: no countdown, no song moving on, no
+    // temperature drifting.
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    loop {
+        match events.try_recv() {
+            Ok(HomeEvent::CameraFrame { camera_id, frame }) => {
+                if camera_id == rang.camera_id {
+                    assert_eq!(frame.data, one.data);
+                }
+            }
+            Ok(
+                event @ (HomeEvent::DoorbellUpdated(_)
+                | HomeEvent::SonosUpdated(_)
+                | HomeEvent::ClimateUpdated(_)),
+            ) => panic!("the sample home changed by itself: {event:?}"),
+            Ok(_) => {}
+            Err(TryRecvError::Lagged(_)) => panic!("the event channel overflowed"),
+            Err(_) => break,
+        }
+    }
 }

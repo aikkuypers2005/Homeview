@@ -14,11 +14,12 @@ use homeview_core::events::{EventBus, HomeCommand, HomeEvent};
 use homeview_core::models::{
     DoorbellAlert, HomeStateSnapshot, HvacMode, RgbaFrame, TransportAction, TransportState,
 };
+use homeview_core::pictures::{self, WallClock};
 use homeview_core::prefs_store::PersistedPrefs;
 use homeview_core::qr_portal::{detect_lan_ipv4, DEFAULT_PORTAL_PORT};
 use homeview_core::secrets::Secrets;
 use homeview_core::setup::{FoundDevice, LinkStatus, SetupState};
-use homeview_core::simulator::{build_initial_snapshot, spawn_simulator};
+use homeview_core::simulator::{build_initial_snapshot_at, spawn_simulator};
 use homeview_core::weather::{build_simulated_weather, build_simulated_weather_at, SavedLocation};
 use homeview_hub::{spawn_live_hub, HubPaths};
 use homeview_i18n::tr;
@@ -31,7 +32,7 @@ mod script;
 mod setup;
 mod system;
 
-pub use script::ScriptKind;
+pub use script::{graphics_level, BenchPlan, ScriptKind};
 use setup::opens_something_else;
 pub use setup::{Page, Room, SetupAssistant, SetupMessage, SetupStep, TimeZone};
 pub use system::{SystemMessage, SystemUi};
@@ -247,14 +248,37 @@ pub enum Message {
 pub struct Toast {
     pub title: String,
     pub message: String,
+    /// On the animation clock, so a scripted picture run (on the hand clock) sees the banner's
+    /// time pass by its frames. On the real clock this is `Instant::now()`, as it always was.
     shown_at: Instant,
     /// Tapped away before its time was up.
     dismissed: bool,
 }
 
+impl Toast {
+    /// A banner that has just appeared.
+    fn new(title: String, message: String) -> Self {
+        Self {
+            title,
+            message,
+            shown_at: clock::instant(),
+            dismissed: false,
+        }
+    }
+}
+
+/// How long the banner has been showing, on the same clock as its `shown_at`.
+fn toast_age(toast: &Toast) -> Duration {
+    clock::instant().saturating_duration_since(toast.shown_at)
+}
+
 /// Command-line switches that change what the app shows.
 #[derive(Debug, Clone, Default)]
 pub struct RunFlags {
+    /// `--graphics full|balanced|reduced`: the graphics level for a screenshot, filmstrip or
+    /// benchmark run, so pictures and timings can be made at the Pi's level on a desktop.
+    /// Ignored without one of those: the real program uses the saved level.
+    pub graphics: Option<GraphicsLevel>,
     /// `--capture FILE`: save one picture of the real screen after a few seconds and exit.
     pub capture: Option<String>,
     /// `--demo`: show a sample home instead of connecting to real devices. Nothing is saved.
@@ -290,6 +314,9 @@ pub struct SmokeTestPlan {
     pub wanted_size: Option<iced::Size>,
     /// The frame by which the size must have arrived; after it the picture is taken anyway.
     pub size_deadline: u64,
+    /// The stage is ready and the hand clock has stopped: ticks left before the picture is
+    /// asked for.
+    pub freeze_left: Option<u32>,
 }
 
 pub struct HomeviewApp {
@@ -382,6 +409,9 @@ pub struct HomeviewApp {
     /// `--capture` has taken its picture.
     capture_taken: bool,
     smoke_test: SmokeTestPlan,
+    /// Where the times on screen come from: the real clock, or the fixed moment of a scripted
+    /// picture run.
+    wall: WallClock,
     /// The scripted run in progress, if one was asked for.
     script: Option<script::ScriptRun>,
     /// The sample home each screenshot stage starts from.
@@ -396,7 +426,20 @@ impl HomeviewApp {
     ) -> (Self, Task<Message>) {
         let (bus, cmd_rx) = EventBus::new();
         let bus_rx = Arc::new(Mutex::new(Some(bus.subscribe())));
-        let lan_ip = detect_lan_ipv4();
+        // Scripted picture runs (not the benchmark, which measures real time) must give the
+        // same pictures every time: they show a fixed time, address and pairing code, and the
+        // screenshot run moves its animations on a hand clock (the filmstrip sets its own).
+        let picture_run =
+            smoke_test.enabled || matches!(flags.script, Some(ScriptKind::Filmstrip(_)));
+        let wall = WallClock::for_run(picture_run);
+        if smoke_test.enabled {
+            clock::use_manual_from(clock::SCRIPT_START);
+        }
+        let lan_ip = if picture_run {
+            pictures::LAN_IP.to_string()
+        } else {
+            detect_lan_ipv4()
+        };
         let portal_port = DEFAULT_PORTAL_PORT;
 
         // Saved preferences win over the config file; the config only supplies first-run values.
@@ -437,6 +480,11 @@ impl HomeviewApp {
             }
         }
 
+        if scripted {
+            if let Some(level) = flags.graphics {
+                prefs.graphics = level;
+            }
+        }
         let graphics_in_force = crate::graphics::resolve(prefs.graphics);
         crate::graphics::apply(graphics_in_force);
 
@@ -454,9 +502,13 @@ impl HomeviewApp {
         let accounts_path = Path::new(AccountStore::DEFAULT_PATH);
         let initial_accounts = if demo {
             let mut sample = AccountStore::default();
-            sample.set_account(IntegrationApp::Spotify.sample_connected_account());
-            sample.set_account(IntegrationApp::Sonos.sample_connected_account());
-            sample.set_account(IntegrationApp::PhilipsHue.sample_connected_account());
+            for app in [
+                IntegrationApp::Spotify,
+                IntegrationApp::Sonos,
+                IntegrationApp::PhilipsHue,
+            ] {
+                sample.set_account(app.sample_connected_account_at(wall.now()));
+            }
             sample
         } else {
             AccountStore::load_or_seed(accounts_path, false)
@@ -464,7 +516,7 @@ impl HomeviewApp {
 
         let presets = SavedLocation::default_presets();
         let mut initial_snapshot = if demo {
-            let mut sample = build_initial_snapshot(&cfg);
+            let mut sample = build_initial_snapshot_at(&cfg, wall);
             for app in IntegrationApp::ALL {
                 if initial_accounts.is_connected(app) {
                     sample.links.insert(app, LinkStatus::Online);
@@ -476,7 +528,7 @@ impl HomeviewApp {
         };
         if scripted {
             initial_snapshot.weather =
-                build_simulated_weather_at(&presets[0], &presets, smoke_clock(14, 10));
+                build_simulated_weather_at(&presets[0], &presets, pictures::time_at(14, 10));
         }
         let album_art_handle = initial_snapshot
             .sonos
@@ -531,7 +583,15 @@ impl HomeviewApp {
         );
         let shared_accounts = Arc::new(Mutex::new(initial_accounts.clone()));
         if demo {
-            spawn_simulator(cfg, bus.clone(), cmd_rx, shared_accounts, None, lan_ip);
+            spawn_simulator(
+                cfg,
+                bus.clone(),
+                cmd_rx,
+                shared_accounts,
+                None,
+                lan_ip,
+                picture_run,
+            );
         } else {
             let paths = HubPaths {
                 accounts: Some(PathBuf::from(AccountStore::DEFAULT_PATH)),
@@ -617,6 +677,7 @@ impl HomeviewApp {
             frame_count: 0,
             capture_taken: false,
             smoke_test,
+            wall,
             smoke_base: None,
         };
 
@@ -668,7 +729,7 @@ impl HomeviewApp {
     fn toast_is_showing(&self) -> bool {
         self.toast
             .as_ref()
-            .is_some_and(|toast| !toast.dismissed && toast.shown_at.elapsed() < TOAST_VISIBLE)
+            .is_some_and(|toast| !toast.dismissed && toast_age(toast) < TOAST_VISIBLE)
     }
 
     /// How often the clock ticks. Nothing that moves depends on it: transitions, spinners
@@ -1573,6 +1634,9 @@ impl HomeviewApp {
             return iced::exit();
         };
         self.smoke_test.wait_until_frame = self.frame_count + 12;
+        // Everything that moves starts from the same moment in every run.
+        clock::set(smoke_stage_start(self.smoke_test.stage));
+        self.smoke_test.freeze_left = None;
 
         // Start every stage from the same sample home on a clean Home screen.
         let (base_snapshot, base_accounts, base_art) = self
@@ -1621,7 +1685,7 @@ impl HomeviewApp {
 
         // Fixed clock times keep the captures comparable between runs.
         let presets = SavedLocation::default_presets();
-        let at = smoke_clock;
+        let at = pictures::time_at;
         self.snapshot.weather = build_simulated_weather_at(&presets[0], &presets, at(14, 10));
         let set_weather = |app: &mut Self, idx: usize, hour: u32| {
             app.active_screen = ActiveScreen::Weather;
@@ -1645,7 +1709,7 @@ impl HomeviewApp {
         let connected = |app: &mut Self, integration: IntegrationApp| {
             if !app.accounts.is_connected(integration) {
                 app.accounts
-                    .set_account(integration.sample_connected_account());
+                    .set_account(integration.sample_connected_account_at(app.wall.now()));
             }
             app.snapshot.links.insert(integration, LinkStatus::Online);
             app.active_screen = ActiveScreen::Settings;
@@ -1685,16 +1749,14 @@ impl HomeviewApp {
             "home_not_set_up" => nothing_set_up(self),
             "home_toast" => {
                 self.snapshot.climate.thermostat_available = false;
-                self.toast = Some(Toast {
-                    title: tr("Light did not respond").into(),
-                    message: homeview_i18n::trf!(
+                self.toast = Some(Toast::new(
+                    tr("Light did not respond").into(),
+                    homeview_i18n::trf!(
                         "{name} could not be changed. {reason}",
                         name = "Kitchen Island",
                         reason = tr("The bulb did not answer.")
                     ),
-                    shown_at: Instant::now(),
-                    dismissed: false,
-                });
+                ));
             }
             "weather_day" => set_weather(self, 0, 14),
             "weather_rain" => set_weather(self, 3, 11),
@@ -1747,6 +1809,9 @@ impl HomeviewApp {
                 self.sys.wifi.networks.clear();
                 self.sys.wifi.address = None;
                 self.sys.wifi.ethernet = true;
+                // The Wi-Fi switch, on in the stage before, slides off; the picture shows it
+                // once it has come to rest, as the owner sees it after turning Wi-Fi off.
+                self.smoke_test.wait_until_frame = self.frame_count + 30;
             }
             "settings_wifi_on_a_computer" => {
                 settings(self, SettingsPane::WifiNetwork);
@@ -2054,6 +2119,31 @@ impl HomeviewApp {
             self.smoke_test.started = true;
             return self.enter_smoke_stage();
         }
+        // The picture has been asked for: the clock stays stopped until it has been written
+        // and the next stage sets it.
+        if self.smoke_test.wait_until_frame == u64::MAX {
+            return Task::none();
+        }
+        if let Some(left) = self.smoke_test.freeze_left {
+            if left > 0 {
+                self.smoke_test.freeze_left = Some(left - 1);
+                return Task::none();
+            }
+            self.smoke_test.freeze_left = None;
+            // One capture per stage: do not ask again while this one is being written.
+            self.smoke_test.wait_until_frame = u64::MAX;
+            let dir = self.smoke_test.output_dir.clone();
+            return match Self::SMOKE_STAGES.get(self.smoke_test.stage as usize) {
+                Some(name) => capture_window_png(format!("{dir}/{name}.png")),
+                None => Task::none(),
+            };
+        }
+        // The hand clock moves one frame per tick while the stage settles, so what moves has
+        // moved exactly as far in every run. It stands still while a new window size is
+        // awaited: how many ticks that takes differs from run to run.
+        if self.smoke_test.wanted_size.is_none() {
+            clock::advance(clock::FRAME);
+        }
         if self.frame_count < self.smoke_test.wait_until_frame {
             return Task::none();
         }
@@ -2080,13 +2170,9 @@ impl HomeviewApp {
             );
             self.smoke_test.wanted_size = None;
         }
-        // One capture per stage: do not ask again while this one is being written.
-        self.smoke_test.wait_until_frame = u64::MAX;
-        let dir = self.smoke_test.output_dir.clone();
-        match Self::SMOKE_STAGES.get(self.smoke_test.stage as usize) {
-            Some(name) => capture_window_png(format!("{dir}/{name}.png")),
-            None => Task::none(),
-        }
+        // Ready: stop the clock, and let frames be drawn at that moment before the picture.
+        self.smoke_test.freeze_left = Some(FREEZE_TICKS);
+        Task::none()
     }
 
     fn apply_home_event(&mut self, evt: HomeEvent) {
@@ -2174,6 +2260,14 @@ impl HomeviewApp {
                 self.snapshot.cameras = cameras;
             }
             HomeEvent::CameraFrame { camera_id, frame } => {
+                // In a picture run the cameras send the same picture over and over. Each new
+                // handle would be stored afresh in the image atlas, at a place that depends on
+                // how many had arrived, and that can shift a sampled point by one step; one
+                // picture per camera keeps the screen the same in every run.
+                if self.wall == WallClock::Pictures && self.camera_handles.contains_key(&camera_id)
+                {
+                    return;
+                }
                 self.camera_handles
                     .insert(camera_id, rgba_to_rounded_handle(&frame, 12.0));
             }
@@ -2247,12 +2341,7 @@ impl HomeviewApp {
             HomeEvent::System(event) => self.apply_system_event(event),
             HomeEvent::Notice { title, message } => {
                 self.backlight.record_activity();
-                self.toast = Some(Toast {
-                    title,
-                    message,
-                    shown_at: Instant::now(),
-                    dismissed: false,
-                });
+                self.toast = Some(Toast::new(title, message));
             }
         }
     }
@@ -2556,6 +2645,7 @@ impl HomeviewApp {
             self.weather_availability(),
             self.is_demo(),
             self.sys.badge(),
+            self.wall.now(),
             access,
         );
 
@@ -2633,11 +2723,16 @@ const BENCH_BEAT: Duration = Duration::from_millis(1400);
 const SIZE_DEADLINE_FRAMES: u64 = 240;
 const SIZE_SETTLE_FRAMES: u64 = 12;
 
-/// A fixed moment used for simulated weather in screenshot runs.
-fn smoke_clock(hour: u32, minute: u32) -> chrono::NaiveDateTime {
-    chrono::NaiveDate::from_ymd_opt(2026, 11, 18)
-        .and_then(|d| d.and_hms_opt(hour, minute, 0))
-        .expect("valid smoke-test time")
+/// Screenshot runs: how many ticks the hand clock stands still before the picture is asked for.
+/// The picture is of the frame drawn last, so at least one frame must have been drawn at the
+/// moment the clock stopped; frames come with every tick, and three leave room to spare.
+const FREEZE_TICKS: u32 = 3;
+
+/// Screenshot runs: the hand clock's time on entering a stage. Every stage starts at its own
+/// fixed time, whatever the stages before it took, and later than any of them reached, so
+/// nothing already moving is sent back in time.
+fn smoke_stage_start(stage: u8) -> f64 {
+    clock::SCRIPT_START + 60.0 * (f64::from(stage) + 1.0)
 }
 
 fn capture_window_png(path: String) -> Task<Message> {
