@@ -6,7 +6,8 @@
 //!
 //! - [`capture`]: copy part of the frame drawn so far into a picture;
 //! - [`blur`]: make a blurred, eighth-size copy of a picture;
-//! - [`composite`] and [`shadow`]: draw a picture (or a soft shadow) back onto the frame.
+//! - [`composite`]: draw a picture back onto the frame;
+//! - [`Pictures`]: draw several pictures and soft shadows onto the frame in one pass.
 //!
 //! Reading the frame needs the patched renderer in `vendor/iced_wgpu` and a graphics driver
 //! that allows it. [`available`] says whether it works here; callers must have a fallback.
@@ -15,12 +16,12 @@ pub mod material;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytemuck::{Pod, Zeroable};
 use iced::widget::shader::{wgpu, Primitive, Storage, Viewport};
-use iced::{Color, Rectangle, Renderer};
+use iced::{Color, Rectangle, Renderer, Vector};
 use iced_wgpu::frame::FrameSource;
 use iced_wgpu::primitive::Renderer as _;
 
@@ -29,6 +30,13 @@ use iced_wgpu::primitive::Renderer as _;
 const BLUR_HALVINGS: u32 = 3;
 /// Pictures and settings nobody has used for this long are thrown away.
 const UNUSED_AFTER: Duration = Duration::from_secs(8);
+/// How many large unused pictures are kept for reuse (two full screens is 18 MB).
+const MOST_SPARE: usize = 2;
+
+/// Whether a picture of `size` is large enough to keep for reuse: about half a screen or more.
+fn worth_keeping(size: (u32, u32)) -> bool {
+    u64::from(size.0) * u64::from(size.1) >= 1_000_000
+}
 
 /// True when the frame can be read, so snapshots, fades and blur work.
 pub fn available() -> bool {
@@ -98,31 +106,108 @@ pub fn composite(renderer: &mut Renderer, dest: Rectangle, slot: Slot, key: u64,
     renderer.draw_primitive(dest, Op::Composite { slot, key, look });
 }
 
-/// Draws a soft shadow around a rounded rectangle `rect`.
-pub fn shadow(
-    renderer: &mut Renderer,
-    rect: Rectangle,
-    corner_radius: f32,
-    spread: f32,
-    opacity: f32,
-    key: u64,
-) {
-    if opacity <= 0.0 || spread <= 0.0 {
-        return;
+/// One picture or shadow in a [`Pictures`] list.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Draw {
+    Picture {
+        dest: Rectangle,
+        slot: Slot,
+        look: Look,
+    },
+    Shadow {
+        rect: Rectangle,
+        corner_radius: f32,
+        spread: f32,
+        opacity: f32,
+    },
+}
+
+impl Draw {
+    /// The area the draw covers, which is also what it is clipped to.
+    fn bounds(&self) -> Rectangle {
+        match *self {
+            Draw::Picture { dest, .. } => dest,
+            Draw::Shadow { rect, spread, .. } => rect.expand(spread),
+        }
     }
-    renderer.draw_primitive(
-        rect.expand(spread),
-        Op::Shadow {
+
+    /// The picture the draw samples.
+    fn source(&self) -> u64 {
+        match *self {
+            Draw::Picture { slot, .. } => slot.0,
+            Draw::Shadow { .. } => BLANK,
+        }
+    }
+}
+
+/// Several pictures and soft shadows drawn onto the frame in a single render pass.
+///
+/// Each [`composite`] call costs a render pass of its own, and on a tile-based chip (the
+/// Raspberry Pi's) every pass reads and writes the whole frame however small the rectangle
+/// drawn in it. A moving card is four drawings a frame. Collected here, they are the same
+/// draws in the same order, with the same settings and clipping, in one pass, and their
+/// settings reach the chip in one upload (each upload is a job of its own on that chip too).
+#[derive(Debug)]
+pub struct Pictures {
+    key: u64,
+    draws: Vec<Draw>,
+}
+
+impl Pictures {
+    /// `key` names the list; it must differ between two lists drawn in one frame.
+    pub fn new(key: u64) -> Self {
+        Self {
+            key,
+            draws: Vec::new(),
+        }
+    }
+
+    /// Adds what [`composite`] would draw.
+    pub fn composite(&mut self, dest: Rectangle, slot: Slot, look: Look) {
+        if dest.width <= 0.0 || dest.height <= 0.0 || look.opacity <= 0.0 {
+            return;
+        }
+        self.draws.push(Draw::Picture { dest, slot, look });
+    }
+
+    /// Adds a soft shadow around the rounded rectangle `rect`.
+    pub fn shadow(&mut self, rect: Rectangle, corner_radius: f32, spread: f32, opacity: f32) {
+        if opacity <= 0.0 || spread <= 0.0 {
+            return;
+        }
+        self.draws.push(Draw::Shadow {
+            rect,
             corner_radius,
             spread,
             opacity,
-            key,
-        },
-    );
+        });
+    }
+
+    /// Draws everything collected, in order. `area` must be the bounds of the layer being
+    /// drawn into (the whole window for the stage), so each draw is clipped exactly as it
+    /// would have been on its own.
+    pub fn draw(self, renderer: &mut Renderer, area: Rectangle) {
+        if self.draws.is_empty() {
+            return;
+        }
+        renderer.draw_primitive(
+            area,
+            Op::Pictures {
+                key: self.key,
+                area,
+                draws: self.draws,
+            },
+        );
+    }
 }
 
 #[derive(Debug)]
 enum Op {
+    Pictures {
+        key: u64,
+        area: Rectangle,
+        draws: Vec<Draw>,
+    },
     Capture {
         slot: Slot,
         done: Option<Arc<AtomicBool>>,
@@ -135,12 +220,6 @@ enum Op {
         slot: Slot,
         key: u64,
         look: Look,
-    },
-    Shadow {
-        corner_radius: f32,
-        spread: f32,
-        opacity: f32,
-        key: u64,
     },
 }
 
@@ -184,6 +263,90 @@ impl Params {
     }
 }
 
+/// Distance between two draws' settings in one buffer, for a device that only allows offsets
+/// that are a multiple of `alignment`.
+fn list_stride(alignment: usize) -> usize {
+    let alignment = alignment.max(1);
+    std::mem::size_of::<Params>().div_ceil(alignment) * alignment
+}
+
+/// The settings of a list's draws laid out one per `stride` bytes, as the shader reads them.
+fn pack(params: &[Params], stride: usize) -> Vec<u8> {
+    let mut bytes = vec![0_u8; params.len() * stride];
+    for (slot, params) in bytes.chunks_exact_mut(stride).zip(params) {
+        slot[..std::mem::size_of::<Params>()].copy_from_slice(bytemuck::bytes_of(params));
+    }
+    bytes
+}
+
+/// `rect` in logical pixels, in physical pixels.
+fn to_physical(rect: Rectangle, scale: f32) -> Rectangle {
+    Rectangle {
+        x: rect.x * scale,
+        y: rect.y * scale,
+        width: rect.width * scale,
+        height: rect.height * scale,
+    }
+}
+
+/// The numbers for drawing a picture into `physical` (physical pixels) with `look`.
+fn composite_params(
+    physical: Rectangle,
+    frame_size: (u32, u32),
+    look: &Look,
+    scale: f32,
+) -> Params {
+    Params {
+        dest: to_clip(physical, frame_size),
+        src: look.crop,
+        shape: [
+            physical.width,
+            physical.height,
+            look.corner_radius.max(0.0) * scale,
+            look.opacity.clamp(0.0, 1.0),
+        ],
+        wash: [
+            look.wash.r,
+            look.wash.g,
+            look.wash.b,
+            look.wash_amount.clamp(0.0, 1.0),
+        ],
+        extra: [MODE_COPY, look.saturation, 0.0, 0.0],
+    }
+}
+
+/// The numbers for a soft shadow filling `physical`, which already includes the spread.
+fn shadow_params(
+    physical: Rectangle,
+    frame_size: (u32, u32),
+    corner_radius: f32,
+    spread: f32,
+    opacity: f32,
+    scale: f32,
+) -> Params {
+    Params {
+        dest: to_clip(physical, frame_size),
+        src: WHOLE_PICTURE,
+        shape: [
+            physical.width,
+            physical.height,
+            corner_radius * scale,
+            opacity.clamp(0.0, 1.0),
+        ],
+        // The shader reads the spread from the fourth number.
+        wash: [0.0, 0.0, 0.0, spread * scale],
+        extra: [MODE_SHADOW, 1.0, 0.0, 0.0],
+    }
+}
+
+/// Where a draw covering `physical` may touch a frame whose drawable part is `clip`: what
+/// the toolkit would have given that draw as its own clip. `None` when nothing is left.
+fn clip_within(physical: Rectangle, clip: &Rectangle<u32>) -> Option<Rectangle<u32>> {
+    physical
+        .intersection(&Rectangle::<f32>::from(*clip))
+        .and_then(Rectangle::snap)
+}
+
 /// Converts a rectangle in physical pixels to clip space for a target of `size`.
 fn to_clip(rect: Rectangle, size: (u32, u32)) -> [f32; 4] {
     let (w, h) = (size.0.max(1) as f32, size.1.max(1) as f32);
@@ -207,41 +370,71 @@ struct Picture {
 struct Setting {
     buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    /// What the buffer holds, so the same numbers are not uploaded again: on the Pi's chip
+    /// every upload is a job of its own.
+    params: Option<Params>,
     used: Instant,
 }
 
-/// Everything this module keeps on the graphics chip.
+/// The settings of every draw in one [`Pictures`] list, side by side in one buffer and
+/// uploaded together. Each draw finds its own at `index * stride`.
+struct List {
+    buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    /// How many draws the buffer has room for.
+    capacity: usize,
+    /// What the buffer holds.
+    bytes: Vec<u8>,
+    /// For each draw, the area it covers in physical pixels, which it is clipped to.
+    areas: Vec<Rectangle>,
+    used: Instant,
+}
+
+/// Everything this module keeps on the graphics chip, kept as it is in the renderer's
+/// storage (not behind a lock), so a draw can borrow from it for as long as a render pass
+/// lives.
 struct Gpu {
     format: wgpu::TextureFormat,
+    /// How a picture (or the frame) is bound for sampling. Made with exactly the entries of
+    /// the frame's own layout (`FrameSource::layout`), so the graphics library treats the two
+    /// as one and the frame binds wherever a picture does.
+    picture_layout: wgpu::BindGroupLayout,
+    /// The same filtering as the frame's sampler.
+    sampler: wgpu::Sampler,
     /// Overwrites the target. Used between pictures.
     replace: wgpu::RenderPipeline,
     /// Blends over the target. Used onto the frame.
     blend: wgpu::RenderPipeline,
+    /// The same as `blend`, reading its settings from a place in a [`List`].
+    blend_listed: wgpu::RenderPipeline,
     settings_layout: wgpu::BindGroupLayout,
+    list_layout: wgpu::BindGroupLayout,
+    /// Distance between two draws' settings in a [`List`]: the size of one, rounded up to
+    /// what the device allows as an offset.
+    list_stride: usize,
     pictures: HashMap<u64, Picture>,
+    /// Large pictures nobody uses any more, kept for the next picture of the same size: the
+    /// photograph of the whole screen behind a move is 9 MB, and making it anew for every
+    /// move after a pause costs time on the first, already heaviest, frame. Every picture is
+    /// cleared before it is drawn into, so nothing old shows through.
+    spare: Vec<Picture>,
     settings: HashMap<u64, Setting>,
+    lists: HashMap<u64, List>,
     last_cleanup: Instant,
 }
 
-/// Makes sure the shared state exists for `format`. False when it cannot be made yet.
-fn ensure_shared(
+/// Makes sure the state exists for `format`, and returns it with the size of the frame.
+/// `None` when it cannot be made yet (before the renderer has a frame for primitives).
+fn gpu_for<'a>(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
-    storage: &mut Storage,
-) -> bool {
-    let needs_new = match (storage.get::<Shared>(), storage.get::<FrameSource>()) {
-        (_, None) => return false,
-        (None, Some(_)) => true,
-        (Some(shared), Some(_)) => shared.0.lock().map(|g| g.format != format).unwrap_or(true),
-    };
-    if needs_new {
-        let Some(source) = storage.get::<FrameSource>() else {
-            return false;
-        };
-        let gpu = Gpu::new(device, format, source);
-        storage.store(Shared(Mutex::new(gpu)));
+    storage: &'a mut Storage,
+) -> Option<(&'a mut Gpu, (u32, u32))> {
+    let frame_size = storage.get::<FrameSource>()?.size;
+    if storage.get::<Gpu>().map(|gpu| gpu.format) != Some(format) {
+        storage.store(Gpu::new(device, format));
     }
-    true
+    Some((storage.get_mut::<Gpu>()?, frame_size))
 }
 
 /// For a background that is cheaper to draw small: gets ready to draw it at one `divisor`th
@@ -258,11 +451,10 @@ pub fn prepare_stretched(
     slot: Slot,
     divisor: u32,
 ) -> Option<(u32, u32)> {
-    if divisor <= 1 || !ensure_shared(device, format, storage) {
+    if divisor <= 1 {
         return None;
     }
-    let (shared, source) = (storage.get::<Shared>()?, storage.get::<FrameSource>()?);
-    let mut gpu = shared.0.lock().ok()?;
+    let (gpu, frame_size) = gpu_for(device, format, storage)?;
     let scale = viewport.scale_factor() as f32;
     let physical = Rectangle {
         x: bounds.x * scale,
@@ -271,13 +463,13 @@ pub fn prepare_stretched(
         height: bounds.height * scale,
     };
     let size = small_size(physical, divisor);
-    gpu.ensure_picture(device, source, slot.0, size);
+    gpu.ensure_picture(device, slot.0, size);
     gpu.set(
         device,
         queue,
         derived(slot.0, STRETCH_SETTING),
         Params {
-            dest: to_clip(physical, source.size),
+            dest: to_clip(physical, frame_size),
             ..Params::copy(WHOLE_PICTURE)
         },
     );
@@ -299,24 +491,23 @@ pub fn with_picture<R>(
     slot: Slot,
     draw: impl FnOnce(&wgpu::TextureView) -> R,
 ) -> Option<R> {
-    let gpu = storage.get::<Shared>()?.0.lock().ok()?;
+    let gpu = storage.get::<Gpu>()?;
     gpu.pictures.get(&slot.0).map(|picture| draw(&picture.view))
 }
 
-/// Stretches the picture in `slot` over the place given to [`prepare_stretched`].
-pub fn stretch(
-    storage: &Storage,
-    encoder: &mut wgpu::CommandEncoder,
-    target: &wgpu::TextureView,
+/// Stretches the picture in `slot` over the place given to [`prepare_stretched`], inside the
+/// frame's open render pass.
+pub fn stretch<'a>(
+    storage: &'a Storage,
+    render_pass: &mut wgpu::RenderPass<'a>,
     clip_bounds: &Rectangle<u32>,
     slot: Slot,
 ) {
-    let Some(Ok(gpu)) = storage.get::<Shared>().map(|shared| shared.0.lock()) else {
+    let Some(gpu) = storage.get::<Gpu>() else {
         return;
     };
-    gpu.draw_on_frame(
-        encoder,
-        target,
+    gpu.draw_in_pass(
+        render_pass,
         clip_bounds,
         slot.0,
         derived(slot.0, STRETCH_SETTING),
@@ -332,10 +523,39 @@ fn derived(base: u64, purpose: u64) -> u64 {
 const BLANK: u64 = u64::MAX;
 
 impl Gpu {
-    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, source: &FrameSource) -> Self {
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("homeview compositor shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/compositor.wgsl").into()),
+        });
+        // Exactly the entries of `FrameSource::layout` in vendor/iced_wgpu/src/frame.rs.
+        let picture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("homeview compositor picture layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        // The same settings as the frame's sampler.
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("homeview compositor sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..wgpu::SamplerDescriptor::default()
         });
         let settings_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("homeview compositor settings layout"),
@@ -352,13 +572,31 @@ impl Gpu {
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("homeview compositor pipeline layout"),
-            bind_group_layouts: &[&source.layout, &settings_layout],
+            bind_group_layouts: &[&picture_layout, &settings_layout],
             push_constant_ranges: &[],
         });
-        let pipeline = |label, blend| {
+        let list_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("homeview compositor list layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<Params>() as u64),
+                },
+                count: None,
+            }],
+        });
+        let list_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("homeview compositor list pipeline layout"),
+            bind_group_layouts: &[&picture_layout, &list_layout],
+            push_constant_ranges: &[],
+        });
+        let pipeline = |label, layout: &wgpu::PipelineLayout, blend| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
-                layout: Some(&layout),
+                layout: Some(layout),
                 vertex: wgpu::VertexState {
                     module: &shader,
                     entry_point: "vs_main",
@@ -379,34 +617,54 @@ impl Gpu {
                 multiview: None,
             })
         };
+        let alignment = device.limits().min_uniform_buffer_offset_alignment as usize;
         Self {
             format,
-            replace: pipeline("homeview compositor replace", wgpu::BlendState::REPLACE),
+            picture_layout,
+            sampler,
+            replace: pipeline(
+                "homeview compositor replace",
+                &layout,
+                wgpu::BlendState::REPLACE,
+            ),
             blend: pipeline(
                 "homeview compositor blend",
+                &layout,
+                wgpu::BlendState::ALPHA_BLENDING,
+            ),
+            blend_listed: pipeline(
+                "homeview compositor blend listed",
+                &list_pipeline_layout,
                 wgpu::BlendState::ALPHA_BLENDING,
             ),
             settings_layout,
+            list_layout,
+            list_stride: list_stride(alignment),
             pictures: HashMap::new(),
+            spare: Vec::new(),
             settings: HashMap::new(),
+            lists: HashMap::new(),
             last_cleanup: Instant::now(),
         }
     }
 
     /// Makes sure the picture `key` exists with `size`, creating or replacing it if not.
-    fn ensure_picture(
-        &mut self,
-        device: &wgpu::Device,
-        source: &FrameSource,
-        key: u64,
-        size: (u32, u32),
-    ) {
+    fn ensure_picture(&mut self, device: &wgpu::Device, key: u64, size: (u32, u32)) {
         let size = (size.0.max(1), size.1.max(1));
         if let Some(picture) = self.pictures.get_mut(&key) {
             if picture.size == size {
                 picture.used = Instant::now();
                 return;
             }
+        }
+        if let Some(old) = self.pictures.remove(&key) {
+            self.keep_spare(old);
+        }
+        if let Some(index) = self.spare.iter().position(|p| p.size == size) {
+            let mut picture = self.spare.swap_remove(index);
+            picture.used = Instant::now();
+            self.pictures.insert(key, picture);
+            return;
         }
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("homeview compositor picture"),
@@ -425,7 +683,7 @@ impl Gpu {
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("homeview compositor picture"),
-            layout: &source.layout,
+            layout: &self.picture_layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -433,7 +691,7 @@ impl Gpu {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&source.sampler),
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
                 },
             ],
         });
@@ -447,6 +705,18 @@ impl Gpu {
                 _texture: texture,
             },
         );
+    }
+
+    /// Keeps a picture nobody uses for a later one of the same size, if it is large enough
+    /// to be worth it; the oldest spare goes when there are too many.
+    fn keep_spare(&mut self, picture: Picture) {
+        if !worth_keeping(picture.size) {
+            return;
+        }
+        self.spare.push(picture);
+        if self.spare.len() > MOST_SPARE {
+            self.spare.remove(0);
+        }
     }
 
     /// Stores the numbers for one draw under `key`.
@@ -470,12 +740,82 @@ impl Gpu {
             Setting {
                 buffer,
                 bind_group,
+                params: None,
                 used: Instant::now(),
             }
         });
         setting.used = Instant::now();
-        iced_wgpu::bench::upload(); // Counted for `--bench`; does nothing otherwise.
-        queue.write_buffer(&setting.buffer, 0, bytemuck::bytes_of(&params));
+        let unchanged = setting
+            .params
+            .is_some_and(|old| bytemuck::bytes_of(&old) == bytemuck::bytes_of(&params));
+        if !unchanged {
+            iced_wgpu::bench::upload(); // Counted for `--bench`; does nothing otherwise.
+            queue.write_buffer(&setting.buffer, 0, bytemuck::bytes_of(&params));
+            setting.params = Some(params);
+        }
+    }
+
+    /// Stores the numbers for every draw of the list `key`, in one upload, and the area
+    /// each draw is clipped to. Nothing is uploaded when the numbers are the same as last
+    /// time.
+    fn set_list(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        key: u64,
+        params: &[Params],
+        areas: Vec<Rectangle>,
+    ) {
+        let stride = self.list_stride;
+        let bytes = pack(params, stride);
+        let fits = self
+            .lists
+            .get(&key)
+            .is_some_and(|list| list.capacity >= params.len());
+        if !fits {
+            // Room for a few more than needed, so a list that grows by one draw does not
+            // make a new buffer.
+            let capacity = params.len().max(4).next_power_of_two();
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("homeview compositor list"),
+                size: (capacity * stride) as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("homeview compositor list"),
+                layout: &self.list_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &buffer,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(std::mem::size_of::<Params>() as u64),
+                    }),
+                }],
+            });
+            self.lists.insert(
+                key,
+                List {
+                    buffer,
+                    bind_group,
+                    capacity,
+                    bytes: Vec::new(),
+                    areas: Vec::new(),
+                    used: Instant::now(),
+                },
+            );
+        }
+        let Some(list) = self.lists.get_mut(&key) else {
+            return;
+        };
+        list.used = Instant::now();
+        list.areas = areas;
+        if list.bytes != bytes {
+            iced_wgpu::bench::upload(); // Counted for `--bench`; does nothing otherwise.
+            queue.write_buffer(&list.buffer, 0, &bytes);
+            list.bytes = bytes;
+        }
     }
 
     fn cleanup(&mut self) {
@@ -484,10 +824,21 @@ impl Gpu {
             return;
         }
         self.last_cleanup = now;
-        self.pictures
-            .retain(|key, p| *key == BLANK || now.duration_since(p.used) < UNUSED_AFTER);
+        let unused: Vec<u64> = self
+            .pictures
+            .iter()
+            .filter(|(key, p)| **key != BLANK && now.duration_since(p.used) >= UNUSED_AFTER)
+            .map(|(key, _)| *key)
+            .collect();
+        for key in unused {
+            if let Some(picture) = self.pictures.remove(&key) {
+                self.keep_spare(picture);
+            }
+        }
         self.settings
             .retain(|_, s| now.duration_since(s.used) < UNUSED_AFTER);
+        self.lists
+            .retain(|_, l| now.duration_since(l.used) < UNUSED_AFTER);
     }
 
     /// Draws `source` over the whole of picture `target` using the settings under `setting`.
@@ -526,11 +877,12 @@ impl Gpu {
         pass.draw(0..6, 0..1);
     }
 
-    /// Draws picture `source` onto the frame using the settings under `setting`.
-    fn draw_on_frame(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        frame: &wgpu::TextureView,
+    /// Draws picture `source` onto the frame using the settings under `setting`, inside the
+    /// frame's open render pass. A pass of its own would load and store the whole frame on
+    /// a tile-based chip; the draw itself is the same.
+    fn draw_in_pass<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
         clip: &Rectangle<u32>,
         source: u64,
         setting: u64,
@@ -543,33 +895,52 @@ impl Gpu {
         if clip.width == 0 || clip.height == 0 {
             return;
         }
-        // Counted for `--bench`; does nothing otherwise. One pass, one draw.
-        iced_wgpu::bench::pass_named("compositor onto frame");
+        // Counted for `--bench`; does nothing otherwise.
         iced_wgpu::bench::draw();
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("homeview compositor frame pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: frame,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-        });
         pass.set_scissor_rect(clip.x, clip.y, clip.width, clip.height);
         pass.set_pipeline(&self.blend);
         pass.set_bind_group(0, &source.bind_group, &[]);
         pass.set_bind_group(1, &setting.bind_group, &[]);
         pass.draw(0..6, 0..1);
     }
-}
 
-/// The shared state, kept in the renderer's storage.
-struct Shared(Mutex<Gpu>);
+    /// Draws a [`Pictures`] list inside the frame's open render pass. Every draw is exactly
+    /// what [`Gpu::draw_in_pass`] would do for it on its own: same blending, settings and
+    /// clip, skipped in the same cases.
+    fn draw_pictures<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        clip: &Rectangle<u32>,
+        key: u64,
+        draws: &[Draw],
+    ) {
+        let Some(list) = self.lists.get(&key) else {
+            return;
+        };
+        let mut pipeline_set = false;
+        for (index, (draw, area)) in draws.iter().zip(&list.areas).enumerate() {
+            let Some(source) = self.pictures.get(&draw.source()) else {
+                continue;
+            };
+            let Some(scissor) = clip_within(*area, clip) else {
+                continue;
+            };
+            let Ok(offset) = u32::try_from(index * self.list_stride) else {
+                continue;
+            };
+            if !pipeline_set {
+                pass.set_pipeline(&self.blend_listed);
+                pipeline_set = true;
+            }
+            // Counted for `--bench`; does nothing otherwise.
+            iced_wgpu::bench::draw();
+            pass.set_scissor_rect(scissor.x, scissor.y, scissor.width, scissor.height);
+            pass.set_bind_group(0, &source.bind_group, &[]);
+            pass.set_bind_group(1, &list.bind_group, &[offset]);
+            pass.draw(0..6, 0..1);
+        }
+    }
+}
 
 // Purposes for `derived`: the settings and helper pictures that belong to one named picture.
 const CAPTURE_SETTING: u64 = 1;
@@ -589,21 +960,13 @@ impl Primitive for Op {
         bounds: &Rectangle,
         viewport: &Viewport,
     ) {
-        if !ensure_shared(device, format, storage) {
-            return;
-        }
-        let (Some(shared), Some(source)) = (storage.get::<Shared>(), storage.get::<FrameSource>())
-        else {
-            return;
-        };
-        let Ok(mut gpu) = shared.0.lock() else {
+        let Some((gpu, frame_size)) = gpu_for(device, format, storage) else {
             return;
         };
         gpu.cleanup();
-        gpu.ensure_picture(device, source, BLANK, (1, 1));
+        gpu.ensure_picture(device, BLANK, (1, 1));
 
         let scale = viewport.scale_factor() as f32;
-        let frame_size = source.size;
         let physical = Rectangle {
             x: bounds.x * scale,
             y: bounds.y * scale,
@@ -616,7 +979,7 @@ impl Primitive for Op {
                 let Some(region) = physical.snap() else {
                     return;
                 };
-                gpu.ensure_picture(device, source, slot.0, (region.width, region.height));
+                gpu.ensure_picture(device, slot.0, (region.width, region.height));
                 let (w, h) = (frame_size.0.max(1) as f32, frame_size.1.max(1) as f32);
                 let src = [
                     region.x as f32 / w,
@@ -643,7 +1006,7 @@ impl Primitive for Op {
                     } else {
                         derived(to.0, BLUR_STEP + u64::from(step))
                     };
-                    gpu.ensure_picture(device, source, key, size);
+                    gpu.ensure_picture(device, key, size);
                     gpu.set(
                         device,
                         queue,
@@ -651,7 +1014,7 @@ impl Primitive for Op {
                         Params::copy(WHOLE_PICTURE),
                     );
                 }
-                gpu.ensure_picture(device, source, derived(to.0, BLUR_ACROSS), size);
+                gpu.ensure_picture(device, derived(to.0, BLUR_ACROSS), size);
                 let texel = [1.0 / size.0 as f32, 1.0 / size.1 as f32];
                 gpu.set(
                     device,
@@ -670,45 +1033,40 @@ impl Primitive for Op {
                 if let Some(picture) = gpu.pictures.get_mut(&slot.0) {
                     picture.used = Instant::now();
                 }
-                let params = Params {
-                    dest: to_clip(physical, frame_size),
-                    src: look.crop,
-                    shape: [
-                        physical.width,
-                        physical.height,
-                        look.corner_radius.max(0.0) * scale,
-                        look.opacity.clamp(0.0, 1.0),
-                    ],
-                    wash: [
-                        look.wash.r,
-                        look.wash.g,
-                        look.wash.b,
-                        look.wash_amount.clamp(0.0, 1.0),
-                    ],
-                    extra: [MODE_COPY, look.saturation, 0.0, 0.0],
-                };
+                let params = composite_params(physical, frame_size, look, scale);
                 gpu.set(device, queue, *key, params);
             }
-            Op::Shadow {
-                corner_radius,
-                spread,
-                opacity,
-                key,
-            } => {
-                let params = Params {
-                    dest: to_clip(physical, frame_size),
-                    src: WHOLE_PICTURE,
-                    shape: [
-                        physical.width,
-                        physical.height,
-                        corner_radius * scale,
-                        opacity.clamp(0.0, 1.0),
-                    ],
-                    // The shader reads the spread from the fourth number.
-                    wash: [0.0, 0.0, 0.0, spread * scale],
-                    extra: [MODE_SHADOW, 1.0, 0.0, 0.0],
-                };
-                gpu.set(device, queue, *key, params);
+            Op::Pictures { key, area, draws } => {
+                // The layer may have moved the whole list; each draw moves with it.
+                let shift = Vector::new(bounds.x - area.x, bounds.y - area.y);
+                let mut params = Vec::with_capacity(draws.len());
+                let mut areas = Vec::with_capacity(draws.len());
+                for draw in draws {
+                    let physical = to_physical(draw.bounds() + shift, scale);
+                    params.push(match draw {
+                        Draw::Picture { slot, look, .. } => {
+                            if let Some(picture) = gpu.pictures.get_mut(&slot.0) {
+                                picture.used = Instant::now();
+                            }
+                            composite_params(physical, frame_size, look, scale)
+                        }
+                        Draw::Shadow {
+                            corner_radius,
+                            spread,
+                            opacity,
+                            ..
+                        } => shadow_params(
+                            physical,
+                            frame_size,
+                            *corner_radius,
+                            *spread,
+                            *opacity,
+                            scale,
+                        ),
+                    });
+                    areas.push(physical);
+                }
+                gpu.set_list(device, queue, *key, &params, areas);
             }
         }
     }
@@ -717,14 +1075,10 @@ impl Primitive for Op {
         &self,
         encoder: &mut wgpu::CommandEncoder,
         storage: &Storage,
-        target: &wgpu::TextureView,
-        clip_bounds: &Rectangle<u32>,
+        _target: &wgpu::TextureView,
+        _clip_bounds: &Rectangle<u32>,
     ) {
-        let (Some(shared), Some(source)) = (storage.get::<Shared>(), storage.get::<FrameSource>())
-        else {
-            return;
-        };
-        let Ok(gpu) = shared.0.lock() else {
+        let (Some(gpu), Some(source)) = (storage.get::<Gpu>(), storage.get::<FrameSource>()) else {
             return;
         };
         match self {
@@ -764,12 +1118,35 @@ impl Primitive for Op {
                     gpu.fill_picture(encoder, to.0, &input.bind_group, derived(to.0, BLUR_DOWN));
                 }
             }
+            Op::Composite { .. } | Op::Pictures { .. } => {
+                // Drawn inside the frame's pass by `draw`.
+            }
+        }
+    }
+
+    fn draws_in_pass(&self) -> bool {
+        // These only sample our own pictures, never the frame, so they can go into the
+        // frame's open pass; captures read the frame and blurs fill pictures of their own.
+        matches!(self, Op::Composite { .. } | Op::Pictures { .. })
+    }
+
+    fn draw<'a>(
+        &self,
+        storage: &'a Storage,
+        render_pass: &mut wgpu::RenderPass<'a>,
+        clip_bounds: &Rectangle<u32>,
+    ) {
+        let Some(gpu) = storage.get::<Gpu>() else {
+            return;
+        };
+        match self {
             Op::Composite { slot, key, .. } => {
-                gpu.draw_on_frame(encoder, target, clip_bounds, slot.0, *key);
+                gpu.draw_in_pass(render_pass, clip_bounds, slot.0, *key);
             }
-            Op::Shadow { key, .. } => {
-                gpu.draw_on_frame(encoder, target, clip_bounds, BLANK, *key);
+            Op::Pictures { key, draws, .. } => {
+                gpu.draw_pictures(render_pass, clip_bounds, *key, draws);
             }
+            Op::Capture { .. } | Op::Blur { .. } => {}
         }
     }
 }
@@ -825,5 +1202,90 @@ mod tests {
             );
         }
         assert!(!seen.contains(&base));
+    }
+
+    #[test]
+    fn a_pictures_list_keeps_the_order_and_skips_what_a_single_call_would_skip() {
+        let window = Rectangle::new((0.0, 0.0).into(), (1920.0, 1200.0).into());
+        let card = Rectangle::new((400.0, 200.0).into(), (1100.0, 800.0).into());
+        let mut pictures = Pictures::new(7);
+        pictures.composite(window, Slot(1), Look::default());
+        pictures.composite(
+            window,
+            Slot(1),
+            Look {
+                opacity: 0.0,
+                ..Look::default()
+            },
+        );
+        pictures.shadow(card, 24.0, 40.0, 0.3);
+        pictures.shadow(card, 24.0, 40.0, 0.0);
+        pictures.shadow(card, 24.0, 0.0, 0.3);
+        pictures.composite(
+            Rectangle::new((5.0, 5.0).into(), (0.0, 10.0).into()),
+            Slot(2),
+            Look::default(),
+        );
+        pictures.composite(card, Slot(3), Look::default());
+        let sources: Vec<u64> = pictures.draws.iter().map(Draw::source).collect();
+        assert_eq!(sources, vec![1, BLANK, 3]);
+        assert_eq!(pictures.draws[1].bounds(), card.expand(40.0));
+    }
+
+    #[test]
+    fn only_large_unused_pictures_are_kept_for_reuse() {
+        assert!(
+            worth_keeping((1920, 1200)),
+            "the whole screen behind a move"
+        );
+        assert!(worth_keeping((1100, 920)), "a large card");
+        assert!(!worth_keeping((480, 300)), "the glow, drawn small");
+        assert!(!worth_keeping((240, 150)), "a blur step");
+    }
+
+    #[test]
+    fn each_draw_of_a_list_finds_its_own_settings_at_its_offset() {
+        // A desktop card allows offsets every 256 bytes, some chips every 16 or 64.
+        assert_eq!(list_stride(256), 256);
+        assert_eq!(list_stride(64), 128);
+        assert_eq!(list_stride(16), std::mem::size_of::<Params>());
+        assert_eq!(list_stride(0), std::mem::size_of::<Params>());
+
+        let first = Params::copy([0.0, 0.0, 1.0, 1.0]);
+        let second = Params::blur([0.25, 0.0]);
+        let stride = list_stride(256);
+        let bytes = pack(&[first, second], stride);
+        let size = std::mem::size_of::<Params>();
+        assert_eq!(bytes.len(), 2 * stride);
+        assert_eq!(&bytes[..size], bytemuck::bytes_of(&first));
+        assert_eq!(&bytes[stride..stride + size], bytemuck::bytes_of(&second));
+        assert!(bytes[size..stride].iter().all(|&b| b == 0));
+        // The same numbers pack to the same bytes, which is what lets an unchanged list skip
+        // its upload.
+        assert_eq!(bytes, pack(&[first, second], stride));
+    }
+
+    #[test]
+    fn a_draw_in_a_list_is_clipped_exactly_as_the_toolkit_clips_it_alone() {
+        use iced::Transformation;
+        let scale = 1.25_f32;
+        let frame = (2400_u32, 1500_u32);
+        let layer = Rectangle::<f32>::from(Rectangle::<u32>::with_size(frame.into()));
+        let clip = layer.snap().expect("the frame is not empty");
+        for rect in [
+            Rectangle::new((400.3, 200.7).into(), (1100.2, 800.9).into()),
+            Rectangle::new((-30.5, 1100.25).into(), (300.0, 400.0).into()),
+            Rectangle::new((1900.0, -12.0).into(), (64.4, 64.4).into()),
+            Rectangle::new((3000.0, 10.0).into(), (10.0, 10.0).into()),
+        ] {
+            let alone = (rect * Transformation::scale(scale))
+                .intersection(&layer)
+                .and_then(Rectangle::snap);
+            assert_eq!(
+                clip_within(to_physical(rect, scale), &clip),
+                alone,
+                "{rect:?}"
+            );
+        }
     }
 }
