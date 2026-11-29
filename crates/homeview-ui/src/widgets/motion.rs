@@ -19,6 +19,27 @@ use crate::motion::{clock, tuning};
 /// a spinner or equaliser bars and leaves half the frames free.
 const TICK: Duration = Duration::from_millis(33);
 
+/// One 60 Hz frame: when the next stepped press size is this close, ask for `NextFrame`
+/// directly so it aligns cleanly with VSync.
+const ONE_FRAME: Duration = Duration::from_millis(16);
+
+/// Resolution used to look ahead along a press/release spring for the next stepped size change.
+const PROBE_STEP_SECS: f64 = 1.0 / 240.0;
+
+/// Maximum lookahead window when searching for the next stepped size change.
+const MAX_PROBE_STEPS: usize = 480;
+
+/// Half of one stepped scale increment (`0.00375` at 6 steps to `0.955`): any spring value
+/// strictly within this band around its destination rounds to the destination's step.
+const HALF_PRESS_STEP: f32 = (1.0 - tuning::PRESSED_SCALE) / tuning::PRESS_STEPS * 0.5;
+
+/// Energy-bound settle thresholds for `PRESS` (`w = 28.6 rad/s`) and `RELEASE` (`w = 18.0 rad/s`):
+/// once `|x| < SETTLE_DISTANCE` and `|v| < SETTLE_SPEED`, the oscillator energy bound
+/// `sqrt(x^2 + (v / w)^2) < 0.00342 < HALF_PRESS_STEP` guarantees the spring can never leave
+/// its destination's stepped size again.
+const SETTLE_DISTANCE: f32 = HALF_PRESS_STEP * 0.7;
+const SETTLE_SPEED: f32 = HALF_PRESS_STEP * 0.7 * 15.0;
+
 /// Makes `content` shrink slightly while it is pressed and spring back on release.
 /// With `enabled` false (Reduce Motion) the content is returned unchanged.
 pub fn pressable<'a, Message: 'a>(
@@ -68,6 +89,10 @@ struct PressState {
 
 impl PressState {
     fn set_pressed(&mut self, pressed: bool) -> bool {
+        self.set_pressed_at(pressed, clock::now())
+    }
+
+    fn set_pressed_at(&mut self, pressed: bool, now: f64) -> bool {
         if self.pressed == pressed {
             return false;
         }
@@ -77,8 +102,35 @@ impl PressState {
         } else {
             (1.0, tuning::RELEASE)
         };
-        self.scale.go(target, spring, clock::now());
+        self.scale.go(target, spring, now);
         true
+    }
+
+    /// How long until `drawn_scale` will actually change to a different stepped size, or `None`
+    /// once the spring can no longer leave its destination's drawn step (snapping `scale` to rest
+    /// so later frames stop requesting redraws).
+    fn next_redraw_after(&mut self, now: f64) -> Option<Duration> {
+        if self.scale.at_rest() {
+            return None;
+        }
+        let current = drawn_scale(self.scale.value(now));
+        let dest_scale = drawn_scale(self.scale.destination());
+        for step in 1..=MAX_PROBE_STEPS {
+            let dt = step as f64 * PROBE_STEP_SECS;
+            let future = now + dt;
+            if drawn_scale(self.scale.value(future)) != current {
+                return Some(Duration::from_secs_f64(dt));
+            }
+            if current == dest_scale
+                && self
+                    .scale
+                    .has_settled(future, SETTLE_DISTANCE, SETTLE_SPEED)
+            {
+                self.scale.jump(self.scale.destination());
+                return None;
+            }
+        }
+        Some(ONE_FRAME)
     }
 }
 
@@ -87,6 +139,16 @@ impl PressState {
 fn stepped(scale: f32) -> f32 {
     let step = (1.0 - tuning::PRESSED_SCALE) / tuning::PRESS_STEPS;
     1.0 - ((1.0 - scale) / step).round() * step
+}
+
+/// The effective scale passed to the renderer (`>= 1.0` draws unscaled at `1.0`).
+fn drawn_scale(scale: f32) -> f32 {
+    let s = stepped(scale);
+    if s >= 1.0 {
+        1.0
+    } else {
+        s
+    }
 }
 
 impl<Message> Widget<Message, Theme, Renderer> for Motion<'_, Message> {
@@ -171,8 +233,17 @@ impl<Message> Widget<Message, Theme, Renderer> for Motion<'_, Message> {
                 | Event::Touch(touch::Event::FingerLost { .. }) => state.set_pressed(false),
                 _ => false,
             };
-            if changed || (redrawn_at.is_some() && state.scale.is_moving(clock::now())) {
+            if changed {
                 shell.request_redraw(window::RedrawRequest::NextFrame);
+            } else if let Some(at) = redrawn_at {
+                if let Some(delay) = state.next_redraw_after(clock::now()) {
+                    let request = if delay <= ONE_FRAME {
+                        window::RedrawRequest::NextFrame
+                    } else {
+                        window::RedrawRequest::At(at + delay)
+                    };
+                    shell.request_redraw(request);
+                }
             }
         }
         if self.tick {
@@ -221,7 +292,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Motion<'_, Message> {
         viewport: &Rectangle,
     ) {
         let scale = if self.press {
-            stepped(
+            drawn_scale(
                 tree.state
                     .downcast_ref::<PressState>()
                     .scale
@@ -297,5 +368,120 @@ mod tests {
         assert_eq!(state.scale.destination(), tuning::PRESSED_SCALE);
         assert!(state.set_pressed(false));
         assert_eq!(state.scale.destination(), 1.0);
+    }
+
+    #[test]
+    fn press_and_release_match_untrimmed_stepped_trajectory_and_stop_once_settled() {
+        // Full press (1.0 -> PRESSED_SCALE), then full release (PRESSED_SCALE -> 1.0).
+        for (start, target, spring) in [
+            (1.0, tuning::PRESSED_SCALE, tuning::PRESS),
+            (tuning::PRESSED_SCALE, 1.0, tuning::RELEASE),
+        ] {
+            let mut baseline = Animated::resting(start, spring);
+            baseline.go(target, spring, 0.0);
+
+            let mut trimmed = PressState {
+                pressed: target < 1.0,
+                scale: Animated::resting(start, spring),
+            };
+            trimmed.scale.go(target, spring, 0.0);
+
+            let mut baseline_stopped_at = None;
+            let mut trimmed_stopped_at = None;
+            let mut baseline_redraws = 0usize;
+            let mut trimmed_redraws = 0usize;
+            let mut next_trimmed_wake = 0.0_f64;
+
+            for ms in 0..=500 {
+                let t = ms as f64 / 1000.0;
+                // Sample every millisecond: the drawn stepped scale must match identically.
+                assert_eq!(
+                    drawn_scale(trimmed.scale.value(t)),
+                    drawn_scale(baseline.value(t)),
+                    "stepped scale diverged at t={t:.3}s (start={start}, target={target})"
+                );
+
+                // Simulate 60 Hz redraw checks (every ~16 ms).
+                if ms % 16 == 0 {
+                    if baseline.is_moving(t) {
+                        baseline_redraws += 1;
+                    } else if baseline_stopped_at.is_none() {
+                        baseline_stopped_at = Some(t);
+                    }
+                    if trimmed_stopped_at.is_none() && t + 1e-9 >= next_trimmed_wake {
+                        match trimmed.next_redraw_after(t) {
+                            Some(delay) => {
+                                trimmed_redraws += 1;
+                                next_trimmed_wake = t + delay.as_secs_f64();
+                            }
+                            None => trimmed_stopped_at = Some(t),
+                        }
+                    }
+                }
+            }
+
+            let trimmed_end = trimmed_stopped_at.expect("trimmed spring must settle");
+            let baseline_end = baseline_stopped_at.expect("baseline spring must settle");
+            assert!(
+                trimmed_end < baseline_end,
+                "trimmed ({trimmed_end:.3}s) should stop before baseline ({baseline_end:.3}s)"
+            );
+            assert!(
+                trimmed_redraws < baseline_redraws,
+                "trimmed redraws ({trimmed_redraws}) should be fewer than baseline ({baseline_redraws})"
+            );
+            assert!(trimmed.scale.at_rest());
+            assert_eq!(drawn_scale(trimmed.scale.value(1.0)), drawn_scale(target));
+        }
+    }
+
+    #[test]
+    fn mid_flight_tap_release_preserves_exact_stepped_trajectory() {
+        let mut baseline = Animated::resting(1.0, tuning::PRESS);
+        baseline.go(tuning::PRESSED_SCALE, tuning::PRESS, 0.0);
+
+        let mut trimmed = PressState {
+            pressed: false,
+            scale: Animated::resting(1.0, tuning::PRESS),
+        };
+        assert!(trimmed.set_pressed_at(true, 0.0));
+
+        // Finger lifts after 60 ms while still shrinking downward.
+        let lift_at = 0.060;
+        let mut next_wake = 0.0_f64;
+        for ms in 0..60 {
+            let t = ms as f64 / 1000.0;
+            assert_eq!(
+                drawn_scale(trimmed.scale.value(t)),
+                drawn_scale(baseline.value(t))
+            );
+            if ms % 16 == 0 && t + 1e-9 >= next_wake {
+                if let Some(delay) = trimmed.next_redraw_after(t) {
+                    next_wake = t + delay.as_secs_f64();
+                }
+            }
+        }
+
+        baseline.go(1.0, tuning::RELEASE, lift_at);
+        assert!(trimmed.set_pressed_at(false, lift_at));
+        next_wake = lift_at;
+
+        let mut settled = false;
+        for ms in 60..=500 {
+            let t = ms as f64 / 1000.0;
+            assert_eq!(
+                drawn_scale(trimmed.scale.value(t)),
+                drawn_scale(baseline.value(t)),
+                "mid-flight release diverged at t={t:.3}s"
+            );
+            if !settled && ms % 16 == 0 && t + 1e-9 >= next_wake {
+                match trimmed.next_redraw_after(t) {
+                    Some(delay) => next_wake = t + delay.as_secs_f64(),
+                    None => settled = true,
+                }
+            }
+        }
+        assert!(settled);
+        assert!(trimmed.scale.at_rest());
     }
 }
