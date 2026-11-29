@@ -107,12 +107,12 @@ fn main() -> iced::Result {
                 if let Some(secs) = value_of("--rest").and_then(|n| n.parse().ok()) {
                     plan.rest_secs = secs;
                 }
-                plan.graphics = value_of("--graphics").and_then(|name| app::graphics_level(&name));
                 ScriptKind::Bench(plan)
             })
         });
 
     let flags = RunFlags {
+        graphics: value_of("--graphics").and_then(|name| app::graphics_level(&name)),
         start_screen,
         script,
         script_only: value_of("--only"),
@@ -135,13 +135,10 @@ fn main() -> iced::Result {
 
     // Whether drawn edges are smoothed is fixed when the window is made, so it follows the
     // graphics level that was saved the last time. Screenshot and scripted runs use defaults.
-    // A benchmark asked to run at a given level sets it here too.
-    let saved_level = if let Some(ScriptKind::Bench(BenchPlan {
-        graphics: Some(level),
-        ..
-    })) = &flags.script
-    {
-        *level
+    // A scripted run asked to run at a given level sets it here too.
+    let scripted = smoke_test.enabled || flags.script.is_some();
+    let saved_level = if let Some(level) = flags.graphics.filter(|_| scripted) {
+        level
     } else if smoke_test.enabled || flags.script.is_some() {
         Default::default()
     } else {

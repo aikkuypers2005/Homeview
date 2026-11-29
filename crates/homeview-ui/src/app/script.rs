@@ -41,9 +41,6 @@ pub struct BenchPlan {
     pub repeat: u32,
     /// `--rest SECS`: how long each rest step watches an untouched screen.
     pub rest_secs: u32,
-    /// `--graphics full|balanced|reduced`: the graphics level to measure at, set as the
-    /// Settings switch sets it. Unset, the default (Automatic) is used, as on a new display.
-    pub graphics: Option<GraphicsLevel>,
 }
 
 impl BenchPlan {
@@ -52,12 +49,11 @@ impl BenchPlan {
             path,
             repeat: 1,
             rest_secs: 10,
-            graphics: None,
         }
     }
 }
 
-/// Reads a graphics level as `--graphics` takes it.
+/// Reads a graphics level as `--graphics` takes it (for any scripted run).
 pub fn graphics_level(name: &str) -> Option<GraphicsLevel> {
     match name {
         "automatic" => Some(GraphicsLevel::Automatic),
@@ -620,13 +616,9 @@ impl HomeviewApp {
 
     fn bench_beat(&mut self, run: &mut ScriptRun) -> Task<Message> {
         if run.warm_up > 0 {
-            let first = run.warm_up == WARM_UP_BEATS;
             run.warm_up -= 1;
             probe::take();
-            return match run.plan().and_then(|plan| plan.graphics) {
-                Some(level) if first => self.update(Message::SetGraphicsLevel(level)),
-                _ => Task::none(),
-            };
+            return Task::none();
         }
         let now = Instant::now();
         match std::mem::replace(&mut run.beat, Beat::Idle) {
