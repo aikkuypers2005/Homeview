@@ -38,6 +38,9 @@ param(
     [switch]$SkipCargoChecks,
     [switch]$CompareOnly,
     [switch]$PiMode,
+    # Graphics level for the picture runs (full, balanced, reduced); empty = the program's
+    # default (Automatic, which is Full on this PC). Balanced is what the Pi uses.
+    [string]$Graphics = '',
     [int]$RunTimeoutSeconds = 300
 )
 
@@ -326,6 +329,7 @@ Pop-Location
 if ($described -eq '') { $described = $head }
 Say "look-check of $described"
 Say "reference: $Reference"
+if ($Graphics -ne '') { Say "graphics level: $Graphics" }
 
 # One build folder for every check, so a branch only rebuilds what it changed.
 $env:CARGO_TARGET_DIR = Join-Path $lookDir 'cargo'
@@ -389,7 +393,8 @@ if (-not $CompareOnly) {
         $dir = Join-Path $Out $set
         if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
-        $arguments = $runArgs[$set] | ForEach-Object { $_ -f $dir }
+        $arguments = @($runArgs[$set] | ForEach-Object { $_ -f $dir })
+        if ($Graphics -ne '') { $arguments += @('--graphics', $Graphics) }
         $ts = Get-Date
         $exit = Run-Homeview $exe $src $arguments "$Out\$set.log"
         $n = (Get-ChildItem $dir -Filter *.png).Count
@@ -407,7 +412,7 @@ if ($MakeReference) {
     Push-Location $src
     $commitFull = (git rev-parse HEAD 2>$null)
     Pop-Location
-    @("made from $commitFull ($described)", "made at $(Get-Date -Format s) on $env:COMPUTERNAME") |
+    @("made from $commitFull ($described)", "graphics level: $(if ($Graphics) { $Graphics } else { 'default' })", "made at $(Get-Date -Format s) on $env:COMPUTERNAME") |
         Set-Content -Encoding ASCII (Join-Path $Out 'made-from.txt')
 } else {
     # .NET resolves relative paths against the process folder, not the PowerShell location.
