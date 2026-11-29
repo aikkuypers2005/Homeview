@@ -208,7 +208,7 @@ impl ScriptRun {
             steps.retain(|step| step.name.contains(only));
         }
         match kind {
-            ScriptKind::Filmstrip(_) => clock::use_manual(),
+            ScriptKind::Filmstrip(_) => clock::use_manual_from(clock::SCRIPT_START),
             ScriptKind::Bench(_) => probe::enable(),
         }
         Self {

@@ -65,7 +65,20 @@ impl PairingRegistry {
     }
 
     pub fn issue_at(&mut self, app: IntegrationApp, now: Instant) -> String {
-        let code = random_six_digits();
+        self.issue_code(app, random_six_digits(), now)
+    }
+
+    /// Issues the fixed code of picture runs (see [`crate::pictures`]), so the QR and the code
+    /// on screen are the same in every run. Never used outside them.
+    pub fn issue_for_pictures(&mut self, app: IntegrationApp) -> String {
+        self.issue_code(
+            app,
+            crate::pictures::PAIRING_CODE.to_string(),
+            Instant::now(),
+        )
+    }
+
+    fn issue_code(&mut self, app: IntegrationApp, code: String, now: Instant) -> String {
         self.codes.insert(
             app,
             IssuedCode {
@@ -826,6 +839,19 @@ fn render_spotify_login_html(code: &str, authorize_url: &str, error: Option<&str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_run_issues_the_same_working_code_every_time() {
+        let mut registry = PairingRegistry::default();
+        let first = registry.issue_for_pictures(IntegrationApp::PhilipsHue);
+        let second = registry.issue_for_pictures(IntegrationApp::PhilipsHue);
+        assert_eq!(first, crate::pictures::PAIRING_CODE);
+        assert_eq!(first, second);
+        assert_eq!(
+            registry.check(IntegrationApp::PhilipsHue, &first),
+            CodeCheck::Valid
+        );
+    }
 
     struct RestoreEnglish;
 
