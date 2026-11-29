@@ -16,6 +16,7 @@ use iced::{
     Vector,
 };
 
+use crate::motion::clock;
 use crate::theme::{self, UiAccessSettings};
 
 /// The drawn track.
@@ -136,14 +137,14 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Switch<Message> {
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(Slide::at_rest(self.enabled, Instant::now()))
+        tree::State::new(Slide::at_rest(self.enabled, clock::instant()))
     }
 
     fn diff(&self, tree: &mut Tree) {
         // Called whenever the view is rebuilt: this is where a changed value is noticed.
         tree.state
             .downcast_mut::<Slide>()
-            .show(self.enabled, self.animate, Instant::now());
+            .show(self.enabled, self.animate, clock::instant());
     }
 
     fn size(&self) -> Size<Length> {
@@ -200,7 +201,7 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Switch<Message> {
             }
             Event::Window(window::Event::RedrawRequested(now)) => {
                 // Keep the frames coming until the knob has arrived.
-                if self.animate && state.is_moving(now) {
+                if self.animate && state.is_moving(clock::instant_or(now)) {
                     shell.request_redraw(window::RedrawRequest::NextFrame);
                 }
                 event::Status::Ignored
@@ -236,7 +237,7 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Switch<Message> {
     ) {
         let state = tree.state.downcast_ref::<Slide>();
         let position = if self.animate {
-            state.position_at(Instant::now())
+            state.position_at(clock::instant())
         } else {
             resting_position(self.enabled)
         };

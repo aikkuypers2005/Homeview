@@ -5,6 +5,8 @@ use iced::touch;
 use iced::widget::canvas::{self, Event, Frame, Geometry, Path, Stroke};
 use iced::{Color, Point, Rectangle, Renderer, Size, Theme};
 
+use crate::motion::clock;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PillOrientation {
     Horizontal,
@@ -169,7 +171,7 @@ impl<'a, Message> canvas::Program<Message> for PillSlider<'a, Message> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> (canvas::event::Status, Option<Message>) {
-        let now = Instant::now();
+        let now = clock::instant();
         let pressed_at = match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => cursor.position(),
             Event::Touch(touch::Event::FingerPressed { position, .. }) => Some(position),
@@ -215,7 +217,7 @@ impl<'a, Message> canvas::Program<Message> for PillSlider<'a, Message> {
         let mut frame = Frame::new(renderer, bounds.size());
         let w = bounds.width;
         let h = bounds.height;
-        let ratio = self.normalized(state.shown(self.value, Instant::now()));
+        let ratio = self.normalized(state.shown(self.value, clock::instant()));
 
         if self.style == SliderVisualStyle::MediaScrubber {
             let track_h = 6.0_f32;

@@ -150,7 +150,13 @@ impl IntegrationApp {
         ]
     }
     pub fn sample_connected_account(self) -> ConnectedAccount {
-        let now = homeview_i18n::date(DatePattern::ShortDateAndTime, Local::now().naive_local());
+        self.sample_connected_account_at(Local::now().naive_local())
+    }
+
+    /// The sample account, shown as connected at `connected`: picture runs pass a fixed time
+    /// so the pane reads the same in every run.
+    pub fn sample_connected_account_at(self, connected: chrono::NaiveDateTime) -> ConnectedAccount {
+        let now = homeview_i18n::date(DatePattern::ShortDateAndTime, connected);
         match self {
             Self::Spotify => ConnectedAccount {
                 app: self,
@@ -432,6 +438,19 @@ mod tests {
                 SystemPreferences::default().device_name,
                 "Woonkamer Homeview"
             );
+        });
+    }
+
+    #[test]
+    fn a_sample_account_reads_connected_at_the_moment_it_is_given() {
+        let moment = crate::pictures::time();
+        homeview_i18n::with_language("en", || {
+            let expected = homeview_i18n::date(DatePattern::ShortDateAndTime, moment);
+            for app in IntegrationApp::ALL {
+                let account = app.sample_connected_account_at(moment);
+                assert_eq!(account.connected_at, expected, "{app:?}");
+                assert_eq!(account, app.sample_connected_account_at(moment));
+            }
         });
     }
 }
