@@ -19,11 +19,12 @@ struct GradientVertexOutput {
     @location(3) @interpolate(flat) colors_3: vec4<u32>,
     @location(4) @interpolate(flat) colors_4: vec4<u32>,
     @location(5) @interpolate(flat) offsets: vec4<u32>,
-    @location(6) direction: vec4<f32>,
-    @location(7) position_and_scale: vec4<f32>,
-    @location(8) border_color: vec4<f32>,
-    @location(9) border_radius: vec4<f32>,
-    @location(10) border_width: f32,
+    // Homeview: per-instance constants use flat interpolation to avoid needless varying math.
+    @location(6) @interpolate(flat) direction: vec4<f32>,
+    @location(7) @interpolate(flat) position_and_scale: vec4<f32>,
+    @location(8) @interpolate(flat) border_color: vec4<f32>,
+    @location(9) @interpolate(flat) border_radius: vec4<f32>,
+    @location(10) @interpolate(flat) border_width: f32,
 }
 
 @vertex
@@ -202,4 +203,150 @@ fn unpack_u32(color: vec2<u32>) -> vec4<f32> {
     let ba: vec2<f32> = unpack2x16float(color.y);
 
     return vec4<f32>(rg.y, rg.x, ba.y, ba.x);
+}
+
+// Homeview: fast 2-stop linear gradient pipelines.
+//
+// Stop colors are converted to Oklab LMS cube-roots in the vertex shader (once per vertex
+// instead of 6 pows per pixel), the linear position `t` along the gradient direction is
+// interpolated across the triangle by hardware, and panel interiors skip both distance_alg
+// calls completely (0 pows and 0 logs per pixel).
+
+struct Grad2InteriorInput {
+    @builtin(vertex_index) vertex_index: u32,
+    @location(0) color_a: vec4<f32>,
+    @location(1) color_b: vec4<f32>,
+    @location(2) direction: vec4<f32>,
+    @location(3) offsets: vec2<f32>,
+    @location(4) clip_rect: vec4<f32>,
+}
+
+struct Grad2InteriorOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) @interpolate(flat) stop_a: vec4<f32>,
+    @location(1) @interpolate(flat) stop_b: vec4<f32>,
+    @location(2) @interpolate(flat) offsets: vec2<f32>,
+    @location(3) t: f32,
+}
+
+@vertex
+fn grad2_interior_vs_main(input: Grad2InteriorInput) -> Grad2InteriorOutput {
+    var out: Grad2InteriorOutput;
+    let p = input.clip_rect.xy + vertex_position(input.vertex_index) * input.clip_rect.zw;
+    out.position = globals.transform * vec4<f32>(p, 0.0, 1.0);
+    out.stop_a = prepare_stop(input.color_a);
+    out.stop_b = prepare_stop(input.color_b);
+    out.offsets = input.offsets;
+    let v1 = input.direction.zw - input.direction.xy;
+    let len = length(v1);
+    let unit = v1 / len;
+    out.t = dot(unit, p - input.direction.xy) / len;
+    return out;
+}
+
+@fragment
+fn grad2_interior_fs_main(input: Grad2InteriorOutput) -> @location(0) vec4<f32> {
+    let factor = smoothstep(input.offsets.x, input.offsets.y, input.t);
+    let color = interpolate_prepared(input.stop_a, input.stop_b, factor);
+    let noise_granularity: f32 = 0.3 / 255.0;
+    return color + mix(-noise_granularity, noise_granularity, random(input.position.xy));
+}
+
+struct Grad2RimInput {
+    @builtin(vertex_index) vertex_index: u32,
+    @location(0) color_a: vec4<f32>,
+    @location(1) color_b: vec4<f32>,
+    @location(2) direction: vec4<f32>,
+    @location(3) offsets: vec2<f32>,
+    @location(4) border_width: f32,
+    @location(5) position_and_scale: vec4<f32>,
+    @location(6) border_color: vec4<f32>,
+    @location(7) border_radius: vec4<f32>,
+    @location(8) clip_rect: vec4<f32>,
+}
+
+struct Grad2RimOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) @interpolate(flat) stop_a: vec4<f32>,
+    @location(1) @interpolate(flat) stop_b: vec4<f32>,
+    @location(2) @interpolate(flat) offsets: vec2<f32>,
+    @location(3) t: f32,
+    @location(4) @interpolate(flat) position_and_scale: vec4<f32>,
+    @location(5) @interpolate(flat) border_color: vec4<f32>,
+    @location(6) @interpolate(flat) border_radius: vec4<f32>,
+    @location(7) @interpolate(flat) border_width: f32,
+}
+
+@vertex
+fn grad2_rim_vs_main(input: Grad2RimInput) -> Grad2RimOutput {
+    var out: Grad2RimOutput;
+    let p = input.clip_rect.xy + vertex_position(input.vertex_index) * input.clip_rect.zw;
+    out.position = globals.transform * vec4<f32>(p, 0.0, 1.0);
+    out.stop_a = prepare_stop(input.color_a);
+    out.stop_b = prepare_stop(input.color_b);
+    out.offsets = input.offsets;
+    let v1 = input.direction.zw - input.direction.xy;
+    let len = length(v1);
+    let unit = v1 / len;
+    out.t = dot(unit, p - input.direction.xy) / len;
+    out.position_and_scale = input.position_and_scale;
+    out.border_color = input.border_color;
+    out.border_radius = input.border_radius;
+    out.border_width = input.border_width;
+    return out;
+}
+
+@fragment
+fn grad2_rim_fs_main(input: Grad2RimOutput) -> @location(0) vec4<f32> {
+    let factor = smoothstep(input.offsets.x, input.offsets.y, input.t);
+    let noise_granularity: f32 = 0.3 / 255.0;
+    var mixed_color: vec4<f32> = interpolate_prepared(input.stop_a, input.stop_b, factor)
+        + mix(-noise_granularity, noise_granularity, random(input.position.xy));
+
+    let pos = input.position_and_scale.xy;
+    let scale = input.position_and_scale.zw;
+
+    let border_radius = select_border_radius(
+        input.border_radius,
+        input.position.xy,
+        (pos + scale * 0.5).xy
+    );
+
+    if (input.border_width > 0.0) {
+        let internal_border: f32 = max(border_radius - input.border_width, 0.0);
+
+        let internal_distance: f32 = distance_alg(
+            input.position.xy,
+            pos + vec2<f32>(input.border_width, input.border_width),
+            scale - vec2<f32>(input.border_width * 2.0, input.border_width * 2.0),
+            internal_border
+        );
+
+        let border_mix: f32 = smoothstep(
+            max(internal_border - 0.5, 0.0),
+            internal_border + 0.5,
+            internal_distance
+        );
+
+        mixed_color = mix(
+            mixed_color,
+            input.border_color,
+            vec4<f32>(border_mix, border_mix, border_mix, border_mix)
+        );
+    }
+
+    let dist: f32 = distance_alg(
+        input.position.xy,
+        pos,
+        scale,
+        border_radius
+    );
+
+    let radius_alpha: f32 = 1.0 - smoothstep(
+        max(border_radius - 0.5, 0.0),
+        border_radius + 0.5,
+        dist
+    );
+
+    return vec4<f32>(mixed_color.x, mixed_color.y, mixed_color.z, mixed_color.w * radius_alpha);
 }

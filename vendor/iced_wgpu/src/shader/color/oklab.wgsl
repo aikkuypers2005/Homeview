@@ -24,3 +24,17 @@ fn interpolate_color(from_: vec4<f32>, to_: vec4<f32>, factor: f32) -> vec4<f32>
 
     return color;
 }
+
+// Homeview: vertex-stage stop preparation for fast 2-stop gradients so the cube-root pows run
+// once per vertex instead of per pixel.
+fn prepare_stop(c: vec4<f32>) -> vec4<f32> {
+    let lms = pow(c * to_lms, vec3<f32>(1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0));
+    return vec4<f32>(lms, c.a);
+}
+
+fn interpolate_prepared(a: vec4<f32>, b: vec4<f32>, factor: f32) -> vec4<f32> {
+    let mixed = mix(a.xyz, b.xyz, factor);
+    var color = to_rgb * (mixed * mixed * mixed);
+    color.a = mix(a.a, b.a, factor);
+    return color;
+}
