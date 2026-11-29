@@ -16,7 +16,7 @@ pub mod material;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use bytemuck::{Pod, Zeroable};
@@ -30,12 +30,56 @@ use iced_wgpu::primitive::Renderer as _;
 const BLUR_HALVINGS: u32 = 3;
 /// Pictures and settings nobody has used for this long are thrown away.
 const UNUSED_AFTER: Duration = Duration::from_secs(8);
-/// How many large unused pictures are kept for reuse (two full screens is 18 MB).
-const MOST_SPARE: usize = 2;
+/// How many full-screen spare pictures are kept (~18 MB for two 1920×1200 targets).
+const MOST_LARGE_SPARE: usize = 2;
+/// How many medium card-sized spare pictures are kept (~10 MB across four distinct card sizes,
+/// so sheets, doorbell, Sonos and light-detail cards stay warm across visits without evicting
+/// the full-screen pool).
+const MOST_MEDIUM_SPARE: usize = 4;
 
-/// Whether a picture of `size` is large enough to keep for reuse: about half a screen or more.
-fn worth_keeping(size: (u32, u32)) -> bool {
-    u64::from(size.0) * u64::from(size.1) >= 1_000_000
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpareBucket {
+    /// Full-screen and near-full-screen snapshots (at least 1 Mpx, ~9 MB at 1920×1200).
+    Large,
+    /// Card-sized snapshots (200 Kpx to 1 Mpx, ~0.8–4 MB).
+    Medium,
+}
+
+impl SpareBucket {
+    fn cap(self) -> usize {
+        match self {
+            SpareBucket::Large => MOST_LARGE_SPARE,
+            SpareBucket::Medium => MOST_MEDIUM_SPARE,
+        }
+    }
+}
+
+/// Classifies a picture of `size` for spare-pool reuse. Tiny helper pictures (blur steps,
+/// quarter-size glow, 1×1 blank) return `None` and are dropped rather than pooled.
+fn spare_bucket(size: (u32, u32)) -> Option<SpareBucket> {
+    let pixels = u64::from(size.0) * u64::from(size.1);
+    if pixels >= 1_000_000 {
+        Some(SpareBucket::Large)
+    } else if pixels >= 200_000 {
+        Some(SpareBucket::Medium)
+    } else {
+        None
+    }
+}
+
+/// Slots whose transition has ended and whose chip memory can return to the spare pool on the
+/// next frame preparation rather than waiting `UNUSED_AFTER` (8 s) for the cleanup sweep.
+fn released_slots() -> &'static Mutex<Vec<u64>> {
+    static RELEASED: OnceLock<Mutex<Vec<u64>>> = OnceLock::new();
+    RELEASED.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Returns `slot`'s picture to the spare pool on the next frame preparation so the next
+/// transition can reuse its GPU memory without a fresh allocation.
+pub fn release(slot: Slot) {
+    if let Ok(mut queue) = released_slots().lock() {
+        queue.push(slot.0);
+    }
 }
 
 /// True when the frame can be read, so snapshots, fades and blur work.
@@ -448,12 +492,209 @@ fn choose_copy_kind(look: &Look, physical: Rectangle, scissor: Rectangle<u32>) -
     }
 }
 
+/// True when `physical` maps the whole picture onto `picture_size` at exact integer pixel
+/// positions, so every pixel samples a texel centre and nearest filtering gives the same
+/// colour as linear filtering with one texture fetch instead of four.
+fn is_one_to_one(physical: Rectangle, crop: [f32; 4], picture_size: (u32, u32)) -> bool {
+    crop == WHOLE_PICTURE
+        && physical.x.fract() == 0.0
+        && physical.y.fract() == 0.0
+        && physical.width == picture_size.0 as f32
+        && physical.height == picture_size.1 as f32
+}
+
+/// Which pipeline a picture draw uses: opaque unmasked draws disable blending completely so
+/// the tile chip writes straight to the tile buffer without reading the destination first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CopyPipeline {
+    ReplaceOpaque,
+    ReplaceWash,
+    BlendWash,
+    BlendRounded,
+    BlendGraded,
+}
+
+fn choose_copy_pipeline(look: &Look, physical: Rectangle, scissor: Rectangle<u32>) -> CopyPipeline {
+    match choose_copy_kind(look, physical, scissor) {
+        CopyKind::Opaque => CopyPipeline::ReplaceOpaque,
+        CopyKind::Wash if look.opacity >= 1.0 => CopyPipeline::ReplaceWash,
+        CopyKind::Wash => CopyPipeline::BlendWash,
+        CopyKind::Rounded => CopyPipeline::BlendRounded,
+        CopyKind::Graded => CopyPipeline::BlendGraded,
+    }
+}
+
 /// Where a draw covering `physical` may touch a frame whose drawable part is `clip`: what
 /// the toolkit would have given that draw as its own clip. `None` when nothing is left.
 fn clip_within(physical: Rectangle, clip: &Rectangle<u32>) -> Option<Rectangle<u32>> {
     physical
         .intersection(&Rectangle::<f32>::from(*clip))
         .and_then(Rectangle::snap)
+}
+
+/// Minimum interior area (in physical pixels) before splitting a rounded picture into an
+/// unmasked interior cross plus a corner/edge rim, or punching it out of layers behind it.
+/// Below this (~128×128, e.g. a small button at the start of an open) one draw is cheaper.
+const MIN_SPLIT_PIXELS: u64 = 16_384;
+
+fn clamp_edge(value: f32, lo: u32, hi: u32) -> u32 {
+    if value <= lo as f32 {
+        lo
+    } else if value >= hi as f32 {
+        hi
+    } else {
+        value as u32
+    }
+}
+
+fn rect_from_edges(x0: u32, y0: u32, x1: u32, y1: u32) -> Option<Rectangle<u32>> {
+    (x1 > x0 && y1 > y0).then(|| Rectangle {
+        x: x0,
+        y: y0,
+        width: x1 - x0,
+        height: y1 - y0,
+    })
+}
+
+fn rect_pixels(rect: Rectangle<u32>) -> u64 {
+    u64::from(rect.width) * u64::from(rect.height)
+}
+
+/// Exact integer scissor partition of `scissor` for a rounded rectangle `physical` with
+/// physical corner radius `radius_px`.
+///
+/// Inside `interior` (up to three disjoint rectangles forming a cross), `rounded_distance` in
+/// `compositor.wgsl` is guaranteed `<= -1.5`, so coverage is identically `1.0` and the draw
+/// can use the unmasked opaque/wash pipeline with no corner math. `rim` holds the remaining
+/// edges and corners so `interior ∪ rim == scissor` with no overlap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RoundedSplit {
+    interior: [Option<Rectangle<u32>>; 3],
+    rim: [Option<Rectangle<u32>>; 8],
+}
+
+impl RoundedSplit {
+    fn interior_pixels(&self) -> u64 {
+        self.interior
+            .iter()
+            .flatten()
+            .map(|r| rect_pixels(*r))
+            .sum()
+    }
+}
+
+fn split_rounded(physical: Rectangle, radius_px: f32, scissor: Rectangle<u32>) -> RoundedSplit {
+    let sx0 = scissor.x;
+    let sy0 = scissor.y;
+    let sx1 = scissor.x + scissor.width;
+    let sy1 = scissor.y + scissor.height;
+
+    let shorter = 0.5 * physical.width.min(physical.height);
+    let r = radius_px.max(0.0).min(shorter);
+    if r <= 0.0 && covers_scissor(physical, scissor) {
+        return RoundedSplit {
+            interior: [Some(scissor), None, None],
+            rim: [None; 8],
+        };
+    }
+
+    // Matching `compositor.wgsl`'s `rounded_distance`: `extent = min(r * 1.528, shorter)`.
+    // Insetting by 1 full pixel keeps every interior pixel centre at least 1.5 px inside the
+    // edge and corner extent, so coverage is identically 1.0 even under interpolator rounding.
+    let extent = if r <= 0.0 {
+        0.0
+    } else {
+        (r * 1.528).min(shorter)
+    };
+    let in_x0 = clamp_edge((physical.x + 1.0).ceil(), sx0, sx1);
+    let in_x1 = clamp_edge((physical.x + physical.width - 1.0).floor(), in_x0, sx1);
+    let in_y0 = clamp_edge((physical.y + 1.0).ceil(), sy0, sy1);
+    let in_y1 = clamp_edge((physical.y + physical.height - 1.0).floor(), in_y0, sy1);
+    if in_x0 >= in_x1 || in_y0 >= in_y1 {
+        return RoundedSplit {
+            interior: [None; 3],
+            rim: [Some(scissor), None, None, None, None, None, None, None],
+        };
+    }
+
+    let cx0 = clamp_edge((physical.x + extent + 1.0).ceil(), in_x0, in_x1);
+    let cx1 = clamp_edge(
+        (physical.x + physical.width - extent - 1.0).floor(),
+        cx0,
+        in_x1,
+    );
+    let cy0 = clamp_edge((physical.y + extent + 1.0).ceil(), in_y0, in_y1);
+    let cy1 = clamp_edge(
+        (physical.y + physical.height - extent - 1.0).floor(),
+        cy0,
+        in_y1,
+    );
+
+    RoundedSplit {
+        interior: [
+            rect_from_edges(in_x0, cy0, in_x1, cy1),
+            rect_from_edges(cx0, in_y0, cx1, cy0),
+            rect_from_edges(cx0, cy1, cx1, in_y1),
+        ],
+        rim: [
+            rect_from_edges(sx0, sy0, sx1, in_y0),
+            rect_from_edges(sx0, in_y1, sx1, sy1),
+            rect_from_edges(sx0, in_y0, cx0, cy0),
+            rect_from_edges(cx1, in_y0, sx1, cy0),
+            rect_from_edges(sx0, cy0, in_x0, cy1),
+            rect_from_edges(in_x1, cy0, sx1, cy1),
+            rect_from_edges(sx0, cy1, cx0, in_y1),
+            rect_from_edges(cx1, cy1, sx1, in_y1),
+        ],
+    }
+}
+
+/// Subtracts `hole` from `outer`, appending up to 4 pairwise-disjoint rectangles whose union
+/// equals `outer \ hole`.
+fn subtract_rect(outer: Rectangle<u32>, hole: Rectangle<u32>, out: &mut Vec<Rectangle<u32>>) {
+    let ox0 = outer.x;
+    let oy0 = outer.y;
+    let ox1 = outer.x + outer.width;
+    let oy1 = outer.y + outer.height;
+
+    let hx0 = hole.x.max(ox0);
+    let hy0 = hole.y.max(oy0);
+    let hx1 = (hole.x + hole.width).min(ox1);
+    let hy1 = (hole.y + hole.height).min(oy1);
+    if hx0 >= hx1 || hy0 >= hy1 {
+        out.push(outer);
+        return;
+    }
+
+    for rect in [
+        rect_from_edges(ox0, oy0, ox1, hy0),
+        rect_from_edges(ox0, hy1, ox1, oy1),
+        rect_from_edges(ox0, hy0, hx0, hy1),
+        rect_from_edges(hx1, hy0, ox1, hy1),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        out.push(rect);
+    }
+}
+
+/// Subtracts every rectangle in `holes` from `outer`, returning pairwise-disjoint rectangles
+/// covering `outer \ ⋃ holes`.
+fn subtract_holes(outer: Rectangle<u32>, holes: &[Rectangle<u32>]) -> Vec<Rectangle<u32>> {
+    let mut visible = vec![outer];
+    let mut next = Vec::new();
+    for &hole in holes {
+        next.clear();
+        for rect in visible.drain(..) {
+            subtract_rect(rect, hole, &mut next);
+        }
+        std::mem::swap(&mut visible, &mut next);
+        if visible.is_empty() {
+            break;
+        }
+    }
+    visible
 }
 
 /// Converts a rectangle in physical pixels to clip space for a target of `size`.
@@ -470,6 +711,9 @@ fn to_clip(rect: Rectangle, size: (u32, u32)) -> [f32; 4] {
 struct Picture {
     view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
+    /// The same picture bound with a nearest-neighbour sampler, used for 1:1 pixel-aligned
+    /// copies where nearest matches linear bit-for-bit at a quarter of the texture reads.
+    nearest_bind_group: wgpu::BindGroup,
     size: (u32, u32),
     used: Instant,
     // Kept so the texture lives as long as its view.
@@ -487,29 +731,31 @@ struct Setting {
     used: Instant,
 }
 
-/// Dedicated pipelines for the four copy shader variants so plain draws never carry the
-/// register pressure of rounded-corner or colour-grading code.
+/// Dedicated pipelines for the copy shader variants so plain draws never carry the register
+/// pressure of rounded-corner or colour-grading code, and opaque draws disable blending.
 struct CopyPipelines {
-    opaque: wgpu::RenderPipeline,
-    wash: wgpu::RenderPipeline,
-    rounded: wgpu::RenderPipeline,
-    graded: wgpu::RenderPipeline,
+    replace_opaque: wgpu::RenderPipeline,
+    replace_wash: wgpu::RenderPipeline,
+    blend_wash: wgpu::RenderPipeline,
+    blend_rounded: wgpu::RenderPipeline,
+    blend_graded: wgpu::RenderPipeline,
 }
 
 impl CopyPipelines {
-    fn get(&self, kind: CopyKind) -> &wgpu::RenderPipeline {
-        match kind {
-            CopyKind::Opaque => &self.opaque,
-            CopyKind::Wash => &self.wash,
-            CopyKind::Rounded => &self.rounded,
-            CopyKind::Graded => &self.graded,
+    fn get(&self, which: CopyPipeline) -> &wgpu::RenderPipeline {
+        match which {
+            CopyPipeline::ReplaceOpaque => &self.replace_opaque,
+            CopyPipeline::ReplaceWash => &self.replace_wash,
+            CopyPipeline::BlendWash => &self.blend_wash,
+            CopyPipeline::BlendRounded => &self.blend_rounded,
+            CopyPipeline::BlendGraded => &self.blend_graded,
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ListedPipeline {
-    Copy(CopyKind),
+    Copy(CopyPipeline),
     Shadow,
 }
 
@@ -524,6 +770,8 @@ struct List {
     bytes: Vec<u8>,
     /// For each draw, the area it covers in physical pixels, which it is clipped to.
     areas: Vec<Rectangle>,
+    /// Physical pixels per logical pixel when `areas` were prepared.
+    scale: f32,
     used: Instant,
 }
 
@@ -536,16 +784,16 @@ struct Gpu {
     /// the frame's own layout (`FrameSource::layout`), so the graphics library treats the two
     /// as one and the frame binds wherever a picture does.
     picture_layout: wgpu::BindGroupLayout,
-    /// The same filtering as the frame's sampler.
+    /// Linear filtering, matching the frame's sampler, for scaled or blurred draws.
     sampler: wgpu::Sampler,
-    /// Plain copy overwriting an offscreen picture (capture and blur halvings).
-    replace_copy: wgpu::RenderPipeline,
+    /// Nearest filtering for 1:1 pixel-aligned copies.
+    nearest_sampler: wgpu::Sampler,
     /// Separable Gaussian blur overwriting an offscreen picture.
     replace_blur: wgpu::RenderPipeline,
-    /// Blended copy variants onto the frame (single draw).
-    blend: CopyPipelines,
-    /// Blended copy variants reading settings from a [`List`].
-    blend_listed: CopyPipelines,
+    /// Copy variants for single draws (capture, blur halvings, stretch, single composite).
+    single: CopyPipelines,
+    /// Copy variants reading settings from a [`List`].
+    listed: CopyPipelines,
     /// Soft shadow reading settings from a [`List`].
     shadow_listed: wgpu::RenderPipeline,
     settings_layout: wgpu::BindGroupLayout,
@@ -573,9 +821,11 @@ fn gpu_for<'a>(
 ) -> Option<(&'a mut Gpu, (u32, u32))> {
     let frame_size = storage.get::<FrameSource>()?.size;
     if storage.get::<Gpu>().map(|gpu| gpu.format) != Some(format) {
-        storage.store(Gpu::new(device, format));
+        storage.store(Gpu::new(device, format, frame_size));
     }
-    Some((storage.get_mut::<Gpu>()?, frame_size))
+    let gpu = storage.get_mut::<Gpu>()?;
+    gpu.drain_releases();
+    Some((gpu, frame_size))
 }
 
 /// For a background that is cheaper to draw small: gets ready to draw it at one `divisor`th
@@ -650,12 +900,15 @@ pub fn stretch<'a>(
     let Some(gpu) = storage.get::<Gpu>() else {
         return;
     };
+    // Stretched backgrounds (the Home glow and the Weather sky) are always opaque and scaled up,
+    // so they overwrite the frame with no blending and linear filtering.
     gpu.draw_in_pass(
         render_pass,
         clip_bounds,
         slot.0,
         derived(slot.0, STRETCH_SETTING),
-        CopyKind::Opaque,
+        CopyPipeline::ReplaceOpaque,
+        false,
     );
 }
 
@@ -668,7 +921,7 @@ fn derived(base: u64, purpose: u64) -> u64 {
 const BLANK: u64 = u64::MAX;
 
 impl Gpu {
-    fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, frame_size: (u32, u32)) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("homeview compositor shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/compositor.wgsl").into()),
@@ -700,6 +953,12 @@ impl Gpu {
             label: Some("homeview compositor sampler"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            ..wgpu::SamplerDescriptor::default()
+        });
+        let nearest_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("homeview compositor nearest sampler"),
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
             ..wgpu::SamplerDescriptor::default()
         });
         let settings_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -742,7 +1001,7 @@ impl Gpu {
                         layout: &wgpu::PipelineLayout,
                         vertex_entry: &str,
                         fragment_entry: &str,
-                        blend| {
+                        blend: Option<wgpu::BlendState>| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(layout),
@@ -759,78 +1018,71 @@ impl Gpu {
                     entry_point: fragment_entry,
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
-                        blend: Some(blend),
+                        blend,
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
                 multiview: None,
             })
         };
-        let copy_pipelines = |prefix: &str, layout: &wgpu::PipelineLayout, blend| CopyPipelines {
-            opaque: pipeline(
-                &format!("{prefix} opaque"),
+        let copy_pipelines = |prefix: &str, layout: &wgpu::PipelineLayout| CopyPipelines {
+            replace_opaque: pipeline(
+                &format!("{prefix} replace opaque"),
                 layout,
                 "vs_uv",
                 "fs_copy_opaque",
-                blend,
+                None,
             ),
-            wash: pipeline(
-                &format!("{prefix} wash"),
+            replace_wash: pipeline(
+                &format!("{prefix} replace wash"),
                 layout,
                 "vs_uv",
                 "fs_copy_wash",
-                blend,
+                None,
             ),
-            rounded: pipeline(
-                &format!("{prefix} rounded"),
+            blend_wash: pipeline(
+                &format!("{prefix} blend wash"),
+                layout,
+                "vs_uv",
+                "fs_copy_wash",
+                Some(wgpu::BlendState::ALPHA_BLENDING),
+            ),
+            blend_rounded: pipeline(
+                &format!("{prefix} blend rounded"),
                 layout,
                 "vs_main",
                 "fs_copy_rounded",
-                blend,
+                Some(wgpu::BlendState::ALPHA_BLENDING),
             ),
-            graded: pipeline(
-                &format!("{prefix} graded"),
+            blend_graded: pipeline(
+                &format!("{prefix} blend graded"),
                 layout,
                 "vs_main",
                 "fs_copy_graded",
-                blend,
+                Some(wgpu::BlendState::ALPHA_BLENDING),
             ),
         };
         let alignment = device.limits().min_uniform_buffer_offset_alignment as usize;
-        Self {
+        let mut gpu = Self {
             format,
             picture_layout,
             sampler,
-            replace_copy: pipeline(
-                "homeview compositor replace copy",
-                &layout,
-                "vs_uv",
-                "fs_copy_opaque",
-                wgpu::BlendState::REPLACE,
-            ),
+            nearest_sampler,
             replace_blur: pipeline(
                 "homeview compositor replace blur",
                 &layout,
                 "vs_uv",
                 "fs_blur",
-                wgpu::BlendState::REPLACE,
+                None,
             ),
-            blend: copy_pipelines(
-                "homeview compositor blend",
-                &layout,
-                wgpu::BlendState::ALPHA_BLENDING,
-            ),
-            blend_listed: copy_pipelines(
-                "homeview compositor blend listed",
-                &list_pipeline_layout,
-                wgpu::BlendState::ALPHA_BLENDING,
-            ),
+            single: copy_pipelines("homeview compositor single", &layout),
+            listed: copy_pipelines("homeview compositor listed", &list_pipeline_layout),
             shadow_listed: pipeline(
                 "homeview compositor shadow listed",
                 &list_pipeline_layout,
                 "vs_local",
                 "fs_shadow",
-                wgpu::BlendState::ALPHA_BLENDING,
+                Some(wgpu::BlendState::ALPHA_BLENDING),
             ),
             settings_layout,
             list_layout,
@@ -840,27 +1092,20 @@ impl Gpu {
             settings: HashMap::new(),
             lists: HashMap::new(),
             last_cleanup: Instant::now(),
-        }
-    }
-
-    /// Makes sure the picture `key` exists with `size`, creating or replacing it if not.
-    fn ensure_picture(&mut self, device: &wgpu::Device, key: u64, size: (u32, u32)) {
-        let size = (size.0.max(1), size.1.max(1));
-        if let Some(picture) = self.pictures.get_mut(&key) {
-            if picture.size == size {
-                picture.used = Instant::now();
-                return;
+        };
+        gpu.pictures.insert(BLANK, gpu.make_picture(device, (1, 1)));
+        // Pre-allocate two full-screen spare pictures while Home renders its first frame: on
+        // the Pi, creating 9 MB CMA textures lazily on the first tap adds ~75 ms to frame 1.
+        if spare_bucket(frame_size) == Some(SpareBucket::Large) {
+            for _ in 0..MOST_LARGE_SPARE {
+                let picture = gpu.make_picture(device, frame_size);
+                gpu.spare.push(picture);
             }
         }
-        if let Some(old) = self.pictures.remove(&key) {
-            self.keep_spare(old);
-        }
-        if let Some(index) = self.spare.iter().position(|p| p.size == size) {
-            let mut picture = self.spare.swap_remove(index);
-            picture.used = Instant::now();
-            self.pictures.insert(key, picture);
-            return;
-        }
+        gpu
+    }
+
+    fn make_picture(&self, device: &wgpu::Device, size: (u32, u32)) -> Picture {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("homeview compositor picture"),
             size: wgpu::Extent3d {
@@ -890,27 +1135,88 @@ impl Gpu {
                 },
             ],
         });
-        self.pictures.insert(
-            key,
-            Picture {
-                view,
-                bind_group,
-                size,
-                used: Instant::now(),
-                _texture: texture,
-            },
-        );
+        let nearest_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("homeview compositor picture nearest"),
+            layout: &self.picture_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.nearest_sampler),
+                },
+            ],
+        });
+        Picture {
+            view,
+            bind_group,
+            nearest_bind_group,
+            size,
+            used: Instant::now(),
+            _texture: texture,
+        }
+    }
+
+    /// Moves any slots released by settled transitions back into the spare pool immediately.
+    fn drain_releases(&mut self) {
+        let keys: Vec<u64> = match released_slots().lock() {
+            Ok(mut queue) if !queue.is_empty() => std::mem::take(&mut *queue),
+            _ => return,
+        };
+        for key in keys {
+            if key == BLANK {
+                continue;
+            }
+            if let Some(picture) = self.pictures.remove(&key) {
+                self.keep_spare(picture);
+            }
+        }
+    }
+
+    /// Makes sure the picture `key` exists with `size`, creating or replacing it if not.
+    fn ensure_picture(&mut self, device: &wgpu::Device, key: u64, size: (u32, u32)) {
+        let size = (size.0.max(1), size.1.max(1));
+        if let Some(picture) = self.pictures.get_mut(&key) {
+            if picture.size == size {
+                picture.used = Instant::now();
+                return;
+            }
+        }
+        if let Some(old) = self.pictures.remove(&key) {
+            self.keep_spare(old);
+        }
+        if let Some(index) = self.spare.iter().position(|p| p.size == size) {
+            let mut picture = self.spare.swap_remove(index);
+            picture.used = Instant::now();
+            self.pictures.insert(key, picture);
+            return;
+        }
+        let picture = self.make_picture(device, size);
+        self.pictures.insert(key, picture);
     }
 
     /// Keeps a picture nobody uses for a later one of the same size, if it is large enough
-    /// to be worth it; the oldest spare goes when there are too many.
+    /// to be worth it; the oldest spare in the same size bucket goes when that bucket is full.
     fn keep_spare(&mut self, picture: Picture) {
-        if !worth_keeping(picture.size) {
+        let Some(bucket) = spare_bucket(picture.size) else {
             return;
-        }
+        };
         self.spare.push(picture);
-        if self.spare.len() > MOST_SPARE {
-            self.spare.remove(0);
+        let in_bucket = self
+            .spare
+            .iter()
+            .filter(|p| spare_bucket(p.size) == Some(bucket))
+            .count();
+        if in_bucket > bucket.cap() {
+            if let Some(oldest) = self
+                .spare
+                .iter()
+                .position(|p| spare_bucket(p.size) == Some(bucket))
+            {
+                self.spare.remove(oldest);
+            }
         }
     }
 
@@ -961,6 +1267,7 @@ impl Gpu {
         key: u64,
         params: &[Params],
         areas: Vec<Rectangle>,
+        scale: f32,
     ) {
         let stride = self.list_stride;
         let bytes = pack(params, stride);
@@ -998,6 +1305,7 @@ impl Gpu {
                     capacity,
                     bytes: Vec::new(),
                     areas: Vec::new(),
+                    scale,
                     used: Instant::now(),
                 },
             );
@@ -1007,6 +1315,7 @@ impl Gpu {
         };
         list.used = Instant::now();
         list.areas = areas;
+        list.scale = scale;
         if list.bytes != bytes {
             iced_wgpu::bench::upload(); // Counted for `--bench`; does nothing otherwise.
             queue.write_buffer(&list.buffer, 0, &bytes);
@@ -1083,7 +1392,8 @@ impl Gpu {
         clip: &Rectangle<u32>,
         source: u64,
         setting: u64,
-        kind: CopyKind,
+        pipeline: CopyPipeline,
+        nearest: bool,
     ) {
         let (Some(source), Some(setting)) =
             (self.pictures.get(&source), self.settings.get(&setting))
@@ -1093,18 +1403,27 @@ impl Gpu {
         if clip.width == 0 || clip.height == 0 {
             return;
         }
+        let source_bind_group = if nearest {
+            &source.nearest_bind_group
+        } else {
+            &source.bind_group
+        };
         // Counted for `--bench`; does nothing otherwise.
         iced_wgpu::bench::draw();
         pass.set_scissor_rect(clip.x, clip.y, clip.width, clip.height);
-        pass.set_pipeline(self.blend.get(kind));
-        pass.set_bind_group(0, &source.bind_group, &[]);
+        pass.set_pipeline(self.single.get(pipeline));
+        pass.set_bind_group(0, source_bind_group, &[]);
         pass.set_bind_group(1, &setting.bind_group, &[]);
         pass.draw(0..6, 0..1);
     }
 
-    /// Draws a [`Pictures`] list inside the frame's open render pass. Every draw is exactly
-    /// what [`Gpu::draw_in_pass`] would do for it on its own: same blending, settings and
-    /// clip, skipped in the same cases.
+    /// Draws a [`Pictures`] list inside the frame's open render pass. Every pixel comes out
+    /// identical to calling [`Gpu::draw_in_pass`] for each draw in order:
+    /// - opaque front pictures punch their interior cross out of earlier backdrop/shadow draws
+    ///   using disjoint scissor rects, avoiding overdraw where the front picture overwrites the
+    ///   pixel completely;
+    /// - rounded pictures split their unmasked interior cross onto the fast opaque/wash shader
+    ///   and run `fs_copy_rounded` only on the narrow edge and corner rim.
     fn draw_pictures<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
@@ -1119,7 +1438,31 @@ impl Gpu {
         let Some(list) = self.lists.get(&key) else {
             return;
         };
+
+        // Find any opaque picture in the list whose interior completely overwrites earlier draws.
+        // In practice this is the moving `FRONT` layer (90%+ of card/app frames have opacity 1).
+        let mut occluders: Vec<(usize, [Option<Rectangle<u32>>; 3])> = Vec::new();
+        for (index, (draw, area)) in draws.iter().zip(&list.areas).enumerate() {
+            if draw.skipped(skip) || !self.pictures.contains_key(&draw.source()) {
+                continue;
+            }
+            let Draw::Picture { look, .. } = draw else {
+                continue;
+            };
+            if look.opacity < 1.0 {
+                continue;
+            }
+            let Some(scissor) = clip_within(*area, clip) else {
+                continue;
+            };
+            let split = split_rounded(*area, look.corner_radius * list.scale, scissor);
+            if split.interior_pixels() >= MIN_SPLIT_PIXELS {
+                occluders.push((index, split.interior));
+            }
+        }
+
         let mut current_pipeline: Option<ListedPipeline> = None;
+        let mut holes: Vec<Rectangle<u32>> = Vec::new();
         for (index, (draw, area)) in draws.iter().zip(&list.areas).enumerate() {
             if draw.skipped(skip) {
                 continue;
@@ -1133,26 +1476,78 @@ impl Gpu {
             let Ok(offset) = u32::try_from(index * self.list_stride) else {
                 continue;
             };
-            let wanted = match draw {
-                Draw::Picture { look, .. } => {
-                    ListedPipeline::Copy(choose_copy_kind(look, *area, scissor))
+
+            holes.clear();
+            for (occ_index, rects) in &occluders {
+                if *occ_index > index {
+                    holes.extend(rects.iter().flatten().copied());
                 }
-                Draw::Shadow { .. } => ListedPipeline::Shadow,
-            };
-            if current_pipeline != Some(wanted) {
-                let pipeline = match wanted {
-                    ListedPipeline::Copy(kind) => self.blend_listed.get(kind),
-                    ListedPipeline::Shadow => &self.shadow_listed,
-                };
-                pass.set_pipeline(pipeline);
-                current_pipeline = Some(wanted);
             }
-            // Counted for `--bench`; does nothing otherwise.
-            iced_wgpu::bench::draw();
-            pass.set_scissor_rect(scissor.x, scissor.y, scissor.width, scissor.height);
-            pass.set_bind_group(0, &source.bind_group, &[]);
-            pass.set_bind_group(1, &list.bind_group, &[offset]);
-            pass.draw(0..6, 0..1);
+
+            let (wanted, source_bind_group) = match draw {
+                Draw::Picture { look, .. } => {
+                    let bg = if is_one_to_one(*area, look.crop, source.size) {
+                        &source.nearest_bind_group
+                    } else {
+                        &source.bind_group
+                    };
+                    (
+                        ListedPipeline::Copy(choose_copy_pipeline(look, *area, scissor)),
+                        bg,
+                    )
+                }
+                Draw::Shadow { .. } => (ListedPipeline::Shadow, &source.bind_group),
+            };
+
+            let mut emit = |which: ListedPipeline, rects: &[Rectangle<u32>]| {
+                if rects.is_empty() {
+                    return;
+                }
+                if current_pipeline != Some(which) {
+                    let pipeline = match which {
+                        ListedPipeline::Copy(copy) => self.listed.get(copy),
+                        ListedPipeline::Shadow => &self.shadow_listed,
+                    };
+                    pass.set_pipeline(pipeline);
+                    current_pipeline = Some(which);
+                }
+                pass.set_bind_group(0, source_bind_group, &[]);
+                pass.set_bind_group(1, &list.bind_group, &[offset]);
+                for rect in rects {
+                    // Counted for `--bench`; does nothing otherwise.
+                    iced_wgpu::bench::draw();
+                    pass.set_scissor_rect(rect.x, rect.y, rect.width, rect.height);
+                    pass.draw(0..6, 0..1);
+                }
+            };
+
+            if holes.is_empty() {
+                if let (
+                    Draw::Picture { look, .. },
+                    ListedPipeline::Copy(CopyPipeline::BlendRounded),
+                ) = (draw, wanted)
+                {
+                    let split = split_rounded(*area, look.corner_radius * list.scale, scissor);
+                    if split.interior_pixels() >= MIN_SPLIT_PIXELS {
+                        let interior_pipeline = if look.opacity >= 1.0 {
+                            CopyPipeline::ReplaceOpaque
+                        } else {
+                            CopyPipeline::BlendWash
+                        };
+                        let interior_rects: Vec<Rectangle<u32>> =
+                            split.interior.into_iter().flatten().collect();
+                        let rim_rects: Vec<Rectangle<u32>> =
+                            split.rim.into_iter().flatten().collect();
+                        emit(ListedPipeline::Copy(interior_pipeline), &interior_rects);
+                        emit(wanted, &rim_rects);
+                        continue;
+                    }
+                }
+                emit(wanted, &[scissor]);
+            } else {
+                let visible = subtract_holes(scissor, &holes);
+                emit(wanted, &visible);
+            }
         }
     }
 }
@@ -1284,7 +1679,7 @@ impl Primitive for Op {
                     });
                     areas.push(physical);
                 }
-                gpu.set_list(device, queue, *key, &params, areas);
+                gpu.set_list(device, queue, *key, &params, areas, scale);
             }
         }
     }
@@ -1309,7 +1704,7 @@ impl Primitive for Op {
                     slot.0,
                     frame,
                     derived(slot.0, CAPTURE_SETTING),
-                    &gpu.replace_copy,
+                    &gpu.single.replace_opaque,
                 );
                 if let Some(done) = done {
                     done.store(true, Ordering::Release);
@@ -1331,7 +1726,7 @@ impl Primitive for Op {
                         key,
                         &input.bind_group,
                         derived(to.0, BLUR_STEP + u64::from(step)),
-                        &gpu.replace_copy,
+                        &gpu.single.replace_opaque,
                     );
                     previous = key;
                 }
@@ -1378,12 +1773,14 @@ impl Primitive for Op {
         };
         match self {
             Op::Composite { slot, key, look } => {
-                let kind = gpu
-                    .settings
-                    .get(key)
-                    .map(|setting| choose_copy_kind(look, setting.area, *clip_bounds))
-                    .unwrap_or(CopyKind::Graded);
-                gpu.draw_in_pass(render_pass, clip_bounds, slot.0, *key, kind);
+                let (pipeline, nearest) = match (gpu.settings.get(key), gpu.pictures.get(&slot.0)) {
+                    (Some(setting), Some(picture)) => (
+                        choose_copy_pipeline(look, setting.area, *clip_bounds),
+                        is_one_to_one(setting.area, look.crop, picture.size),
+                    ),
+                    _ => (CopyPipeline::BlendGraded, false),
+                };
+                gpu.draw_in_pass(render_pass, clip_bounds, slot.0, *key, pipeline, nearest);
             }
             Op::Pictures { key, draws, .. } => {
                 gpu.draw_pictures(render_pass, clip_bounds, *key, draws);
@@ -1524,13 +1921,23 @@ mod tests {
 
     #[test]
     fn only_large_unused_pictures_are_kept_for_reuse() {
-        assert!(
-            worth_keeping((1920, 1200)),
+        assert_eq!(
+            spare_bucket((1920, 1200)),
+            Some(SpareBucket::Large),
             "the whole screen behind a move"
         );
-        assert!(worth_keeping((1100, 920)), "a large card");
-        assert!(!worth_keeping((480, 300)), "the glow, drawn small");
-        assert!(!worth_keeping((240, 150)), "a blur step");
+        assert_eq!(
+            spare_bucket((1100, 920)),
+            Some(SpareBucket::Large),
+            "a large card"
+        );
+        assert_eq!(
+            spare_bucket((600, 700)),
+            Some(SpareBucket::Medium),
+            "a medium detail card stays in its own bucket so it never evicts full-screen spares"
+        );
+        assert_eq!(spare_bucket((480, 300)), None, "the glow, drawn small");
+        assert_eq!(spare_bucket((240, 150)), None, "a blur step");
     }
 
     #[test]
@@ -1631,5 +2038,185 @@ mod tests {
             ..Look::default()
         };
         assert_eq!(choose_copy_kind(&graded, full, scissor), CopyKind::Graded);
+    }
+
+    #[test]
+    fn opaque_unmasked_draws_disable_blending_and_one_to_one_draws_use_nearest_filtering() {
+        let full = Rectangle::new((0.0, 0.0).into(), (1920.0, 1200.0).into());
+        let scissor = Rectangle::<u32>::with_size((1920, 1200).into());
+
+        // Card BACK: 1:1, opaque, unmasked -> no blending, nearest sampler.
+        assert_eq!(
+            choose_copy_pipeline(&Look::default(), full, scissor),
+            CopyPipeline::ReplaceOpaque
+        );
+        assert!(is_one_to_one(full, WHOLE_PICTURE, (1920, 1200)));
+
+        // App BACK: zoomed, opaque, washed -> no blending, linear sampler.
+        let zoomed = Rectangle::new((-19.2, -12.0).into(), (1958.4, 1224.0).into());
+        let app_back = Look {
+            wash_amount: 0.35,
+            ..Look::default()
+        };
+        assert_eq!(
+            choose_copy_pipeline(&app_back, zoomed, scissor),
+            CopyPipeline::ReplaceWash
+        );
+        assert!(!is_one_to_one(zoomed, WHOLE_PICTURE, (1920, 1200)));
+
+        // Card dimmed BACK (Balanced): 1:1, opacity < 1 -> alpha blending, nearest sampler.
+        let dim = Look {
+            opacity: 0.5,
+            wash_amount: 0.42,
+            ..Look::default()
+        };
+        assert_eq!(
+            choose_copy_pipeline(&dim, full, scissor),
+            CopyPipeline::BlendWash
+        );
+        assert!(is_one_to_one(full, WHOLE_PICTURE, (1920, 1200)));
+
+        // Blurred backdrop (1/8 size) and cropped or fractional rectangles keep linear filtering.
+        assert!(!is_one_to_one(full, WHOLE_PICTURE, (240, 150)));
+        assert!(!is_one_to_one(full, [0.1, 0.0, 0.9, 1.0], (1920, 1200)));
+        let fractional = Rectangle::new((0.5, 0.0).into(), (1920.0, 1200.0).into());
+        assert!(!is_one_to_one(fractional, WHOLE_PICTURE, (1920, 1200)));
+    }
+
+    /// Mirrors `rounded_distance` in `compositor.wgsl` so tests can verify the interior split
+    /// matches the shader on every pixel centre.
+    fn rounded_distance_cpu(px: f32, py: f32, width: f32, height: f32, radius: f32) -> f32 {
+        let hx = width * 0.5;
+        let hy = height * 0.5;
+        let shorter = hx.min(hy);
+        let r = radius.min(shorter);
+        if r <= 0.0 {
+            let ox = (px - hx).abs() - hx;
+            let oy = (py - hy).abs() - hy;
+            return ox.max(oy);
+        }
+        let extent = (r * 1.528).min(shorter);
+        let qx = (px - hx).abs() - (hx - extent);
+        let qy = (py - hy).abs() - (hy - extent);
+        let cx = qx.max(0.0);
+        let cy = qy.max(0.0);
+        let along = if cx > 0.0 || cy > 0.0 {
+            let power = -0.6931472 / (1.0 - 0.2928932 * r / extent).ln();
+            (cx.powf(power) + cy.powf(power)).powf(1.0 / power)
+        } else {
+            0.0
+        };
+        along + qx.max(qy).min(0.0) - extent
+    }
+
+    fn contains_pixel(rect: Rectangle<u32>, x: u32, y: u32) -> bool {
+        x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height
+    }
+
+    #[test]
+    fn rounded_split_partitions_the_scissor_exactly_and_keeps_every_interior_pixel_fully_opaque() {
+        let cases = [
+            // Normal card with fractional coordinates and continuous corners.
+            (
+                Rectangle::new((12.3, 15.7).into(), (140.4, 96.6).into()),
+                18.0_f32,
+                Rectangle::<u32>::with_size((180, 130).into()),
+            ),
+            // Unrounded shrinking app with fractional edges.
+            (
+                Rectangle::new((7.4, 5.2).into(), (110.2, 80.6).into()),
+                0.0_f32,
+                Rectangle::<u32>::with_size((140, 100).into()),
+            ),
+            // Capsule/pill where 2 * extent exceeds the height.
+            (
+                Rectangle::new((10.0, 20.0).into(), (120.0, 32.0).into()),
+                16.0_f32,
+                Rectangle::<u32>::with_size((150, 70).into()),
+            ),
+            // Partially off-screen card.
+            (
+                Rectangle::new((-20.5, -10.25).into(), (100.0, 80.0).into()),
+                20.0_f32,
+                Rectangle::<u32>::with_size((120, 100).into()),
+            ),
+            // Unrounded rect covering the entire scissor (no rim needed).
+            (
+                Rectangle::new((-4.0, -4.0).into(), (108.0, 88.0).into()),
+                0.0_f32,
+                Rectangle::<u32>::with_size((100, 80).into()),
+            ),
+            // Tiny sliver with no interior.
+            (
+                Rectangle::new((10.2, 10.2).into(), (1.5, 20.0).into()),
+                4.0_f32,
+                Rectangle::<u32>::with_size((40, 40).into()),
+            ),
+        ];
+
+        for (physical, radius, clip) in cases {
+            let scissor = clip_within(physical, &clip).expect("non-empty test case");
+            let split = split_rounded(physical, radius, scissor);
+            let interior: Vec<_> = split.interior.into_iter().flatten().collect();
+            let rim: Vec<_> = split.rim.into_iter().flatten().collect();
+
+            for y in scissor.y..scissor.y + scissor.height {
+                for x in scissor.x..scissor.x + scissor.width {
+                    let in_hits = interior
+                        .iter()
+                        .filter(|r| contains_pixel(**r, x, y))
+                        .count();
+                    let rim_hits = rim.iter().filter(|r| contains_pixel(**r, x, y)).count();
+                    assert_eq!(
+                        in_hits + rim_hits,
+                        1,
+                        "pixel ({x}, {y}) covered {in_hits}+{rim_hits} times for {physical:?}"
+                    );
+                    if in_hits == 1 {
+                        let d = rounded_distance_cpu(
+                            x as f32 + 0.5 - physical.x,
+                            y as f32 + 0.5 - physical.y,
+                            physical.width,
+                            physical.height,
+                            radius,
+                        );
+                        assert!(
+                            d <= -0.5,
+                            "interior pixel ({x}, {y}) has distance {d} > -0.5 for {physical:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn subtracting_an_opaque_interior_covers_every_pixel_outside_the_holes_once() {
+        let outer = Rectangle::<u32>::with_size((160, 120).into());
+        let card = Rectangle::new((24.4, 18.6).into(), (110.2, 82.8).into());
+        let scissor = clip_within(card, &outer).unwrap();
+        let split = split_rounded(card, 16.0, scissor);
+        let holes: Vec<_> = split.interior.into_iter().flatten().collect();
+        assert!(!holes.is_empty());
+
+        let visible = subtract_holes(outer, &holes);
+        assert!(
+            visible.len() <= 8,
+            "at most 8 disjoint bands around a cross"
+        );
+        for y in 0..outer.height {
+            for x in 0..outer.width {
+                let inside_hole = holes.iter().any(|h| contains_pixel(*h, x, y));
+                let hits = visible.iter().filter(|r| contains_pixel(**r, x, y)).count();
+                assert_eq!(
+                    hits,
+                    usize::from(!inside_hole),
+                    "pixel ({x}, {y}) inside_hole={inside_hole} hits={hits}"
+                );
+            }
+        }
+
+        // A full-screen opaque front leaves nothing of the backdrop to draw.
+        assert!(subtract_holes(outer, &[outer]).is_empty());
     }
 }
