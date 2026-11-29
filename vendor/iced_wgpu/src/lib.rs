@@ -322,7 +322,22 @@ impl Renderer {
                 quad_layer += 1;
             }
 
-            if !layer.triangles.is_empty() {
+            if !layer.triangles.is_empty()
+                && engine.triangle_pipeline.draws_in_frame_pass()
+            {
+                // Homeview: without edge smoothing, meshes go into the open pass, with the
+                // same draws in the same place of the layer's order. On a tile-based chip
+                // every pass loads and stores the whole frame, so ending the pass here and
+                // opening two more cost two full-frame passes per layer with meshes.
+                mesh_layer += engine.triangle_pipeline.render_in_pass(
+                    &self.triangle_storage,
+                    mesh_layer,
+                    &layer.triangles,
+                    physical_bounds,
+                    scale,
+                    &mut render_pass,
+                );
+            } else if !layer.triangles.is_empty() {
                 let _ = ManuallyDrop::into_inner(render_pass);
 
                 mesh_layer += engine.triangle_pipeline.render(

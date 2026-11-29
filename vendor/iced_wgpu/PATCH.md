@@ -23,6 +23,7 @@ Every changed place is marked with a comment that starts with `// Homeview:`.
 | `src/lib.rs` | `mod passbench;`. |
 | `src/quad.rs` | `Pipeline::prepared_layers()`, so the pass measurement can prepare one quad layer after the renderer's own. |
 | `src/window/compositor.rs` | (pass measurement) New field `pass_bench`, made in `request`; `present` lets it add its passes after the frame and before `Engine::submit`. `configure_surface` logs whether frames can be read. |
+| `src/triangle.rs`, `src/lib.rs` | Meshes without edge smoothing are drawn inside the frame's open render pass: `triangle::Pipeline::draws_in_frame_pass()` (true when there is no MSAA blit) and `render_in_pass()`, which records exactly the draws, pipelines and scissors `render` records in a pass of its own; `Renderer::render` uses it instead of ending the pass, drawing the meshes in a pass of their own and opening a new one. Same place in each layer's order (after quads, before primitives, images and text). With edge smoothing (MSAA) nothing changes. `Pipeline::render` and the MSAA blit now borrow the pipeline immutably (they never changed it). |
 
 Nothing else differs. Without a readable frame (Direct3D 12 and OpenGL in wgpu 0.19) the
 `FrameSource` carries no bind group and Homeview falls back to effects that do not need it.
