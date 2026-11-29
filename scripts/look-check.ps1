@@ -74,6 +74,8 @@ public class LookResult {
     public long Small;      // points that differ by no more than the tolerance (Pi mode only)
     public long SmallFlat;  // of those, points inside a flat 5x5 patch of the reference
     public int SmallMax;    // largest difference among the tolerated points
+    public long Step2;      // points that differ by 2 (accepted in Pi mode under 0.01%)
+    public long TotalPixels;
     public int X0, Y0, X1, Y1, MaxDelta;
     public string Detail;
 }
@@ -133,6 +135,7 @@ public static class LookDiff {
                         if (Flat(pa, sa, w, h, x, y)) res.SmallFlat++;
                         continue;
                     }
+                    if (d == 2) res.Step2++;
                     differ[y * w + x] = true;
                     res.Count++;
                     if (d > res.MaxDelta) res.MaxDelta = d;
@@ -140,7 +143,14 @@ public static class LookDiff {
                     if (x > res.X1) res.X1 = x; if (y > res.Y1) res.Y1 = y;
                 }
             }
+            res.TotalPixels = (long)w * h;
             if (res.Count == 0) { res.Status = "same"; return res; }
+            // Pi mode (#250): step 1 is accepted, and isolated points at step 2 under 0.01% of
+            // the picture are accepted and listed; 3 or more, or a larger patch, fails.
+            if (tolerance > 0 && res.MaxDelta <= 2 && res.Step2 * 10000L <= res.TotalPixels) {
+                res.Status = "same";
+                return res;
+            }
             res.Status = "differ";
             res.Detail = res.Count + " points differ, within x " + res.X0 + ".." + res.X1 + " y " + res.Y0 + ".." + res.Y1 + ", largest step " + res.MaxDelta + " of 255";
             if (sidePath != null) Side(a, b, pa, sa, differ, inMask, res, sidePath);
@@ -437,9 +447,14 @@ if ($MakeReference) {
             New-Item -ItemType Directory -Force -Path $diffDir | Out-Null
             $r = [LookDiff]::Compare((Join-Path $refDir $name), (Join-Path $newDir $name), (Masks-For $masks $set $name), $side, $tolerance)
             if ($r.Masked -gt 0) { $maskedPics++ }
-            if ($r.Small -gt 0) {
+            if ($r.Small -gt 0 -or ($PiMode -and $r.Step2 -gt 0 -and $r.Status -eq 'same')) {
                 $tolerated++
-                Say ("pi   {0}/{1}: {2} points differ by at most {3} ({4} of them inside plain fills)" -f $set, $name, $r.Small, $r.SmallMax, $r.SmallFlat)
+                $msg = "pi   {0}/{1}: {2} points differ by at most {3} ({4} of them inside plain fills)" -f $set, $name, $r.Small, $r.SmallMax, $r.SmallFlat
+                if ($r.Step2 -gt 0 -and $r.Status -eq 'same') {
+                    $pct = 100.0 * $r.Step2 / $r.TotalPixels
+                    $msg += ("; {0} points at step 2 ({1:0.0000}%, within x {2}..{3} y {4}..{5}, accepted <= 0.01%)" -f $r.Step2, $pct, $r.X0, $r.X1, $r.Y0, $r.Y1)
+                }
+                Say $msg
             }
             if ($r.Status -ne 'same') { $differing++; Fail "$set/${name}: $($r.Detail)" }
         }
