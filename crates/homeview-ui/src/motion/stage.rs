@@ -24,7 +24,7 @@ use super::scroll::{rubber_band, Trail};
 use super::spring::{Animated, Spring};
 use super::{clock, probe, source, tuning};
 use crate::compositor::material::blur_enabled;
-use crate::compositor::{self, blur, capture, composite, shadow, Look, Slot};
+use crate::compositor::{self, blur, capture, composite, Look, Pictures, Slot};
 
 /// Names a layer. The same thing on screen must keep the same key from one rebuild to the next.
 pub type LayerKey = u64;
@@ -202,10 +202,9 @@ const BACK_BLURRED: u64 = 2;
 const FRONT: u64 = 3;
 const LIVE_BACK: u64 = 4;
 const LIVE_BLURRED: u64 = 5;
-const DRAW_BACK: u64 = 10;
 const DRAW_BLUR: u64 = 11;
-const DRAW_SHADOW: u64 = 12;
-const DRAW_FRONT: u64 = 13;
+/// The list of pictures a moving layer draws each frame.
+const DRAW_LIST: u64 = 14;
 
 fn named(key: LayerKey, purpose: u64) -> u64 {
     key.wrapping_mul(0x9E37_79B9_7F4A_7C15)
@@ -1010,6 +1009,8 @@ impl<Message> Stage<'_, Message> {
                     capture(renderer, rest, front, Some(&layer_state.pictured));
                 }
                 let restore = !pictured || plan.frozen_under == Some(index);
+                // Every picture of this layer goes onto the frame in one pass.
+                let mut pictures = Pictures::new(named(layer.key, DRAW_LIST));
 
                 if layer.presentation == Presentation::App {
                     if restore {
@@ -1018,11 +1019,9 @@ impl<Message> Stage<'_, Message> {
                         } else {
                             1.0 + tuning::APP_BACKDROP_ZOOM * shown
                         };
-                        composite(
-                            renderer,
+                        pictures.composite(
                             scaled_about_center(window, zoom),
                             back,
-                            named(layer.key, DRAW_BACK),
                             Look {
                                 wash_amount: tuning::APP_BACKDROP_DIM * shown,
                                 ..Look::default()
@@ -1031,20 +1030,12 @@ impl<Message> Stage<'_, Message> {
                     }
                 } else {
                     if restore {
-                        composite(
-                            renderer,
-                            window,
-                            back,
-                            named(layer.key, DRAW_BACK),
-                            Look::default(),
-                        );
+                        pictures.composite(window, back, Look::default());
                     }
                     if wants_blur || restore {
-                        composite(
-                            renderer,
+                        pictures.composite(
                             window,
                             if wants_blur { back_blurred } else { back },
-                            named(layer.key, DRAW_BLUR),
                             Look {
                                 opacity: shown,
                                 wash_amount: backdrop_dim,
@@ -1067,20 +1058,16 @@ impl<Message> Stage<'_, Message> {
                     self.reduce_motion,
                 );
                 if is_card {
-                    shadow(
-                        renderer,
+                    pictures.shadow(
                         dest,
                         radius,
                         tuning::SHADOW_SPREAD,
                         tuning::SHADOW_OPACITY * opacity,
-                        named(layer.key, DRAW_SHADOW),
                     );
                 }
-                composite(
-                    renderer,
+                pictures.composite(
                     dest,
                     front,
-                    named(layer.key, DRAW_FRONT),
                     Look {
                         crop: fill_crop(rest, dest),
                         opacity,
@@ -1088,6 +1075,7 @@ impl<Message> Stage<'_, Message> {
                         ..Look::default()
                     },
                 );
+                pictures.draw(renderer, window);
             });
         }
 

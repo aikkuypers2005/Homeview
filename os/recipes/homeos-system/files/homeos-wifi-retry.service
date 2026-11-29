@@ -1,0 +1,9 @@
+[Unit]
+Description=Ask NetworkManager again for the saved Wi-Fi network while there is none
+After=NetworkManager.service
+Requires=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/homeos-wifi-retry.sh
+TimeoutStartSec=90

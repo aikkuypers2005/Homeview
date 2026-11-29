@@ -16,9 +16,12 @@
       sh      -Holder <name> -Command <text>
                                   Run one shell command on the Pi as root (holder must have the lock).
       fetch   -Branch <perf/x>    Download the newest Pi build of that branch from GitHub Actions.
+      try     -Branch <perf/x>    Run that build (or -Program <path>) as the real homeview.service,
+                                  using the owner's settings and launcher environment; gone on reboot.
+      untry                       Stop trying a build and go back to /usr/local/bin/homeview.
 
-    Program for bench: -Program installed (default), a local file path (sent to /tmp on the Pi),
-    or -Branch perf/x (the newest Pi build of that branch from GitHub Actions).
+    Program for bench/try: -Program installed (bench default), a local file path (sent to /tmp
+    on the Pi), or -Branch perf/x (the newest Pi build of that branch from GitHub Actions).
 
     Everything this tool leaves on the Pi lives under /tmp and /run or in transient systemd units,
     so a restart of the Pi removes all of it.
@@ -28,12 +31,14 @@
     powershell -File scripts\pi.ps1 lock -Holder measure -Minutes 60
     powershell -File scripts\pi.ps1 bench -Holder measure -ArgLine '--bench bench.txt'
     powershell -File scripts\pi.ps1 bench -Holder measure -Branch perf/measure -ArgLine '--bench bench.txt'
+    powershell -File scripts\pi.ps1 try -Branch perf/motion
+    powershell -File scripts\pi.ps1 untry
     powershell -File scripts\pi.ps1 unlock -Holder measure
 #>
 [CmdletBinding()]
 param(
     [Parameter(Position = 0, Mandatory = $true)]
-    [ValidateSet('status', 'lock', 'unlock', 'bench', 'restore', 'sh', 'fetch')]
+    [ValidateSet('status', 'lock', 'unlock', 'bench', 'restore', 'sh', 'fetch', 'try', 'untry')]
     [string]$Action,
 
     # Who is using the Pi: your swarm name. Defaults to $env:PI_HOLDER.
@@ -116,7 +121,8 @@ take_lock() {
         echo "error=the Pi is locked by ${cur%% *} for another ${cur##* } s"
         exit 4
     fi
-    if [ -n "$cur" ]; then echo "lock_was=held"; else echo "lock_was=free"; fi
+    if [ -n "$cur" ]; then lock_was=held; else lock_was=free; fi
+    echo "lock_was=$lock_was"
     echo "$1 $(up) $2" > "$LOCK"
     flock -u 9
 }
@@ -126,6 +132,44 @@ need_lock() {
         echo "error=$1 does not hold the lock (lock: ${cur:-none}); run: pi.ps1 lock -Holder $1"
         exit 4
     fi
+}
+# homeos-launch.sh counts an exit within 20 s of its start as a failed start and after two of
+# them falls back to GL; wait until the launcher has run for 25 s before stopping it.
+wait_service_age() {
+    for i in $(seq 1 40); do
+        [ "$(systemctl is-active homeview.service)" = active ] || break
+        mp=$(systemctl show -p MainPID --value homeview.service)
+        [ "$mp" != 0 ] || break
+        age=$(ps -o etimes= -p "$mp" | tr -d ' ')
+        [ "${age:-0}" -ge 25 ] && break
+        sleep 1
+    done
+}
+# Wait until homeview.service is active, running $1, and still running $1 2 s later.
+wait_service_prog() {
+    want=$1
+    for i in $(seq 1 60); do
+        sleep 0.5
+        [ "$(systemctl is-active homeview.service)" = active ] || continue
+        hp=$(pgrep -n '^homeview') || continue
+        [ "$(readlink "/proc/$hp/exe")" = "$want" ] || continue
+        sleep 2
+        [ "$(systemctl is-active homeview.service)" = active ] || continue
+        hp=$(pgrep -n '^homeview') || continue
+        [ "$(readlink "/proc/$hp/exe")" = "$want" ] && return 0
+    done
+    return 1
+}
+TRY_DIR=/run/hv-try
+TRY_CONF=/run/systemd/system/homeview.service.d/90-try.conf
+clear_try() {
+    had=0
+    if [ -e "$TRY_CONF" ] || [ -e "$TRY_DIR" ]; then had=1; fi
+    rm -f "$TRY_CONF"
+    rmdir /run/systemd/system/homeview.service.d 2>/dev/null || true
+    rm -rf "$TRY_DIR"
+    [ "$had" = 1 ] && systemctl daemon-reload
+    return "$had"
 }
 '@
 
@@ -157,6 +201,7 @@ hv_status() {
         echo "program=none"
     fi
     echo "installed_sha256=$(sha256sum /usr/local/bin/homeview | cut -c1-16)"
+    if [ -r /run/hv-try/program ]; then echo "try=on ($(cat /run/hv-try/program))"; else echo "try=off"; fi
     [ -r /run/homeos-graphics/choice ] && echo "graphics_choice=$(tr '\n' ' ' < /run/homeos-graphics/choice)"
     l=$(lock_info); echo "lock=${l:-none}"
     echo "bench_units=$(systemctl list-units --all --plain --no-legend 'hv-bench-*' | awk '{print $1}' | tr '\n' ' ')"
@@ -203,17 +248,7 @@ ID=$1
 . "$R/params.sh"
 
 st waiting-for-service-age
-# homeos-launch.sh counts an exit within 20 s of its start as a failed start and after two of
-# them falls back to GL; stopping the service that early would trip it, so wait until the
-# launcher has run for 25 s.
-for i in $(seq 1 40); do
-    [ "$(systemctl is-active homeview.service)" = active ] || break
-    mp=$(systemctl show -p MainPID --value homeview.service)
-    [ "$mp" != 0 ] || break
-    age=$(ps -o etimes= -p "$mp" | tr -d ' ')
-    [ "${age:-0}" -ge 25 ] && break
-    sleep 1
-done
+wait_service_age
 
 hv_status > "$R/before.txt"
 backend=vulkan; frame_read=on
@@ -283,15 +318,11 @@ ID=$1
 [ -e "$R/result.txt" ] || echo "rc=killed" > "$R/result.txt"
 st restoring
 rm -rf /run/hv-bench-run
+want=/usr/local/bin/homeview
+[ -r /run/hv-try/program ] && want=$(cat /run/hv-try/program)
 systemctl start --no-block homeview.service
 ok=no
-for i in $(seq 1 60); do
-    sleep 0.5
-    [ "$(systemctl is-active homeview.service)" = active ] || continue
-    hp=$(pgrep -xn homeview) || continue
-    [ "$(readlink /proc/$hp/exe)" = /usr/local/bin/homeview ] && { ok=yes; break; }
-done
-sleep 2
+if wait_service_prog "$want"; then ok=yes; fi
 hv_status > "$R/restored.txt"
 echo "service_restored=$ok" >> "$R/result.txt"
 if [ "$ok" = yes ]; then st done; else st done-restore-failed; fi
@@ -383,6 +414,21 @@ function Send-Program([string]$Path) {
     return $remote
 }
 
+function Assert-PiUnlocked([string]$Who) {
+    $chk = Invoke-PiScript 'cur=$(lock_info); if [ -n "$cur" ] && [ "${cur%% *}" != "$HOLDER" ]; then echo "error=the Pi is locked by ${cur%% *} for another ${cur##* } s"; exit 4; fi' @{ HOLDER = $Who }
+    if ($chk.Code -ne 0) { $chk.Lines | ForEach-Object { Write-Output $_ }; exit $chk.Code }
+}
+
+function Resolve-PiProgram([switch]$RequireCustom) {
+    if ($Branch) { return Send-Program (Get-BranchBuild $Branch) }
+    if ($Program -ne 'installed') {
+        if (-not (Test-Path -LiteralPath $Program)) { throw "No such file: $Program" }
+        return Send-Program (Resolve-Path -LiteralPath $Program).Path
+    }
+    if ($RequireCustom) { throw 'Give -Branch <name> or -Program <path>.' }
+    return '/usr/local/bin/homeview'
+}
+
 switch ($Action) {
     'status' {
         $r = Invoke-PiScript 'hv_status'
@@ -412,9 +458,16 @@ rm -f "$LOCK"; echo "lock=none (was: $cur)"
 for u in $(systemctl list-units --all --plain --no-legend 'hv-bench-*' | awk '{print $1}'); do
     echo "stopping=$u"; systemctl stop "$u"
 done
-systemctl is-active homeview.service > /dev/null || systemctl start homeview.service
-sleep 2
-hv_status | grep -E '^(service|program|program_sha256|installed_sha256|bench_units)='
+had_try=0; clear_try || had_try=$?
+hp=$(pgrep -n '^homeview' || true)
+exe=""; [ -n "$hp" ] && exe=$(readlink "/proc/$hp/exe" 2>/dev/null || true)
+if [ "$had_try" = 1 ] || [ "$exe" != /usr/local/bin/homeview ] || [ "$(systemctl is-active homeview.service)" != active ]; then
+    wait_service_age
+    systemctl restart homeview.service
+fi
+ok=no; wait_service_prog /usr/local/bin/homeview && ok=yes
+hv_status | grep -E '^(service|program|program_sha256|installed_sha256|try|bench_units)='
+[ "$ok" = yes ] || { echo "error=homeview.service is not running /usr/local/bin/homeview"; exit 2; }
 '@
         $r = Invoke-PiScript $body
         $r.Lines | ForEach-Object { Write-Output $_ }
@@ -432,17 +485,78 @@ hv_status | grep -E '^(service|program|program_sha256|installed_sha256|bench_uni
         Get-BranchBuild $Branch | Out-Null
         exit 0
     }
+    'try' {
+        if ($Holder) { Assert-Holder; $tryHolder = $Holder } else { $tryHolder = 'try' }
+        Assert-PiUnlocked $tryHolder
+        $piProgram = Resolve-PiProgram -RequireCustom
+        $body = @'
+take_lock "$HOLDER" 5
+release_if_free() { [ "$lock_was" = free ] && rm -f "$LOCK"; }
+trap release_if_free EXIT
+if [ -n "$(systemctl list-units --all --plain --no-legend 'hv-bench-*')" ]; then
+    echo "error=a bench run is active: $(systemctl list-units --all --plain --no-legend 'hv-bench-*' | awk '{print $1}')"
+    exit 5
+fi
+[ -x "$PROG" ] || { echo "error=no program at $PROG"; exit 6; }
+wait_service_age
+install -d -m 0755 "$TRY_DIR" /run/systemd/system/homeview.service.d
+sed "s|/usr/local/bin/homeview|$PROG|g" /usr/local/bin/homeos-launch.sh > "$TRY_DIR/launch.sh"
+chmod 0755 "$TRY_DIR/launch.sh"
+printf '%s\n' "$PROG" > "$TRY_DIR/program"
+printf '[Service]\nExecStart=\nExecStart=/bin/sh %s/launch.sh\n' "$TRY_DIR" > "$TRY_CONF"
+systemctl daemon-reload
+systemctl restart homeview.service
+ok=no; wait_service_prog "$PROG" && ok=yes
+if [ "$ok" != yes ]; then
+    echo "error=homeview.service did not stay active with $PROG; putting /usr/local/bin/homeview back"
+    journalctl -u homeview.service -n 20 --no-pager
+    clear_try || true
+    systemctl restart homeview.service
+    wait_service_prog /usr/local/bin/homeview || true
+    hv_status | grep -E '^(service|program|program_sha256|installed_sha256|try|graphics_choice)='
+    exit 2
+fi
+hv_status | grep -E '^(service|program|program_sha256|installed_sha256|try|graphics_choice)='
+'@
+        $r = Invoke-PiScript $body @{ HOLDER = $tryHolder; PROG = $piProgram }
+        $r.Lines | ForEach-Object { Write-Output $_ }
+        exit $r.Code
+    }
+    'untry' {
+        if ($Holder) { Assert-Holder; $tryHolder = $Holder } else { $tryHolder = 'try' }
+        $body = @'
+take_lock "$HOLDER" 5
+release_if_free() { [ "$lock_was" = free ] && rm -f "$LOCK"; }
+trap release_if_free EXIT
+if [ -n "$(systemctl list-units --all --plain --no-legend 'hv-bench-*')" ]; then
+    echo "error=a bench run is active: $(systemctl list-units --all --plain --no-legend 'hv-bench-*' | awk '{print $1}')"
+    exit 5
+fi
+had_try=0; clear_try || had_try=$?
+hp=$(pgrep -n '^homeview' || true)
+exe=""; [ -n "$hp" ] && exe=$(readlink "/proc/$hp/exe" 2>/dev/null || true)
+if [ "$had_try" = 1 ] || [ "$exe" != /usr/local/bin/homeview ] || [ "$(systemctl is-active homeview.service)" != active ]; then
+    wait_service_age
+    systemctl restart homeview.service
+fi
+ok=no; wait_service_prog /usr/local/bin/homeview && ok=yes
+hv_status | grep -E '^(service|program|program_sha256|installed_sha256|try|graphics_choice)='
+if [ "$ok" != yes ]; then
+    echo "error=homeview.service is not active with /usr/local/bin/homeview"
+    exit 2
+fi
+'@
+        $r = Invoke-PiScript $body @{ HOLDER = $tryHolder }
+        $r.Lines | ForEach-Object { Write-Output $_ }
+        exit $r.Code
+    }
     'bench' {
         Assert-Holder
         if ($TimeLimit -lt 10 -or $TimeLimit -gt 1800) { throw '-TimeLimit must be 10..1800 seconds.' }
         foreach ($e in $SetEnv) { if ($e -notmatch '^[A-Za-z_][A-Za-z0-9_]*=') { throw "-SetEnv entry '$e' is not NAME=value." } }
 
-        $piProgram = '/usr/local/bin/homeview'
-        if ($Branch) { $piProgram = Send-Program (Get-BranchBuild $Branch) }
-        elseif ($Program -ne 'installed') {
-            if (-not (Test-Path -LiteralPath $Program)) { throw "No such file: $Program" }
-            $piProgram = Send-Program (Resolve-Path -LiteralPath $Program).Path
-        }
+        Assert-PiUnlocked $Holder
+        $piProgram = Resolve-PiProgram
 
         if ($ArgLine) { $ProgramArgs = @($ProgramArgs) + @($ArgLine.Split(@(' ', "`t"), [StringSplitOptions]::RemoveEmptyEntries)) }
         foreach ($a in $ProgramArgs) {
