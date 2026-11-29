@@ -20,6 +20,8 @@ pub struct Compositor {
     settings: Settings,
     // Homeview: whether the window's surface was configured so that its frames can be read.
     surface_readable: bool,
+    // Homeview: the hidden pass price measurement, when `HOMEVIEW_PASS_BENCH` is set.
+    pass_bench: Option<crate::passbench::PassBench>,
 }
 
 /// A compositor error.
@@ -228,6 +230,8 @@ impl Compositor {
                         engine,
                         settings,
                         surface_readable: false,
+                        // Read once here, so a normal run pays nothing per frame.
+                        pass_bench: crate::passbench::PassBench::from_env(),
                     });
                 }
                 Err(error) => {
@@ -287,6 +291,20 @@ pub fn present<T: AsRef<str>>(
                 viewport,
                 overlay,
             );
+
+            // Homeview: the pass price measurement adds its passes after the frame.
+            if let Some(pass_bench) = compositor.pass_bench.as_mut() {
+                let size = viewport.physical_size();
+                pass_bench.after_frame(
+                    &mut compositor.engine,
+                    &compositor.device,
+                    &compositor.queue,
+                    &mut encoder,
+                    view,
+                    frame.texture.format(),
+                    (size.width, size.height),
+                );
+            }
 
             let started = crate::bench::start();
             let _ = compositor.engine.submit(&compositor.queue, encoder);

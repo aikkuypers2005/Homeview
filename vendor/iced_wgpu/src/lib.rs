@@ -35,6 +35,7 @@ pub mod geometry;
 mod buffer;
 mod color;
 mod engine;
+mod passbench;
 mod quad;
 mod text;
 mod triangle;
