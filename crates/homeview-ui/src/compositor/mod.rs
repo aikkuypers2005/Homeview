@@ -16,7 +16,7 @@ pub mod material;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use bytemuck::{Pod, Zeroable};
@@ -30,12 +30,44 @@ use iced_wgpu::primitive::Renderer as _;
 const BLUR_HALVINGS: u32 = 3;
 /// Pictures and settings nobody has used for this long are thrown away.
 const UNUSED_AFTER: Duration = Duration::from_secs(8);
-/// How many large unused pictures are kept for reuse (two full screens is 18 MB).
-const MOST_SPARE: usize = 2;
+/// How many spare pictures are kept per size bucket: up to two full-screen spares (~18 MB)
+/// plus up to two card-sized spares (~7 MB), so card snapshots never evict the full-screen pool.
+const MOST_SPARE_PER_BUCKET: usize = 2;
 
-/// Whether a picture of `size` is large enough to keep for reuse: about half a screen or more.
-fn worth_keeping(size: (u32, u32)) -> bool {
-    u64::from(size.0) * u64::from(size.1) >= 1_000_000
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpareBucket {
+    /// Full-screen and near-full-screen snapshots (at least 1 Mpx, ~9 MB at 1920×1200).
+    Large,
+    /// Card-sized snapshots (250 Kpx to 1 Mpx, ~1.6–4 MB).
+    Medium,
+}
+
+/// Classifies a picture of `size` for spare-pool reuse. Tiny helper pictures (blur steps,
+/// quarter-size glow, 1×1 blank) return `None` and are dropped rather than pooled.
+fn spare_bucket(size: (u32, u32)) -> Option<SpareBucket> {
+    let pixels = u64::from(size.0) * u64::from(size.1);
+    if pixels >= 1_000_000 {
+        Some(SpareBucket::Large)
+    } else if pixels >= 250_000 {
+        Some(SpareBucket::Medium)
+    } else {
+        None
+    }
+}
+
+/// Slots whose transition has ended and whose chip memory can return to the spare pool on the
+/// next frame preparation rather than waiting `UNUSED_AFTER` (8 s) for the cleanup sweep.
+fn released_slots() -> &'static Mutex<Vec<u64>> {
+    static RELEASED: OnceLock<Mutex<Vec<u64>>> = OnceLock::new();
+    RELEASED.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Returns `slot`'s picture to the spare pool on the next frame preparation so the next
+/// transition can reuse its GPU memory without a fresh allocation.
+pub fn release(slot: Slot) {
+    if let Ok(mut queue) = released_slots().lock() {
+        queue.push(slot.0);
+    }
 }
 
 /// True when the frame can be read, so snapshots, fades and blur work.
@@ -777,9 +809,11 @@ fn gpu_for<'a>(
 ) -> Option<(&'a mut Gpu, (u32, u32))> {
     let frame_size = storage.get::<FrameSource>()?.size;
     if storage.get::<Gpu>().map(|gpu| gpu.format) != Some(format) {
-        storage.store(Gpu::new(device, format));
+        storage.store(Gpu::new(device, format, frame_size));
     }
-    Some((storage.get_mut::<Gpu>()?, frame_size))
+    let gpu = storage.get_mut::<Gpu>()?;
+    gpu.drain_releases();
+    Some((gpu, frame_size))
 }
 
 /// For a background that is cheaper to draw small: gets ready to draw it at one `divisor`th
@@ -875,7 +909,7 @@ fn derived(base: u64, purpose: u64) -> u64 {
 const BLANK: u64 = u64::MAX;
 
 impl Gpu {
-    fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, frame_size: (u32, u32)) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("homeview compositor shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/compositor.wgsl").into()),
@@ -1017,7 +1051,7 @@ impl Gpu {
             ),
         };
         let alignment = device.limits().min_uniform_buffer_offset_alignment as usize;
-        Self {
+        let mut gpu = Self {
             format,
             picture_layout,
             sampler,
@@ -1046,27 +1080,20 @@ impl Gpu {
             settings: HashMap::new(),
             lists: HashMap::new(),
             last_cleanup: Instant::now(),
-        }
-    }
-
-    /// Makes sure the picture `key` exists with `size`, creating or replacing it if not.
-    fn ensure_picture(&mut self, device: &wgpu::Device, key: u64, size: (u32, u32)) {
-        let size = (size.0.max(1), size.1.max(1));
-        if let Some(picture) = self.pictures.get_mut(&key) {
-            if picture.size == size {
-                picture.used = Instant::now();
-                return;
+        };
+        gpu.pictures.insert(BLANK, gpu.make_picture(device, (1, 1)));
+        // Pre-allocate two full-screen spare pictures while Home renders its first frame: on
+        // the Pi, creating 9 MB CMA textures lazily on the first tap adds ~75 ms to frame 1.
+        if spare_bucket(frame_size) == Some(SpareBucket::Large) {
+            for _ in 0..MOST_SPARE_PER_BUCKET {
+                let picture = gpu.make_picture(device, frame_size);
+                gpu.spare.push(picture);
             }
         }
-        if let Some(old) = self.pictures.remove(&key) {
-            self.keep_spare(old);
-        }
-        if let Some(index) = self.spare.iter().position(|p| p.size == size) {
-            let mut picture = self.spare.swap_remove(index);
-            picture.used = Instant::now();
-            self.pictures.insert(key, picture);
-            return;
-        }
+        gpu
+    }
+
+    fn make_picture(&self, device: &wgpu::Device, size: (u32, u32)) -> Picture {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("homeview compositor picture"),
             size: wgpu::Extent3d {
@@ -1110,28 +1137,74 @@ impl Gpu {
                 },
             ],
         });
-        self.pictures.insert(
-            key,
-            Picture {
-                view,
-                bind_group,
-                nearest_bind_group,
-                size,
-                used: Instant::now(),
-                _texture: texture,
-            },
-        );
+        Picture {
+            view,
+            bind_group,
+            nearest_bind_group,
+            size,
+            used: Instant::now(),
+            _texture: texture,
+        }
+    }
+
+    /// Moves any slots released by settled transitions back into the spare pool immediately.
+    fn drain_releases(&mut self) {
+        let keys: Vec<u64> = match released_slots().lock() {
+            Ok(mut queue) if !queue.is_empty() => std::mem::take(&mut *queue),
+            _ => return,
+        };
+        for key in keys {
+            if key == BLANK {
+                continue;
+            }
+            if let Some(picture) = self.pictures.remove(&key) {
+                self.keep_spare(picture);
+            }
+        }
+    }
+
+    /// Makes sure the picture `key` exists with `size`, creating or replacing it if not.
+    fn ensure_picture(&mut self, device: &wgpu::Device, key: u64, size: (u32, u32)) {
+        let size = (size.0.max(1), size.1.max(1));
+        if let Some(picture) = self.pictures.get_mut(&key) {
+            if picture.size == size {
+                picture.used = Instant::now();
+                return;
+            }
+        }
+        if let Some(old) = self.pictures.remove(&key) {
+            self.keep_spare(old);
+        }
+        if let Some(index) = self.spare.iter().position(|p| p.size == size) {
+            let mut picture = self.spare.swap_remove(index);
+            picture.used = Instant::now();
+            self.pictures.insert(key, picture);
+            return;
+        }
+        let picture = self.make_picture(device, size);
+        self.pictures.insert(key, picture);
     }
 
     /// Keeps a picture nobody uses for a later one of the same size, if it is large enough
-    /// to be worth it; the oldest spare goes when there are too many.
+    /// to be worth it; the oldest spare in the same size bucket goes when that bucket is full.
     fn keep_spare(&mut self, picture: Picture) {
-        if !worth_keeping(picture.size) {
+        let Some(bucket) = spare_bucket(picture.size) else {
             return;
-        }
+        };
         self.spare.push(picture);
-        if self.spare.len() > MOST_SPARE {
-            self.spare.remove(0);
+        let in_bucket = self
+            .spare
+            .iter()
+            .filter(|p| spare_bucket(p.size) == Some(bucket))
+            .count();
+        if in_bucket > MOST_SPARE_PER_BUCKET {
+            if let Some(oldest) = self
+                .spare
+                .iter()
+                .position(|p| spare_bucket(p.size) == Some(bucket))
+            {
+                self.spare.remove(oldest);
+            }
         }
     }
 
@@ -1836,13 +1909,23 @@ mod tests {
 
     #[test]
     fn only_large_unused_pictures_are_kept_for_reuse() {
-        assert!(
-            worth_keeping((1920, 1200)),
+        assert_eq!(
+            spare_bucket((1920, 1200)),
+            Some(SpareBucket::Large),
             "the whole screen behind a move"
         );
-        assert!(worth_keeping((1100, 920)), "a large card");
-        assert!(!worth_keeping((480, 300)), "the glow, drawn small");
-        assert!(!worth_keeping((240, 150)), "a blur step");
+        assert_eq!(
+            spare_bucket((1100, 920)),
+            Some(SpareBucket::Large),
+            "a large card"
+        );
+        assert_eq!(
+            spare_bucket((600, 700)),
+            Some(SpareBucket::Medium),
+            "a medium detail card stays in its own bucket so it never evicts full-screen spares"
+        );
+        assert_eq!(spare_bucket((480, 300)), None, "the glow, drawn small");
+        assert_eq!(spare_bucket((240, 150)), None, "a blur step");
     }
 
     #[test]

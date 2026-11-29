@@ -211,6 +211,14 @@ fn named(key: LayerKey, purpose: u64) -> u64 {
         .wrapping_add(purpose.wrapping_mul(0xD6E8_FEB8_6659_FD93))
 }
 
+/// Returns a layer's transition snapshots to the compositor's spare pool as soon as its move
+/// settles so the next transition reuses their GPU memory without allocating.
+fn release_pictures(key: LayerKey) {
+    compositor::release(Slot(named(key, BACK)));
+    compositor::release(Slot(named(key, BACK_BLURRED)));
+    compositor::release(Slot(named(key, FRONT)));
+}
+
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
@@ -338,6 +346,9 @@ impl<Message> Stage<'_, Message> {
         let target = if present { 1.0 } else { 0.0 };
         if self.instant || presentation == Presentation::Root {
             state.progress.jump(target);
+            if state.pictured.swap(false, Ordering::AcqRel) {
+                release_pictures(state.key);
+            }
             return;
         }
         if present && state.progress.at_rest() {
@@ -467,6 +478,11 @@ impl<Message> Widget<Message, Theme, Renderer> for Stage<'_, Message> {
             }
             state.layers.push(layer_state);
             children.push(layer_tree);
+        }
+        for (old, _) in old_layers {
+            if old.pictured.swap(false, Ordering::AcqRel) {
+                release_pictures(old.key);
+            }
         }
 
         for (index, overlay) in self.overlays.iter().enumerate() {
@@ -648,9 +664,14 @@ impl<Message> Stage<'_, Message> {
             for (layer, layer_state) in self.layers.iter().zip(state.layers.iter_mut()) {
                 if layer_state.progress.is_moving(now) {
                     any_moving = true;
-                } else if !layer_state.shown && !layer_state.gone_reported {
-                    layer_state.gone_reported = true;
-                    shell.publish((self.on_gone)(layer.key));
+                } else {
+                    if layer_state.pictured.swap(false, Ordering::AcqRel) {
+                        release_pictures(layer.key);
+                    }
+                    if !layer_state.shown && !layer_state.gone_reported {
+                        layer_state.gone_reported = true;
+                        shell.publish((self.on_gone)(layer.key));
+                    }
                 }
                 // A card that was dragged and let go springs back to its place.
                 if !layer_state.pull.at_rest() {
