@@ -4,6 +4,7 @@ use iced::widget::canvas::{self, Canvas, Path, Stroke};
 use iced::{mouse, Color, Element, Length, Point, Rectangle, Renderer, Theme};
 
 use crate::motion::clock;
+use crate::widgets::cached::Cached;
 use crate::widgets::motion::ticking;
 
 const SPOKES: usize = 8;
@@ -33,48 +34,50 @@ fn leading_spoke(phase: f32) -> usize {
 }
 
 impl<Message> canvas::Program<Message> for Spinner {
-    type State = ();
+    type State = Cached<(Color, usize)>;
 
     fn draw(
         &self,
-        _state: &Self::State,
+        state: &Self::State,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let center = frame.center();
-        let radius = bounds.width.min(bounds.height) / 2.0;
         let lead = leading_spoke(if self.moving { clock::phase() } else { 0.0 });
+        vec![
+            state.draw(renderer, bounds.size(), (self.color, lead), |frame| {
+                let center = frame.center();
+                let radius = bounds.width.min(bounds.height) / 2.0;
 
-        for spoke in 0..SPOKES {
-            // Spokes fade the further they trail behind the leading one.
-            let behind = (lead + SPOKES - spoke) % SPOKES;
-            let alpha = 1.0 - behind as f32 / SPOKES as f32 * 0.82;
-            let angle =
-                spoke as f32 / SPOKES as f32 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
-            let (sin, cos) = angle.sin_cos();
-            let from = Point::new(
-                center.x + cos * radius * 0.48,
-                center.y + sin * radius * 0.48,
-            );
-            let to = Point::new(
-                center.x + cos * radius * 0.92,
-                center.y + sin * radius * 0.92,
-            );
-            frame.stroke(
-                &Path::line(from, to),
-                Stroke::default()
-                    .with_width((radius * 0.20).max(1.5))
-                    .with_line_cap(canvas::LineCap::Round)
-                    .with_color(Color {
-                        a: self.color.a * alpha,
-                        ..self.color
-                    }),
-            );
-        }
-        vec![frame.into_geometry()]
+                for spoke in 0..SPOKES {
+                    // Spokes fade the further they trail behind the leading one.
+                    let behind = (lead + SPOKES - spoke) % SPOKES;
+                    let alpha = 1.0 - behind as f32 / SPOKES as f32 * 0.82;
+                    let angle = spoke as f32 / SPOKES as f32 * std::f32::consts::TAU
+                        - std::f32::consts::FRAC_PI_2;
+                    let (sin, cos) = angle.sin_cos();
+                    let from = Point::new(
+                        center.x + cos * radius * 0.48,
+                        center.y + sin * radius * 0.48,
+                    );
+                    let to = Point::new(
+                        center.x + cos * radius * 0.92,
+                        center.y + sin * radius * 0.92,
+                    );
+                    frame.stroke(
+                        &Path::line(from, to),
+                        Stroke::default()
+                            .with_width((radius * 0.20).max(1.5))
+                            .with_line_cap(canvas::LineCap::Round)
+                            .with_color(Color {
+                                a: self.color.a * alpha,
+                                ..self.color
+                            }),
+                    );
+                }
+            }),
+        ]
     }
 }
 

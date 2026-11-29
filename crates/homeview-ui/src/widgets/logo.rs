@@ -296,40 +296,40 @@ fn slider_path(p: Placement, slider: (f32, f32, f32, f32, f32, f32, f32)) -> Pat
 }
 
 impl<Message> canvas::Program<Message> for Logo {
-    type State = ();
+    type State = crate::widgets::cached::Cached<()>;
 
     fn draw(
         &self,
-        _state: &Self::State,
+        state: &Self::State,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let size = bounds.width.min(bounds.height);
-        let at = |x: f32, y: f32| Point::new(x * size, y * size);
-        let tile_glow = Gradient::Linear(
-            gradient::Linear::new(at(0.12, 0.0), at(0.88, 1.0))
-                .add_stop(0.0, SKY)
-                .add_stop(1.0, ROSE),
-        );
+        vec![state.draw(renderer, bounds.size(), (), |frame| {
+            let size = bounds.width.min(bounds.height);
+            let at = |x: f32, y: f32| Point::new(x * size, y * size);
+            let tile_glow = Gradient::Linear(
+                gradient::Linear::new(at(0.12, 0.0), at(0.88, 1.0))
+                    .add_stop(0.0, SKY)
+                    .add_stop(1.0, ROSE),
+            );
 
-        // The icon shape, in the colours of the Home Screen, slightly deepened.
-        let shape = closed(&outline(size));
-        frame.fill(&shape, tile_glow.clone());
-        frame.fill(&shape, VEIL);
+            // The icon shape, in the colours of the Home Screen, slightly deepened.
+            let shape = closed(&outline(size));
+            frame.fill(&shape, tile_glow.clone());
+            frame.fill(&shape, VEIL);
 
-        // The white house, then the three slider holes repainted with the tile's own glow and veil
-        // because iced's canvas cannot erase.
-        let placement = Placement::for_tile(size);
-        frame.fill(&house_path(placement), Color::WHITE);
-        for slider in SLIDERS {
-            let hole = slider_path(placement, slider);
-            frame.fill(&hole, tile_glow.clone());
-            frame.fill(&hole, VEIL);
-        }
-        vec![frame.into_geometry()]
+            // The white house, then the three slider holes repainted with the tile's own glow and veil
+            // because iced's canvas cannot erase.
+            let placement = Placement::for_tile(size);
+            frame.fill(&house_path(placement), Color::WHITE);
+            for slider in SLIDERS {
+                let hole = slider_path(placement, slider);
+                frame.fill(&hole, tile_glow.clone());
+                frame.fill(&hole, VEIL);
+            }
+        })]
     }
 }
 
