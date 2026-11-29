@@ -282,6 +282,19 @@ def check_rootfs(rootfs: Path, repo_root: Path, artifact_dir: Path) -> None:
     timer_text = (rootfs / "etc/systemd/system/homeos-report.timer").read_text()
     assert "OnStartupSec=30s" in timer_text and "OnStartupSec=120s" in timer_text
 
+    # Wi-Fi after a restart: country set before NetworkManager, remembered by the dispatcher
+    # hook, and a retry timer for when NetworkManager gives up on the saved network.
+    for script in ("usr/local/bin/homeos-wifi-country.sh", "usr/local/bin/homeos-wifi-retry.sh",
+                   "etc/NetworkManager/dispatcher.d/50-homeos-wifi-country"):
+        path = rootfs / script
+        assert path.is_file() and os.access(path, os.X_OK), f"Missing or not executable: /{script}"
+    country_unit = (rootfs / "etc/systemd/system/homeos-wifi-country.service").read_text()
+    assert "Before=NetworkManager.service" in country_unit
+    assert (rootfs / "etc/systemd/system/multi-user.target.wants/homeos-wifi-country.service").is_symlink(), \
+        "homeos-wifi-country.service is not enabled"
+    assert (rootfs / "etc/systemd/system/timers.target.wants/homeos-wifi-retry.timer").is_symlink(), \
+        "homeos-wifi-retry.timer is not enabled"
+
     # Verify deploy/*.rules match the installed HomeOS rules (with pi -> homeview).
     for rule in ("50-homeview-network.rules", "50-homeview-power.rules", "50-homeview-time.rules"):
         expected_rule = (repo_root / "deploy" / rule).read_text().replace(

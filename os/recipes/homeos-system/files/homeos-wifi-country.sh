@@ -38,9 +38,26 @@ esac
 # 00 is the world domain itself, nothing to set.
 [ "$country" != "00" ] || exit 0
 
-if iw reg set "$country"; then
-    echo "Wi-Fi regulatory country set to $country"
-else
-    echo "Could not set Wi-Fi regulatory country $country" >&2
+# The Wi-Fi driver (brcmfmac, which pulls in cfg80211) is loaded by udev, possibly after this
+# service starts. A setting made before the chip exists would not reach its firmware, so wait
+# for the chip to appear (it normally does about 6 s after power-on).
+waited=0
+while ! ls /sys/class/ieee80211/ 2> /dev/null | grep -q .; do
+    if [ "$waited" -ge 30 ]; then
+        echo "No Wi-Fi chip after 30 s; regulatory country $country not set" >&2
+        exit 0
+    fi
+    sleep 1
+    waited=$((waited + 1))
+done
+
+if ! iw reg set "$country"; then
+    echo "iw reg set $country failed" >&2
+    exit 0
 fi
+# The kernel applies the setting asynchronously; report what it shows, so homeos-report.txt
+# and the journal tell whether it took (global line, then the chip's own line).
+sleep 1
+now="$(iw reg get 2> /dev/null | sed -n 's/^country \([0-9A-Z][0-9A-Z]\):.*/\1/p' | tr '\n' ' ')"
+echo "Wi-Fi regulatory country set to $country after ${waited} s (iw reg get: ${now:-nothing})"
 exit 0
