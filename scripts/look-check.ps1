@@ -38,6 +38,7 @@ param(
     [switch]$SkipCargoChecks,
     [switch]$CompareOnly,
     [switch]$PiMode,
+    [switch]$RoundingMode,
     # Graphics level for the picture runs (full, balanced, reduced); empty = the program's
     # default (Automatic, which is Full on this PC). Balanced is what the Pi uses.
     [string]$Graphics = '',
@@ -47,10 +48,22 @@ param(
 $ErrorActionPreference = 'Stop'
 # PowerShell -File turns "a,b" into one string, so accept comma-separated names too.
 $Sets = @($Sets | ForEach-Object { $_ -split ',' } | Where-Object { $_ -ne '' })
-# Pi mode compares two sets already taken on the Pi (before and after a change), so nothing is
-# built or run here; a difference of at most 1 per channel is accepted there (board #183).
+# Both -PiMode and -RoundingMode accept per-channel rounding of 1 and isolated step-2 points
+# (<= 0.01% in Pi mode, <= 0.05% in RoundingMode), failing on any step >= 3. PiMode implies
+# -CompareOnly; RoundingMode runs the full check and saves side-by-side diffs for review.
 $tolerance = 0
-if ($PiMode) { $CompareOnly = $true; $tolerance = 1 }
+$maxStep2Bps = 0   # basis points (1 bp = 0.01%)
+$saveToleratedDiff = $false
+if ($PiMode) {
+    $CompareOnly = $true
+    $tolerance = 1
+    $maxStep2Bps = 1
+}
+if ($RoundingMode) {
+    $tolerance = 1
+    $maxStep2Bps = 5
+    $saveToleratedDiff = $true
+}
 $started = Get-Date
 # The repository this script belongs to: worktrees and the shared build folder live in its target.
 $home_repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -104,9 +117,9 @@ public static class LookDiff {
     }
 
     // masks: x, y, w, h repeated. Every channel, alpha too, must match exactly elsewhere,
-    // unless a tolerance is given (Pi mode): then a point differing by at most that much in
-    // every channel is counted apart and does not fail the picture.
-    public static LookResult Compare(string refPath, string newPath, int[] masks, string sidePath, int tolerance) {
+    // unless a tolerance is given (Pi mode / RoundingMode): points within tolerance or isolated
+    // step-2 points within maxStep2Bps (basis points, 1 bp = 0.01%) are accepted and listed.
+    public static LookResult Compare(string refPath, string newPath, int[] masks, string sidePath, int tolerance, int maxStep2Bps, bool saveToleratedDiff) {
         var res = new LookResult();
         using (var a = new Bitmap(refPath)) using (var b = new Bitmap(newPath)) {
             if (a.Width != b.Width || a.Height != b.Height) {
@@ -121,22 +134,26 @@ public static class LookDiff {
                 for (int y = Math.Max(0, masks[m + 1]); y < Math.Min(h, masks[m + 1] + masks[m + 3]); y++)
                     for (int x = Math.Max(0, masks[m]); x < Math.Min(w, masks[m] + masks[m + 2]); x++)
                         inMask[y * w + x] = true;
-            var differ = new bool[w * h];
+            var differ = new byte[w * h]; // 1 = tolerated small delta, 2 = > tolerance
             res.X0 = int.MaxValue; res.Y0 = int.MaxValue; res.X1 = -1; res.Y1 = -1;
+            int tx0 = int.MaxValue, ty0 = int.MaxValue, tx1 = -1, ty1 = -1;
             for (int y = 0; y < h; y++) {
                 for (int x = 0; x < w; x++) {
                     int i = y * sa + x * 4, j = y * sb + x * 4, d = 0;
                     for (int c = 0; c < 4; c++) d = Math.Max(d, Math.Abs(pa[i + c] - pb[j + c]));
                     if (d == 0) continue;
                     if (inMask[y * w + x]) { res.Masked++; continue; }
+                    if (x < tx0) tx0 = x; if (y < ty0) ty0 = y;
+                    if (x > tx1) tx1 = x; if (y > ty1) ty1 = y;
                     if (d <= tolerance) {
+                        differ[y * w + x] = 1;
                         res.Small++;
                         if (d > res.SmallMax) res.SmallMax = d;
                         if (Flat(pa, sa, w, h, x, y)) res.SmallFlat++;
                         continue;
                     }
                     if (d == 2) res.Step2++;
-                    differ[y * w + x] = true;
+                    differ[y * w + x] = 2;
                     res.Count++;
                     if (d > res.MaxDelta) res.MaxDelta = d;
                     if (x < res.X0) res.X0 = x; if (y < res.Y0) res.Y0 = y;
@@ -144,23 +161,27 @@ public static class LookDiff {
                 }
             }
             res.TotalPixels = (long)w * h;
-            if (res.Count == 0) { res.Status = "same"; return res; }
-            // Pi mode (#250): step 1 is accepted, and isolated points at step 2 under 0.01% of
-            // the picture are accepted and listed; 3 or more, or a larger patch, fails.
-            if (tolerance > 0 && res.MaxDelta <= 2 && res.Step2 * 10000L <= res.TotalPixels) {
+            bool step2Accepted = tolerance > 0 && res.Count > 0 && res.MaxDelta <= 2 && res.Step2 * 10000L <= res.TotalPixels * maxStep2Bps;
+            if (res.Count == 0 || step2Accepted) {
                 res.Status = "same";
+                if (saveToleratedDiff && (res.Small > 0 || res.Step2 > 0) && sidePath != null) {
+                    res.X0 = tx0; res.Y0 = ty0; res.X1 = tx1; res.Y1 = ty1;
+                    int maxS = res.Step2 > 0 ? 2 : res.SmallMax;
+                    res.Detail = (res.Small + res.Step2) + " tolerated points, max step " + maxS + " of 255";
+                    Side(a, b, pa, sa, differ, inMask, res, sidePath, true);
+                }
                 return res;
             }
             res.Status = "differ";
             res.Detail = res.Count + " points differ, within x " + res.X0 + ".." + res.X1 + " y " + res.Y0 + ".." + res.Y1 + ", largest step " + res.MaxDelta + " of 255";
-            if (sidePath != null) Side(a, b, pa, sa, differ, inMask, res, sidePath);
+            if (sidePath != null) Side(a, b, pa, sa, differ, inMask, res, sidePath, false);
             return res;
         }
     }
 
-    // Reference | new | where they differ (magenta on a dimmed reference, masks blue), and a
-    // magnified crop of both when the difference is small enough to be missed at full size.
-    static void Side(Bitmap a, Bitmap b, byte[] pa, int sa, bool[] differ, bool[] inMask, LookResult r, string path) {
+    // Reference | new | where they differ (magenta on a dimmed reference, cyan for tolerated
+    // step 1, masks blue), and a magnified crop when the region is small enough.
+    static void Side(Bitmap a, Bitmap b, byte[] pa, int sa, byte[] differ, bool[] inMask, LookResult r, string path, bool showTolerated) {
         int w = a.Width, h = a.Height;
         var map = new Bitmap(w, h, PixelFormat.Format32bppArgb);
         var md = map.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
@@ -168,7 +189,8 @@ public static class LookDiff {
         for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
             int i = y * sa + x * 4, o = y * md.Stride + x * 4, p = y * w + x;
             byte g = (byte)((pa[i] + pa[i + 1] + pa[i + 2]) / 9);
-            if (differ[p]) { mb[o] = 255; mb[o + 1] = 0; mb[o + 2] = 255; }
+            if (differ[p] == 2) { mb[o] = 255; mb[o + 1] = 0; mb[o + 2] = 255; }
+            else if (showTolerated && differ[p] == 1) { mb[o] = 255; mb[o + 1] = 255; mb[o + 2] = 0; }
             else if (inMask[p]) { mb[o] = (byte)Math.Min(255, g + 90); mb[o + 1] = g; mb[o + 2] = g; }
             else { mb[o] = g; mb[o + 1] = g; mb[o + 2] = g; }
             mb[o + 3] = 255;
@@ -445,14 +467,16 @@ if ($MakeReference) {
             $compared++
             $side = Join-Path $diffDir ("$set-" + $name)
             New-Item -ItemType Directory -Force -Path $diffDir | Out-Null
-            $r = [LookDiff]::Compare((Join-Path $refDir $name), (Join-Path $newDir $name), (Masks-For $masks $set $name), $side, $tolerance)
+            $r = [LookDiff]::Compare((Join-Path $refDir $name), (Join-Path $newDir $name), (Masks-For $masks $set $name), $side, $tolerance, $maxStep2Bps, $saveToleratedDiff)
             if ($r.Masked -gt 0) { $maskedPics++ }
-            if ($r.Small -gt 0 -or ($PiMode -and $r.Step2 -gt 0 -and $r.Status -eq 'same')) {
+            if ($r.Small -gt 0 -or ($tolerance -gt 0 -and $r.Step2 -gt 0 -and $r.Status -eq 'same')) {
                 $tolerated++
-                $msg = "pi   {0}/{1}: {2} points differ by at most {3} ({4} of them inside plain fills)" -f $set, $name, $r.Small, $r.SmallMax, $r.SmallFlat
+                $tag = if ($PiMode) { 'pi  ' } else { 'rnd ' }
+                $limitPct = $maxStep2Bps / 100.0
+                $msg = "{0} {1}/{2}: {3} points differ by at most {4} ({5} of them inside plain fills)" -f $tag, $set, $name, $r.Small, $r.SmallMax, $r.SmallFlat
                 if ($r.Step2 -gt 0 -and $r.Status -eq 'same') {
                     $pct = 100.0 * $r.Step2 / $r.TotalPixels
-                    $msg += ("; {0} points at step 2 ({1:0.0000}%, within x {2}..{3} y {4}..{5}, accepted <= 0.01%)" -f $r.Step2, $pct, $r.X0, $r.X1, $r.Y0, $r.Y1)
+                    $msg += ("; {0} points at step 2 ({1:0.0000}%, within x {2}..{3} y {4}..{5}, accepted <= {6:0.00}%)" -f $r.Step2, $pct, $r.X0, $r.X1, $r.Y0, $r.Y1, $limitPct)
                 }
                 Say $msg
             }
@@ -463,11 +487,12 @@ if ($MakeReference) {
         }
     }
     Say "compared $compared pictures: $differing differ; $maskedPics had differences only inside agreed masks"
-    if ($PiMode) { Say "Pi mode: $tolerated pictures differ only by at most $tolerance per channel (accepted on the Pi)" }
+    if ($PiMode) { Say "Pi mode: $tolerated pictures differ within accepted rounding (<= 1, or step 2 <= 0.01%)" }
+    elseif ($RoundingMode) { Say "Rounding mode: $tolerated pictures differ within accepted rounding (<= 1, or step 2 <= 0.05%)" }
     if ($skipped.Count -gt 0) {
         Say ("NOT JUDGED ({0}, they do not repeat between runs of the same code): {1}" -f $skipped.Count, ($skipped -join ' '))
     }
-    if ($differing -gt 0) { Say "side-by-side pictures: $diffDir" }
+    if ($differing -gt 0 -or ($saveToleratedDiff -and $tolerated -gt 0)) { Say "side-by-side pictures: $diffDir" }
 }
 
 $total = ((Get-Date) - $started).TotalSeconds
