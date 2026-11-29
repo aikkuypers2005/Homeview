@@ -45,6 +45,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# PowerShell -File turns "a,b" into one string, so accept comma-separated names too.
+$Sets = @($Sets | ForEach-Object { $_ -split ',' } | Where-Object { $_ -ne '' })
 # Pi mode compares two sets already taken on the Pi (before and after a change), so nothing is
 # built or run here; a difference of at most 1 per channel is accepted there (board #183).
 $tolerance = 0
