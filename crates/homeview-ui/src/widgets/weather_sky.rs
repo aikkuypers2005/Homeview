@@ -200,6 +200,7 @@ impl shader::Primitive for WeatherSkyPrimitive {
 
         if let Some(pipe) = storage.get_mut::<WeatherSkyPipeline>() {
             pipe.drawn_small = small.is_some();
+            iced_wgpu::bench::upload(); // Counted for `--bench`; does nothing otherwise.
             queue.write_buffer(&pipe.uniform_buf, 0, bytemuck::bytes_of(&updated));
         }
     }
@@ -217,6 +218,9 @@ impl shader::Primitive for WeatherSkyPrimitive {
 
         if pipe.drawn_small {
             let drawn = compositor::with_picture(storage, SKY_PICTURE, |picture| {
+                // Counted for `--bench`; does nothing otherwise. One pass, one draw.
+                iced_wgpu::bench::pass_named("sky small");
+                iced_wgpu::bench::draw();
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("homeview_weather_sky_small_pass"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -241,6 +245,9 @@ impl shader::Primitive for WeatherSkyPrimitive {
             }
         }
 
+        // Counted for `--bench`; does nothing otherwise. One pass, one draw.
+        iced_wgpu::bench::pass_named("sky stretch");
+        iced_wgpu::bench::draw();
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("homeview_weather_sky_pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {

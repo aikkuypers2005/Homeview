@@ -343,6 +343,7 @@ impl Atlas {
                 usage: wgpu::BufferUsages::COPY_SRC,
             });
 
+        crate::bench::upload(); // Homeview: counted for `--bench`.
         encoder.copy_buffer_to_texture(
             wgpu::ImageCopyBuffer {
                 buffer: &buffer,
@@ -406,6 +407,7 @@ impl Atlas {
                 continue;
             }
 
+            crate::bench::upload(); // Homeview: counted for `--bench`.
             encoder.copy_texture_to_texture(
                 wgpu::ImageCopyTexture {
                     texture: &self.texture,

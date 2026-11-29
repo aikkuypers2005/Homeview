@@ -148,6 +148,7 @@ impl Pipeline {
         render_pass.set_bind_group(0, constants, &[]);
         render_pass.set_vertex_buffer(0, layer.instances.slice(..));
 
+        crate::bench::draw(); // Homeview: counted for `--bench`.
         render_pass.draw(0..6, range.start as u32..range.end as u32);
     }
 }

@@ -474,6 +474,7 @@ impl Gpu {
             }
         });
         setting.used = Instant::now();
+        iced_wgpu::bench::upload(); // Counted for `--bench`; does nothing otherwise.
         queue.write_buffer(&setting.buffer, 0, bytemuck::bytes_of(&params));
     }
 
@@ -502,6 +503,9 @@ impl Gpu {
         else {
             return;
         };
+        // Counted for `--bench`; does nothing otherwise. One pass, one draw.
+        iced_wgpu::bench::pass_named("compositor picture");
+        iced_wgpu::bench::draw();
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("homeview compositor picture pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -539,6 +543,9 @@ impl Gpu {
         if clip.width == 0 || clip.height == 0 {
             return;
         }
+        // Counted for `--bench`; does nothing otherwise. One pass, one draw.
+        iced_wgpu::bench::pass_named("compositor onto frame");
+        iced_wgpu::bench::draw();
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("homeview compositor frame pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
