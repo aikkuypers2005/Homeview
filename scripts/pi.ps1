@@ -26,8 +26,8 @@
 .EXAMPLE
     powershell -File scripts\pi.ps1 status
     powershell -File scripts\pi.ps1 lock -Holder measure -Minutes 60
-    powershell -File scripts\pi.ps1 bench -Holder measure -ProgramArgs '--bench','bench.txt'
-    powershell -File scripts\pi.ps1 bench -Holder measure -Branch perf/measure -ProgramArgs '--bench','bench.txt'
+    powershell -File scripts\pi.ps1 bench -Holder measure -ArgLine '--bench bench.txt'
+    powershell -File scripts\pi.ps1 bench -Holder measure -Branch perf/measure -ArgLine '--bench bench.txt'
     powershell -File scripts\pi.ps1 unlock -Holder measure
 #>
 [CmdletBinding()]
@@ -50,6 +50,13 @@ param(
 
     # Arguments for Homeview after `--fullscreen` (the launcher always passes that one).
     [string[]]$ProgramArgs = @(),
+
+    # The same as one string split at spaces, e.g. -ArgLine '--bench bench.txt'. Use this with
+    # `powershell -File`, which hands '-ProgramArgs a,b' over as the single word "a,b".
+    [string]$ArgLine = '',
+
+    # Options for cage itself. The launcher uses -s; add -D for cage's and wlroots' debug log.
+    [string]$CageArgs = '-s',
 
     # Extra environment for the run, as NAME=value. Later entries win over the service's own.
     [string[]]$SetEnv = @(),
@@ -413,8 +420,14 @@ hv_status | grep -E '^(service|program|program_sha256|installed_sha256|bench_uni
             $piProgram = Send-Program (Resolve-Path -LiteralPath $Program).Path
         }
 
+        if ($ArgLine) { $ProgramArgs = @($ProgramArgs) + @($ArgLine.Split(@(' ', "`t"), [StringSplitOptions]::RemoveEmptyEntries)) }
+        foreach ($a in $ProgramArgs) {
+            if ($a -match '^--[a-z-]+,') { throw "Argument '$a' looks like a list squashed by powershell -File; use -ArgLine '$($a.Replace(',', ' '))'." }
+        }
         $id = (Get-Date).ToString('yyyyMMdd-HHmmss') + "-$Holder"
-        $cmd = @($SetEnv) + @('/usr/bin/cage', '-s', '--', $piProgram, '--fullscreen') + @($ProgramArgs)
+        $cageOpts = @($CageArgs.Split(@(' '), [StringSplitOptions]::RemoveEmptyEntries))
+        foreach ($c in $cageOpts) { if ($c -notmatch '^-[A-Za-z]+$') { throw "-CageArgs takes plain options like '-s -D', not '$c'." } }
+        $cmd = @($SetEnv) + @('/usr/bin/cage') + $cageOpts + @('--', $piProgram, '--fullscreen') + @($ProgramArgs)
         $params = "LIMIT=$TimeLimit`nset --"
         foreach ($c in $cmd) { $params += ' ' + (Quote-Sh $c) }
 
