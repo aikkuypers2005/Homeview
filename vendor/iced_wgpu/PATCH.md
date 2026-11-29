@@ -22,7 +22,7 @@ Every changed place is marked with a comment that starts with `// Homeview:`.
 | `src/passbench.rs` | New. The hidden pass price measurement: when the environment variable `HOMEVIEW_PASS_BENCH` names a file (read once, when the compositor is made), every presented frame gets extra passes of one kind, in timed segments with a baseline between each two, and the V3D job counters (`gpu_stats`) are written per segment; the program exits when the list is done. `HOMEVIEW_PASS_BENCH_SECS` shortens the segments for a trial. Without the variable nothing runs. |
 | `src/lib.rs` | `mod passbench;`. |
 | `src/quad.rs` | `Pipeline::prepared_layers()`, so the pass measurement can prepare one quad layer after the renderer's own. |
-| `src/window/compositor.rs` | (pass measurement) New field `pass_bench`, made in `request`; `present` lets it add its passes after the frame and before `Engine::submit`. |
+| `src/window/compositor.rs` | (pass measurement) New field `pass_bench`, made in `request`; `present` lets it add its passes after the frame and before `Engine::submit`. `configure_surface` logs whether frames can be read. |
 
 Nothing else differs. Without a readable frame (Direct3D 12 and OpenGL in wgpu 0.19) the
 `FrameSource` carries no bind group and Homeview falls back to effects that do not need it.

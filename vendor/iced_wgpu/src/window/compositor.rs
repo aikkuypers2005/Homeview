@@ -406,6 +406,17 @@ impl graphics::Compositor for Compositor {
                 .usages
                 .contains(wgpu::TextureUsages::TEXTURE_BINDING);
         crate::frame::set_window_frames_readable(self.surface_readable);
+        // Homeview: say in the log whether frames can be read, because without it every
+        // snapshot effect falls back to drawing live, which costs far more on a Pi.
+        log::info!(
+            "Surface {width}x{height} {:?}: frames {}",
+            self.format,
+            if self.surface_readable {
+                "can be read"
+            } else {
+                "cannot be read"
+            }
+        );
         // Homeview: note the surface, for the `--bench` report.
         crate::bench::set_surface(format!(
             "{width}x{height} {:?} {:?}{}",
