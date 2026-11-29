@@ -30,16 +30,28 @@ use iced_wgpu::primitive::Renderer as _;
 const BLUR_HALVINGS: u32 = 3;
 /// Pictures and settings nobody has used for this long are thrown away.
 const UNUSED_AFTER: Duration = Duration::from_secs(8);
-/// How many spare pictures are kept per size bucket: up to two full-screen spares (~18 MB)
-/// plus up to two card-sized spares (~7 MB), so card snapshots never evict the full-screen pool.
-const MOST_SPARE_PER_BUCKET: usize = 2;
+/// How many full-screen spare pictures are kept (~18 MB for two 1920×1200 targets).
+const MOST_LARGE_SPARE: usize = 2;
+/// How many medium card-sized spare pictures are kept (~10 MB across four distinct card sizes,
+/// so sheets, doorbell, Sonos and light-detail cards stay warm across visits without evicting
+/// the full-screen pool).
+const MOST_MEDIUM_SPARE: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SpareBucket {
     /// Full-screen and near-full-screen snapshots (at least 1 Mpx, ~9 MB at 1920×1200).
     Large,
-    /// Card-sized snapshots (250 Kpx to 1 Mpx, ~1.6–4 MB).
+    /// Card-sized snapshots (200 Kpx to 1 Mpx, ~0.8–4 MB).
     Medium,
+}
+
+impl SpareBucket {
+    fn cap(self) -> usize {
+        match self {
+            SpareBucket::Large => MOST_LARGE_SPARE,
+            SpareBucket::Medium => MOST_MEDIUM_SPARE,
+        }
+    }
 }
 
 /// Classifies a picture of `size` for spare-pool reuse. Tiny helper pictures (blur steps,
@@ -48,7 +60,7 @@ fn spare_bucket(size: (u32, u32)) -> Option<SpareBucket> {
     let pixels = u64::from(size.0) * u64::from(size.1);
     if pixels >= 1_000_000 {
         Some(SpareBucket::Large)
-    } else if pixels >= 250_000 {
+    } else if pixels >= 200_000 {
         Some(SpareBucket::Medium)
     } else {
         None
@@ -1085,7 +1097,7 @@ impl Gpu {
         // Pre-allocate two full-screen spare pictures while Home renders its first frame: on
         // the Pi, creating 9 MB CMA textures lazily on the first tap adds ~75 ms to frame 1.
         if spare_bucket(frame_size) == Some(SpareBucket::Large) {
-            for _ in 0..MOST_SPARE_PER_BUCKET {
+            for _ in 0..MOST_LARGE_SPARE {
                 let picture = gpu.make_picture(device, frame_size);
                 gpu.spare.push(picture);
             }
@@ -1197,7 +1209,7 @@ impl Gpu {
             .iter()
             .filter(|p| spare_bucket(p.size) == Some(bucket))
             .count();
-        if in_bucket > MOST_SPARE_PER_BUCKET {
+        if in_bucket > bucket.cap() {
             if let Some(oldest) = self
                 .spare
                 .iter()
