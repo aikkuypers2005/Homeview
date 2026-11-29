@@ -16,7 +16,7 @@ pub mod material;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use bytemuck::{Pod, Zeroable};
@@ -106,6 +106,46 @@ pub fn composite(renderer: &mut Renderer, dest: Rectangle, slot: Slot, key: u64,
     renderer.draw_primitive(dest, Op::Composite { slot, key, look });
 }
 
+/// Measuring-only switch (`HOMEVIEW_COMPOSITOR_SKIP=back|dim|shadow|front|stretch|all`), read
+/// once at startup so normal runs pay nothing. Leaves out one kind of draw at a time to measure
+/// its chip time on the Pi.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Skip {
+    None,
+    Back,
+    Dim,
+    Shadow,
+    Front,
+    Stretch,
+    All,
+}
+
+fn parse_skip(value: Option<&str>) -> Skip {
+    match value.map(str::trim) {
+        Some(v) if v.eq_ignore_ascii_case("back") => Skip::Back,
+        Some(v) if v.eq_ignore_ascii_case("dim") => Skip::Dim,
+        Some(v) if v.eq_ignore_ascii_case("shadow") => Skip::Shadow,
+        Some(v) if v.eq_ignore_ascii_case("front") => Skip::Front,
+        Some(v) if v.eq_ignore_ascii_case("stretch") => Skip::Stretch,
+        Some(v) if v.eq_ignore_ascii_case("all") => Skip::All,
+        _ => Skip::None,
+    }
+}
+
+fn skip() -> Skip {
+    static SKIP: OnceLock<Skip> = OnceLock::new();
+    *SKIP.get_or_init(|| parse_skip(std::env::var("HOMEVIEW_COMPOSITOR_SKIP").ok().as_deref()))
+}
+
+/// What part of a moving layer a picture in [`Pictures`] draws. Used only by
+/// `HOMEVIEW_COMPOSITOR_SKIP` when attributing draw time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Back,
+    Dim,
+    Front,
+}
+
 /// One picture or shadow in a [`Pictures`] list.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Draw {
@@ -113,6 +153,7 @@ enum Draw {
         dest: Rectangle,
         slot: Slot,
         look: Look,
+        role: Role,
     },
     Shadow {
         rect: Rectangle,
@@ -136,6 +177,33 @@ impl Draw {
         match *self {
             Draw::Picture { slot, .. } => slot.0,
             Draw::Shadow { .. } => BLANK,
+        }
+    }
+
+    fn skipped(&self, skip: Skip) -> bool {
+        match (self, skip) {
+            (_, Skip::None) => false,
+            (_, Skip::All) => true,
+            (
+                Draw::Picture {
+                    role: Role::Back, ..
+                },
+                Skip::Back,
+            ) => true,
+            (
+                Draw::Picture {
+                    role: Role::Dim, ..
+                },
+                Skip::Dim,
+            ) => true,
+            (
+                Draw::Picture {
+                    role: Role::Front, ..
+                },
+                Skip::Front,
+            ) => true,
+            (Draw::Shadow { .. }, Skip::Shadow) => true,
+            _ => false,
         }
     }
 }
@@ -163,11 +231,16 @@ impl Pictures {
     }
 
     /// Adds what [`composite`] would draw.
-    pub fn composite(&mut self, dest: Rectangle, slot: Slot, look: Look) {
+    pub fn composite(&mut self, dest: Rectangle, slot: Slot, look: Look, role: Role) {
         if dest.width <= 0.0 || dest.height <= 0.0 || look.opacity <= 0.0 {
             return;
         }
-        self.draws.push(Draw::Picture { dest, slot, look });
+        self.draws.push(Draw::Picture {
+            dest,
+            slot,
+            look,
+            role,
+        });
     }
 
     /// Adds a soft shadow around the rounded rectangle `rect`.
@@ -236,10 +309,7 @@ struct Params {
 
 const WHOLE_TARGET: [f32; 4] = [-1.0, 1.0, 1.0, -1.0];
 const WHOLE_PICTURE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
-const MODE_COPY: f32 = 0.0;
-const MODE_BLUR: f32 = 1.0;
-const MODE_SHADOW: f32 = 2.0;
-/// A corner radius below zero tells the shader not to mask at all.
+/// A corner radius below zero tells `fs_copy_graded` not to mask at all.
 const UNMASKED: f32 = -1.0;
 
 impl Params {
@@ -250,14 +320,14 @@ impl Params {
             src,
             shape: [1.0, 1.0, UNMASKED, 1.0],
             wash: [0.0; 4],
-            extra: [MODE_COPY, 1.0, 0.0, 0.0],
+            extra: [0.0, 1.0, 0.0, 0.0],
         }
     }
 
     /// One pass of the blur over the whole target, stepping by `step` texture coordinates.
     fn blur(step: [f32; 2]) -> Self {
         Self {
-            extra: [MODE_BLUR, 1.0, step[0], step[1]],
+            extra: [0.0, 1.0, step[0], step[1]],
             ..Self::copy(WHOLE_PICTURE)
         }
     }
@@ -311,7 +381,7 @@ fn composite_params(
             look.wash.b,
             look.wash_amount.clamp(0.0, 1.0),
         ],
-        extra: [MODE_COPY, look.saturation, 0.0, 0.0],
+        extra: [0.0, look.saturation, 0.0, 0.0],
     }
 }
 
@@ -335,7 +405,46 @@ fn shadow_params(
         ],
         // The shader reads the spread from the fourth number.
         wash: [0.0, 0.0, 0.0, spread * scale],
-        extra: [MODE_SHADOW, 1.0, 0.0, 0.0],
+        extra: [0.0, 1.0, 0.0, 0.0],
+    }
+}
+
+/// True when `physical` covers every pixel inside `scissor`, so an unrounded box distance
+/// is at least 0.5 pixels inside on every rasterised pixel (coverage is identically 1.0).
+fn covers_scissor(physical: Rectangle, scissor: Rectangle<u32>) -> bool {
+    physical.x <= scissor.x as f32
+        && physical.y <= scissor.y as f32
+        && physical.x + physical.width >= (scissor.x + scissor.width) as f32
+        && physical.y + physical.height >= (scissor.y + scissor.height) as f32
+}
+
+/// Which fragment entry point a picture copy needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CopyKind {
+    /// Plain opaque copy with no mask, wash or saturation change (`fs_copy_opaque`).
+    Opaque,
+    /// Unmasked copy with a colour wash or opacity below 1 (`fs_copy_wash`).
+    Wash,
+    /// Copy with rounded corners (or fractional-edge AA) and opacity (`fs_copy_rounded`).
+    Rounded,
+    /// Full path with saturation adjustment and/or both wash and mask (`fs_copy_graded`).
+    Graded,
+}
+
+fn choose_copy_kind(look: &Look, physical: Rectangle, scissor: Rectangle<u32>) -> CopyKind {
+    let unmasked = look.corner_radius <= 0.0 && covers_scissor(physical, scissor);
+    if look.saturation != 1.0 {
+        CopyKind::Graded
+    } else if unmasked {
+        if look.wash_amount <= 0.0 && look.opacity >= 1.0 {
+            CopyKind::Opaque
+        } else {
+            CopyKind::Wash
+        }
+    } else if look.wash_amount <= 0.0 {
+        CopyKind::Rounded
+    } else {
+        CopyKind::Graded
     }
 }
 
@@ -373,7 +482,35 @@ struct Setting {
     /// What the buffer holds, so the same numbers are not uploaded again: on the Pi's chip
     /// every upload is a job of its own.
     params: Option<Params>,
+    /// Physical rectangle covered by this draw, used when choosing the shader variant.
+    area: Rectangle,
     used: Instant,
+}
+
+/// Dedicated pipelines for the four copy shader variants so plain draws never carry the
+/// register pressure of rounded-corner or colour-grading code.
+struct CopyPipelines {
+    opaque: wgpu::RenderPipeline,
+    wash: wgpu::RenderPipeline,
+    rounded: wgpu::RenderPipeline,
+    graded: wgpu::RenderPipeline,
+}
+
+impl CopyPipelines {
+    fn get(&self, kind: CopyKind) -> &wgpu::RenderPipeline {
+        match kind {
+            CopyKind::Opaque => &self.opaque,
+            CopyKind::Wash => &self.wash,
+            CopyKind::Rounded => &self.rounded,
+            CopyKind::Graded => &self.graded,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ListedPipeline {
+    Copy(CopyKind),
+    Shadow,
 }
 
 /// The settings of every draw in one [`Pictures`] list, side by side in one buffer and
@@ -401,12 +538,16 @@ struct Gpu {
     picture_layout: wgpu::BindGroupLayout,
     /// The same filtering as the frame's sampler.
     sampler: wgpu::Sampler,
-    /// Overwrites the target. Used between pictures.
-    replace: wgpu::RenderPipeline,
-    /// Blends over the target. Used onto the frame.
-    blend: wgpu::RenderPipeline,
-    /// The same as `blend`, reading its settings from a place in a [`List`].
-    blend_listed: wgpu::RenderPipeline,
+    /// Plain copy overwriting an offscreen picture (capture and blur halvings).
+    replace_copy: wgpu::RenderPipeline,
+    /// Separable Gaussian blur overwriting an offscreen picture.
+    replace_blur: wgpu::RenderPipeline,
+    /// Blended copy variants onto the frame (single draw).
+    blend: CopyPipelines,
+    /// Blended copy variants reading settings from a [`List`].
+    blend_listed: CopyPipelines,
+    /// Soft shadow reading settings from a [`List`].
+    shadow_listed: wgpu::RenderPipeline,
     settings_layout: wgpu::BindGroupLayout,
     list_layout: wgpu::BindGroupLayout,
     /// Distance between two draws' settings in a [`List`]: the size of one, rounded up to
@@ -503,6 +644,9 @@ pub fn stretch<'a>(
     clip_bounds: &Rectangle<u32>,
     slot: Slot,
 ) {
+    if skip() == Skip::Stretch {
+        return;
+    }
     let Some(gpu) = storage.get::<Gpu>() else {
         return;
     };
@@ -511,6 +655,7 @@ pub fn stretch<'a>(
         clip_bounds,
         slot.0,
         derived(slot.0, STRETCH_SETTING),
+        CopyKind::Opaque,
     );
 }
 
@@ -593,13 +738,17 @@ impl Gpu {
             bind_group_layouts: &[&picture_layout, &list_layout],
             push_constant_ranges: &[],
         });
-        let pipeline = |label, layout: &wgpu::PipelineLayout, blend| {
+        let pipeline = |label: &str,
+                        layout: &wgpu::PipelineLayout,
+                        vertex_entry: &str,
+                        fragment_entry: &str,
+                        blend| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(layout),
                 vertex: wgpu::VertexState {
                     module: &shader,
-                    entry_point: "vs_main",
+                    entry_point: vertex_entry,
                     buffers: &[],
                 },
                 primitive: wgpu::PrimitiveState::default(),
@@ -607,7 +756,7 @@ impl Gpu {
                 multisample: wgpu::MultisampleState::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
-                    entry_point: "fs_main",
+                    entry_point: fragment_entry,
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
                         blend: Some(blend),
@@ -617,24 +766,70 @@ impl Gpu {
                 multiview: None,
             })
         };
+        let copy_pipelines = |prefix: &str, layout: &wgpu::PipelineLayout, blend| CopyPipelines {
+            opaque: pipeline(
+                &format!("{prefix} opaque"),
+                layout,
+                "vs_uv",
+                "fs_copy_opaque",
+                blend,
+            ),
+            wash: pipeline(
+                &format!("{prefix} wash"),
+                layout,
+                "vs_uv",
+                "fs_copy_wash",
+                blend,
+            ),
+            rounded: pipeline(
+                &format!("{prefix} rounded"),
+                layout,
+                "vs_main",
+                "fs_copy_rounded",
+                blend,
+            ),
+            graded: pipeline(
+                &format!("{prefix} graded"),
+                layout,
+                "vs_main",
+                "fs_copy_graded",
+                blend,
+            ),
+        };
         let alignment = device.limits().min_uniform_buffer_offset_alignment as usize;
         Self {
             format,
             picture_layout,
             sampler,
-            replace: pipeline(
-                "homeview compositor replace",
+            replace_copy: pipeline(
+                "homeview compositor replace copy",
                 &layout,
+                "vs_uv",
+                "fs_copy_opaque",
                 wgpu::BlendState::REPLACE,
             ),
-            blend: pipeline(
+            replace_blur: pipeline(
+                "homeview compositor replace blur",
+                &layout,
+                "vs_uv",
+                "fs_blur",
+                wgpu::BlendState::REPLACE,
+            ),
+            blend: copy_pipelines(
                 "homeview compositor blend",
                 &layout,
                 wgpu::BlendState::ALPHA_BLENDING,
             ),
-            blend_listed: pipeline(
+            blend_listed: copy_pipelines(
                 "homeview compositor blend listed",
                 &list_pipeline_layout,
+                wgpu::BlendState::ALPHA_BLENDING,
+            ),
+            shadow_listed: pipeline(
+                "homeview compositor shadow listed",
+                &list_pipeline_layout,
+                "vs_local",
+                "fs_shadow",
                 wgpu::BlendState::ALPHA_BLENDING,
             ),
             settings_layout,
@@ -741,6 +936,7 @@ impl Gpu {
                 buffer,
                 bind_group,
                 params: None,
+                area: Rectangle::default(),
                 used: Instant::now(),
             }
         });
@@ -848,6 +1044,7 @@ impl Gpu {
         target: u64,
         source: &wgpu::BindGroup,
         setting: u64,
+        pipeline: &wgpu::RenderPipeline,
     ) {
         let (Some(target), Some(setting)) =
             (self.pictures.get(&target), self.settings.get(&setting))
@@ -871,7 +1068,7 @@ impl Gpu {
             timestamp_writes: None,
             occlusion_query_set: None,
         });
-        pass.set_pipeline(&self.replace);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, source, &[]);
         pass.set_bind_group(1, &setting.bind_group, &[]);
         pass.draw(0..6, 0..1);
@@ -886,6 +1083,7 @@ impl Gpu {
         clip: &Rectangle<u32>,
         source: u64,
         setting: u64,
+        kind: CopyKind,
     ) {
         let (Some(source), Some(setting)) =
             (self.pictures.get(&source), self.settings.get(&setting))
@@ -898,7 +1096,7 @@ impl Gpu {
         // Counted for `--bench`; does nothing otherwise.
         iced_wgpu::bench::draw();
         pass.set_scissor_rect(clip.x, clip.y, clip.width, clip.height);
-        pass.set_pipeline(&self.blend);
+        pass.set_pipeline(self.blend.get(kind));
         pass.set_bind_group(0, &source.bind_group, &[]);
         pass.set_bind_group(1, &setting.bind_group, &[]);
         pass.draw(0..6, 0..1);
@@ -914,11 +1112,18 @@ impl Gpu {
         key: u64,
         draws: &[Draw],
     ) {
+        let skip = skip();
+        if skip == Skip::All {
+            return;
+        }
         let Some(list) = self.lists.get(&key) else {
             return;
         };
-        let mut pipeline_set = false;
+        let mut current_pipeline: Option<ListedPipeline> = None;
         for (index, (draw, area)) in draws.iter().zip(&list.areas).enumerate() {
+            if draw.skipped(skip) {
+                continue;
+            }
             let Some(source) = self.pictures.get(&draw.source()) else {
                 continue;
             };
@@ -928,9 +1133,19 @@ impl Gpu {
             let Ok(offset) = u32::try_from(index * self.list_stride) else {
                 continue;
             };
-            if !pipeline_set {
-                pass.set_pipeline(&self.blend_listed);
-                pipeline_set = true;
+            let wanted = match draw {
+                Draw::Picture { look, .. } => {
+                    ListedPipeline::Copy(choose_copy_kind(look, *area, scissor))
+                }
+                Draw::Shadow { .. } => ListedPipeline::Shadow,
+            };
+            if current_pipeline != Some(wanted) {
+                let pipeline = match wanted {
+                    ListedPipeline::Copy(kind) => self.blend_listed.get(kind),
+                    ListedPipeline::Shadow => &self.shadow_listed,
+                };
+                pass.set_pipeline(pipeline);
+                current_pipeline = Some(wanted);
             }
             // Counted for `--bench`; does nothing otherwise.
             iced_wgpu::bench::draw();
@@ -1035,6 +1250,9 @@ impl Primitive for Op {
                 }
                 let params = composite_params(physical, frame_size, look, scale);
                 gpu.set(device, queue, *key, params);
+                if let Some(setting) = gpu.settings.get_mut(key) {
+                    setting.area = physical;
+                }
             }
             Op::Pictures { key, area, draws } => {
                 // The layer may have moved the whole list; each draw moves with it.
@@ -1086,7 +1304,13 @@ impl Primitive for Op {
                 let Some(frame) = &source.bind_group else {
                     return;
                 };
-                gpu.fill_picture(encoder, slot.0, frame, derived(slot.0, CAPTURE_SETTING));
+                gpu.fill_picture(
+                    encoder,
+                    slot.0,
+                    frame,
+                    derived(slot.0, CAPTURE_SETTING),
+                    &gpu.replace_copy,
+                );
                 if let Some(done) = done {
                     done.store(true, Ordering::Release);
                 }
@@ -1107,15 +1331,28 @@ impl Primitive for Op {
                         key,
                         &input.bind_group,
                         derived(to.0, BLUR_STEP + u64::from(step)),
+                        &gpu.replace_copy,
                     );
                     previous = key;
                 }
                 let across = derived(to.0, BLUR_ACROSS);
                 if let Some(input) = gpu.pictures.get(&to.0) {
-                    gpu.fill_picture(encoder, across, &input.bind_group, across);
+                    gpu.fill_picture(
+                        encoder,
+                        across,
+                        &input.bind_group,
+                        across,
+                        &gpu.replace_blur,
+                    );
                 }
                 if let Some(input) = gpu.pictures.get(&across) {
-                    gpu.fill_picture(encoder, to.0, &input.bind_group, derived(to.0, BLUR_DOWN));
+                    gpu.fill_picture(
+                        encoder,
+                        to.0,
+                        &input.bind_group,
+                        derived(to.0, BLUR_DOWN),
+                        &gpu.replace_blur,
+                    );
                 }
             }
             Op::Composite { .. } | Op::Pictures { .. } => {
@@ -1140,8 +1377,13 @@ impl Primitive for Op {
             return;
         };
         match self {
-            Op::Composite { slot, key, .. } => {
-                gpu.draw_in_pass(render_pass, clip_bounds, slot.0, *key);
+            Op::Composite { slot, key, look } => {
+                let kind = gpu
+                    .settings
+                    .get(key)
+                    .map(|setting| choose_copy_kind(look, setting.area, *clip_bounds))
+                    .unwrap_or(CopyKind::Graded);
+                gpu.draw_in_pass(render_pass, clip_bounds, slot.0, *key, kind);
             }
             Op::Pictures { key, draws, .. } => {
                 gpu.draw_pictures(render_pass, clip_bounds, *key, draws);
@@ -1209,7 +1451,7 @@ mod tests {
         let window = Rectangle::new((0.0, 0.0).into(), (1920.0, 1200.0).into());
         let card = Rectangle::new((400.0, 200.0).into(), (1100.0, 800.0).into());
         let mut pictures = Pictures::new(7);
-        pictures.composite(window, Slot(1), Look::default());
+        pictures.composite(window, Slot(1), Look::default(), Role::Back);
         pictures.composite(
             window,
             Slot(1),
@@ -1217,6 +1459,7 @@ mod tests {
                 opacity: 0.0,
                 ..Look::default()
             },
+            Role::Dim,
         );
         pictures.shadow(card, 24.0, 40.0, 0.3);
         pictures.shadow(card, 24.0, 40.0, 0.0);
@@ -1225,11 +1468,58 @@ mod tests {
             Rectangle::new((5.0, 5.0).into(), (0.0, 10.0).into()),
             Slot(2),
             Look::default(),
+            Role::Front,
         );
-        pictures.composite(card, Slot(3), Look::default());
+        pictures.composite(card, Slot(3), Look::default(), Role::Front);
         let sources: Vec<u64> = pictures.draws.iter().map(Draw::source).collect();
         assert_eq!(sources, vec![1, BLANK, 3]);
         assert_eq!(pictures.draws[1].bounds(), card.expand(40.0));
+    }
+
+    #[test]
+    fn the_measuring_switch_skips_only_the_named_draw_kind() {
+        assert_eq!(parse_skip(None), Skip::None);
+        assert_eq!(parse_skip(Some("")), Skip::None);
+        assert_eq!(parse_skip(Some("BACK")), Skip::Back);
+        assert_eq!(parse_skip(Some("dim")), Skip::Dim);
+        assert_eq!(parse_skip(Some("shadow")), Skip::Shadow);
+        assert_eq!(parse_skip(Some("front")), Skip::Front);
+        assert_eq!(parse_skip(Some("stretch")), Skip::Stretch);
+        assert_eq!(parse_skip(Some("all")), Skip::All);
+
+        let rect = Rectangle::new((0.0, 0.0).into(), (100.0, 100.0).into());
+        let back = Draw::Picture {
+            dest: rect,
+            slot: Slot(1),
+            look: Look::default(),
+            role: Role::Back,
+        };
+        let dim = Draw::Picture {
+            dest: rect,
+            slot: Slot(1),
+            look: Look::default(),
+            role: Role::Dim,
+        };
+        let shadow = Draw::Shadow {
+            rect,
+            corner_radius: 12.0,
+            spread: 20.0,
+            opacity: 0.3,
+        };
+        let front = Draw::Picture {
+            dest: rect,
+            slot: Slot(2),
+            look: Look::default(),
+            role: Role::Front,
+        };
+        for draw in [back, dim, shadow, front] {
+            assert!(!draw.skipped(Skip::None));
+            assert!(draw.skipped(Skip::All));
+        }
+        assert!(back.skipped(Skip::Back) && !dim.skipped(Skip::Back));
+        assert!(dim.skipped(Skip::Dim) && !front.skipped(Skip::Dim));
+        assert!(shadow.skipped(Skip::Shadow) && !back.skipped(Skip::Shadow));
+        assert!(front.skipped(Skip::Front) && !shadow.skipped(Skip::Front));
     }
 
     #[test]
@@ -1287,5 +1577,59 @@ mod tests {
                 "{rect:?}"
             );
         }
+    }
+
+    #[test]
+    fn each_copy_picks_the_simplest_exact_shader_variant() {
+        let full = Rectangle::new((0.0, 0.0).into(), (1920.0, 1200.0).into());
+        let scissor = Rectangle::<u32>::with_size((1920, 1200).into());
+
+        // Plain opaque full-screen BACK: smallest opaque copy shader.
+        assert_eq!(
+            choose_copy_kind(&Look::default(), full, scissor),
+            CopyKind::Opaque
+        );
+
+        // Dimmed BACK (Balanced): unmasked wash shader.
+        let dim = Look {
+            opacity: 0.6,
+            wash_amount: 0.42,
+            ..Look::default()
+        };
+        assert_eq!(choose_copy_kind(&dim, full, scissor), CopyKind::Wash);
+
+        // Zoomed App BACK extending outside the viewport still covers the scissor.
+        let zoomed = Rectangle::new((-19.2, -12.0).into(), (1958.4, 1224.0).into());
+        let app_back = Look {
+            wash_amount: 0.25,
+            ..Look::default()
+        };
+        assert_eq!(choose_copy_kind(&app_back, zoomed, scissor), CopyKind::Wash);
+
+        // Unsourced App FRONT shrinking inside the viewport has fractional edges that need AA.
+        let shrunk = Rectangle::new((76.8, 48.0).into(), (1766.4, 1104.0).into());
+        let shrunk_scissor = clip_within(shrunk, &scissor).unwrap();
+        assert!(!covers_scissor(shrunk, shrunk_scissor));
+        assert_eq!(
+            choose_copy_kind(&Look::default(), shrunk, shrunk_scissor),
+            CopyKind::Rounded
+        );
+
+        // Moving card FRONT with rounded corners.
+        let rounded = Look {
+            corner_radius: 24.0,
+            opacity: 0.8,
+            ..Look::default()
+        };
+        assert_eq!(choose_copy_kind(&rounded, full, scissor), CopyKind::Rounded);
+
+        // Blurred backdrop or material with saturation != 1 uses the full graded shader.
+        let graded = Look {
+            wash_amount: 0.58,
+            saturation: 1.8,
+            corner_radius: 20.0,
+            ..Look::default()
+        };
+        assert_eq!(choose_copy_kind(&graded, full, scissor), CopyKind::Graded);
     }
 }

@@ -24,7 +24,7 @@ use super::scroll::{rubber_band, Trail};
 use super::spring::{Animated, Spring};
 use super::{clock, probe, source, tuning};
 use crate::compositor::material::blur_enabled;
-use crate::compositor::{self, blur, capture, composite, Look, Pictures, Slot};
+use crate::compositor::{self, blur, capture, composite, Look, Pictures, Role, Slot};
 
 /// Names a layer. The same thing on screen must keep the same key from one rebuild to the next.
 pub type LayerKey = u64;
@@ -1026,11 +1026,12 @@ impl<Message> Stage<'_, Message> {
                                 wash_amount: tuning::APP_BACKDROP_DIM * shown,
                                 ..Look::default()
                             },
+                            Role::Back,
                         );
                     }
                 } else {
                     if restore {
-                        pictures.composite(window, back, Look::default());
+                        pictures.composite(window, back, Look::default(), Role::Back);
                     }
                     if wants_blur || restore {
                         pictures.composite(
@@ -1046,6 +1047,7 @@ impl<Message> Stage<'_, Message> {
                                 },
                                 ..Look::default()
                             },
+                            Role::Dim,
                         );
                     }
                 }
@@ -1074,6 +1076,7 @@ impl<Message> Stage<'_, Message> {
                         corner_radius: radius,
                         ..Look::default()
                     },
+                    Role::Front,
                 );
                 pictures.draw(renderer, window);
             });
