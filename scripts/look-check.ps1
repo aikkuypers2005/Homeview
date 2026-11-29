@@ -259,12 +259,28 @@ function Cargo([string]$workDir, [string]$arguments, [string]$log) {
 
 # --- where the code comes from ----------------------------------------------------------
 
+$described = ''
 if (Test-Path $Source -PathType Container) {
-    $src = (Resolve-Path $Source).Path
-    $label = Split-Path $src -Leaf
+    # A working copy, uncommitted changes included. It is still built from a fresh checkout:
+    # cargo decides what to rebuild by file times, and with one shared build folder an edited
+    # file older than the last build would be skipped silently (found by `stable`, #196).
+    # `git stash create` records the uncommitted tracked changes as a commit without touching
+    # the working copy.
+    $folder = (Resolve-Path $Source).Path
+    $label = Split-Path $folder -Leaf
+    Push-Location $folder
+    try {
+        $commit = (cmd /c "git stash create 2>&1")
+        if ($LASTEXITCODE -ne 0) { throw "git stash create failed in ${folder}: $commit" }
+        if (-not $commit) { $commit = (git rev-parse HEAD) }
+        $untracked = @(git status --porcelain --untracked-files=all | Where-Object { $_ -like '`?`? *' })
+        $described = "working copy $folder at " + (git log --oneline -1) + ", uncommitted tracked files: " +
+            (@(git status --porcelain --untracked-files=no).Count) + " (as $commit)"
+    } finally { Pop-Location }
+    if ($untracked.Count -gt 0) {
+        Say "WARN $($untracked.Count) untracked files in $folder are NOT part of the check (git add them): $($untracked -join ', ')"
+    }
 } else {
-    # A branch or commit: a fresh detached checkout, so nothing uncommitted can creep in.
-    $wt = Join-Path $lookDir 'wt'
     Push-Location $home_repo
     try {
         # Authors push their branches; fetch so their newest commits are here.
@@ -272,6 +288,17 @@ if (Test-Path $Source -PathType Container) {
         $commit = (git rev-parse --verify --quiet "$Source^{commit}")
         if (-not $commit) { $commit = (git rev-parse --verify --quiet "origin/$Source^{commit}") }
         if (-not $commit) { throw "No folder, branch or commit called '$Source'." }
+    } finally { Pop-Location }
+    $label = ($Source -replace '[^A-Za-z0-9._-]', '_')
+}
+
+if ($CompareOnly) {
+    $src = $home_repo
+} else {
+    # A fresh detached checkout: new file times, so cargo rebuilds what differs.
+    $wt = Join-Path $lookDir 'wt'
+    Push-Location $home_repo
+    try {
         # Through cmd: Windows PowerShell turns git's progress lines on stderr into errors.
         if (Test-Path $wt) { cmd /c "git worktree remove --force `"$wt`" 2>&1" | Out-Null }
         if (Test-Path $wt) { Remove-Item -Recurse -Force $wt }
@@ -280,11 +307,10 @@ if (Test-Path $Source -PathType Container) {
         if ($LASTEXITCODE -ne 0) { throw "git worktree add failed for $commit" }
     } finally { Pop-Location }
     $src = $wt
-    $label = ($Source -replace '[^A-Za-z0-9._-]', '_')
-}
-foreach ($private in 'config\preferences.json', 'config\homeview.toml', 'config\accounts.json') {
-    if (Test-Path (Join-Path $src $private)) {
-        throw "$src holds ${private}: refusing to run Homeview there. Use a clean checkout."
+    foreach ($private in 'config\preferences.json', 'config\homeview.toml', 'config\accounts.json') {
+        if (Test-Path (Join-Path $src $private)) {
+            throw "$src holds ${private}: refusing to run Homeview there."
+        }
     }
 }
 
@@ -296,10 +322,9 @@ $diffDir = Join-Path $Out 'diff'
 
 Push-Location $src
 $head = (git log --oneline -1 2>$null)
-$dirty = (git status --short 2>$null | Measure-Object).Count
 Pop-Location
-Say "look-check of $src"
-Say "code: $head (uncommitted files: $dirty)"
+if ($described -eq '') { $described = $head }
+Say "look-check of $described"
 Say "reference: $Reference"
 
 # One build folder for every check, so a branch only rebuilds what it changed.
@@ -382,7 +407,7 @@ if ($MakeReference) {
     Push-Location $src
     $commitFull = (git rev-parse HEAD 2>$null)
     Pop-Location
-    @("made from $commitFull ($head), uncommitted files: $dirty", "made at $(Get-Date -Format s) on $env:COMPUTERNAME") |
+    @("made from $commitFull ($described)", "made at $(Get-Date -Format s) on $env:COMPUTERNAME") |
         Set-Content -Encoding ASCII (Join-Path $Out 'made-from.txt')
 } else {
     # .NET resolves relative paths against the process folder, not the PowerShell location.
