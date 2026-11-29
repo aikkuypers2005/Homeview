@@ -64,10 +64,17 @@ fn rounded_distance(point: vec2<f32>, size: vec2<f32>, radius: f32) -> f32 {
         return max(outside.x, outside.y);
     }
     let extent = min(r * 1.528, shorter);
-    let power = -0.6931472 / log(1.0 - 0.2928932 * r / extent);
     let q = abs(point - half) - (half - vec2<f32>(extent, extent));
     let corner = max(q, vec2<f32>(0.0, 0.0));
-    let along = pow(pow(corner.x, power) + pow(corner.y, power), 1.0 / power);
+    // Away from the corners (most of a card) both parts are zero, and the curve below then
+    // gives exactly zero too: pow(0, p) is 0 for the positive powers used here. Skipping it
+    // there gives the same number without three powers and a logarithm per point, which
+    // are dear on the Raspberry Pi's chip.
+    var along = 0.0;
+    if corner.x > 0.0 || corner.y > 0.0 {
+        let power = -0.6931472 / log(1.0 - 0.2928932 * r / extent);
+        along = pow(pow(corner.x, power) + pow(corner.y, power), 1.0 / power);
+    }
     return along + min(max(q.x, q.y), 0.0) - extent;
 }
 
