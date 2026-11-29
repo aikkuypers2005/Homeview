@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -798,7 +799,16 @@ impl HomeviewApp {
         let activity = iced::event::listen_with(|event, _status, _window| match event {
             iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_))
             | iced::Event::Touch(iced::touch::Event::FingerPressed { .. }) => {
-                Some(Message::UserActivity)
+                // While the display is already awake, remember the touch without sending a
+                // message: sending `UserActivity` on every finger-down forces a full
+                // view+diff+layout rebuild and redraw right before the tap releases. When
+                // dimmed, send `UserActivity` immediately so the screen wakes on first touch.
+                TOUCH_SEEN.store(true, Ordering::Relaxed);
+                if SCREEN_DIMMED.load(Ordering::Relaxed) {
+                    Some(Message::UserActivity)
+                } else {
+                    None
+                }
             }
             _ => None,
         });
@@ -997,6 +1007,7 @@ impl HomeviewApp {
         if is_tick && (!self.smoke_test.enabled || self.frame_count % 30 == 0) {
             self.save_prefs_if_changed();
         }
+        SCREEN_DIMMED.store(self.backlight.is_dimmed(), Ordering::Relaxed);
         task
     }
 
@@ -1206,6 +1217,9 @@ impl HomeviewApp {
             Message::ScriptShot(shot) => return self.script_shot(shot),
             Message::ScriptBeat => return self.script_beat(),
             Message::Tick => {
+                if TOUCH_SEEN.swap(false, Ordering::Relaxed) {
+                    self.backlight.record_activity();
+                }
                 self.backlight.poll_idle();
                 // Automatic turns effects down when transitions keep coming out slow. It
                 // never turns them back up by itself.
@@ -2873,6 +2887,11 @@ fn capture_window_png(path: String) -> Task<Message> {
         iced::window::screenshot(id).map(move |shot| Message::ScreenshotCaptured(p.clone(), shot))
     })
 }
+
+/// Tracks whether a touch or click landed since the last tick (for the idle-dim timer) and
+/// whether the screen is currently dimmed (so a touch wakes it immediately via `UserActivity`).
+static TOUCH_SEEN: AtomicBool = AtomicBool::new(false);
+static SCREEN_DIMMED: AtomicBool = AtomicBool::new(false);
 
 /// How long non-urgent ticks and background events are held while a stage transition plays.
 /// Matches the spring durations in `motion::tuning` (~0.40–0.42 s, or ~0.30 s with Reduce
