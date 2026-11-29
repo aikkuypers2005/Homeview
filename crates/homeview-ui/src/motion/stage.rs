@@ -24,7 +24,7 @@ use super::scroll::{rubber_band, Trail};
 use super::spring::{Animated, Spring};
 use super::{clock, probe, source, tuning};
 use crate::compositor::material::blur_enabled;
-use crate::compositor::{self, blur, capture, composite, shadow, Look, Slot};
+use crate::compositor::{self, blur, capture, composite, Look, Pictures, Slot};
 
 /// Names a layer. The same thing on screen must keep the same key from one rebuild to the next.
 pub type LayerKey = u64;
@@ -1010,6 +1010,8 @@ impl<Message> Stage<'_, Message> {
                     capture(renderer, rest, front, Some(&layer_state.pictured));
                 }
                 let restore = !pictured || plan.frozen_under == Some(index);
+                // Every picture of this layer goes onto the frame in one pass.
+                let mut pictures = Pictures::new();
 
                 if layer.presentation == Presentation::App {
                     if restore {
@@ -1018,8 +1020,7 @@ impl<Message> Stage<'_, Message> {
                         } else {
                             1.0 + tuning::APP_BACKDROP_ZOOM * shown
                         };
-                        composite(
-                            renderer,
+                        pictures.composite(
                             scaled_about_center(window, zoom),
                             back,
                             named(layer.key, DRAW_BACK),
@@ -1031,8 +1032,7 @@ impl<Message> Stage<'_, Message> {
                     }
                 } else {
                     if restore {
-                        composite(
-                            renderer,
+                        pictures.composite(
                             window,
                             back,
                             named(layer.key, DRAW_BACK),
@@ -1040,8 +1040,7 @@ impl<Message> Stage<'_, Message> {
                         );
                     }
                     if wants_blur || restore {
-                        composite(
-                            renderer,
+                        pictures.composite(
                             window,
                             if wants_blur { back_blurred } else { back },
                             named(layer.key, DRAW_BLUR),
@@ -1067,8 +1066,7 @@ impl<Message> Stage<'_, Message> {
                     self.reduce_motion,
                 );
                 if is_card {
-                    shadow(
-                        renderer,
+                    pictures.shadow(
                         dest,
                         radius,
                         tuning::SHADOW_SPREAD,
@@ -1076,8 +1074,7 @@ impl<Message> Stage<'_, Message> {
                         named(layer.key, DRAW_SHADOW),
                     );
                 }
-                composite(
-                    renderer,
+                pictures.composite(
                     dest,
                     front,
                     named(layer.key, DRAW_FRONT),
@@ -1088,6 +1085,7 @@ impl<Message> Stage<'_, Message> {
                         ..Look::default()
                     },
                 );
+                pictures.draw(renderer, window);
             });
         }
 

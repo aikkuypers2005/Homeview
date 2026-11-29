@@ -6,7 +6,8 @@
 //!
 //! - [`capture`]: copy part of the frame drawn so far into a picture;
 //! - [`blur`]: make a blurred, eighth-size copy of a picture;
-//! - [`composite`] and [`shadow`]: draw a picture (or a soft shadow) back onto the frame.
+//! - [`composite`]: draw a picture back onto the frame;
+//! - [`Pictures`]: draw several pictures and soft shadows onto the frame in one pass.
 //!
 //! Reading the frame needs the patched renderer in `vendor/iced_wgpu` and a graphics driver
 //! that allows it. [`available`] says whether it works here; callers must have a fallback.
@@ -20,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use bytemuck::{Pod, Zeroable};
 use iced::widget::shader::{wgpu, Primitive, Storage, Viewport};
-use iced::{Color, Rectangle, Renderer};
+use iced::{Color, Rectangle, Renderer, Vector};
 use iced_wgpu::frame::FrameSource;
 use iced_wgpu::primitive::Renderer as _;
 
@@ -98,31 +99,113 @@ pub fn composite(renderer: &mut Renderer, dest: Rectangle, slot: Slot, key: u64,
     renderer.draw_primitive(dest, Op::Composite { slot, key, look });
 }
 
-/// Draws a soft shadow around a rounded rectangle `rect`.
-pub fn shadow(
-    renderer: &mut Renderer,
-    rect: Rectangle,
-    corner_radius: f32,
-    spread: f32,
-    opacity: f32,
-    key: u64,
-) {
-    if opacity <= 0.0 || spread <= 0.0 {
-        return;
+/// One picture or shadow in a [`Pictures`] list.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Draw {
+    Picture {
+        dest: Rectangle,
+        slot: Slot,
+        key: u64,
+        look: Look,
+    },
+    Shadow {
+        rect: Rectangle,
+        corner_radius: f32,
+        spread: f32,
+        opacity: f32,
+        key: u64,
+    },
+}
+
+impl Draw {
+    /// The area the draw covers, which is also what it is clipped to.
+    fn bounds(&self) -> Rectangle {
+        match *self {
+            Draw::Picture { dest, .. } => dest,
+            Draw::Shadow { rect, spread, .. } => rect.expand(spread),
+        }
     }
-    renderer.draw_primitive(
-        rect.expand(spread),
-        Op::Shadow {
+
+    fn key(&self) -> u64 {
+        match *self {
+            Draw::Picture { key, .. } | Draw::Shadow { key, .. } => key,
+        }
+    }
+}
+
+/// Several pictures and soft shadows drawn onto the frame in a single render pass.
+///
+/// Each [`composite`] call costs a render pass of its own, and on a tile-based chip (the
+/// Raspberry Pi's) every pass reads and writes the whole frame however small the rectangle
+/// drawn in it. A moving card is four drawings a frame. Collected here, they are the same
+/// draws in the same order, with the same settings and clipping, in one pass.
+#[derive(Debug, Default)]
+pub struct Pictures {
+    draws: Vec<Draw>,
+}
+
+impl Pictures {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds what [`composite`] would draw.
+    pub fn composite(&mut self, dest: Rectangle, slot: Slot, key: u64, look: Look) {
+        if dest.width <= 0.0 || dest.height <= 0.0 || look.opacity <= 0.0 {
+            return;
+        }
+        self.draws.push(Draw::Picture {
+            dest,
+            slot,
+            key,
+            look,
+        });
+    }
+
+    /// Adds a soft shadow around the rounded rectangle `rect`.
+    pub fn shadow(
+        &mut self,
+        rect: Rectangle,
+        corner_radius: f32,
+        spread: f32,
+        opacity: f32,
+        key: u64,
+    ) {
+        if opacity <= 0.0 || spread <= 0.0 {
+            return;
+        }
+        self.draws.push(Draw::Shadow {
+            rect,
             corner_radius,
             spread,
             opacity,
             key,
-        },
-    );
+        });
+    }
+
+    /// Draws everything collected, in order. `area` must be the bounds of the layer being
+    /// drawn into (the whole window for the stage), so each draw is clipped exactly as it
+    /// would have been on its own.
+    pub fn draw(self, renderer: &mut Renderer, area: Rectangle) {
+        if self.draws.is_empty() {
+            return;
+        }
+        renderer.draw_primitive(
+            area,
+            Op::Pictures {
+                area,
+                draws: self.draws,
+            },
+        );
+    }
 }
 
 #[derive(Debug)]
 enum Op {
+    Pictures {
+        area: Rectangle,
+        draws: Vec<Draw>,
+    },
     Capture {
         slot: Slot,
         done: Option<Arc<AtomicBool>>,
@@ -135,12 +218,6 @@ enum Op {
         slot: Slot,
         key: u64,
         look: Look,
-    },
-    Shadow {
-        corner_radius: f32,
-        spread: f32,
-        opacity: f32,
-        key: u64,
     },
 }
 
@@ -184,6 +261,74 @@ impl Params {
     }
 }
 
+/// `rect` in logical pixels, in physical pixels.
+fn to_physical(rect: Rectangle, scale: f32) -> Rectangle {
+    Rectangle {
+        x: rect.x * scale,
+        y: rect.y * scale,
+        width: rect.width * scale,
+        height: rect.height * scale,
+    }
+}
+
+/// The numbers for drawing a picture into `physical` (physical pixels) with `look`.
+fn composite_params(
+    physical: Rectangle,
+    frame_size: (u32, u32),
+    look: &Look,
+    scale: f32,
+) -> Params {
+    Params {
+        dest: to_clip(physical, frame_size),
+        src: look.crop,
+        shape: [
+            physical.width,
+            physical.height,
+            look.corner_radius.max(0.0) * scale,
+            look.opacity.clamp(0.0, 1.0),
+        ],
+        wash: [
+            look.wash.r,
+            look.wash.g,
+            look.wash.b,
+            look.wash_amount.clamp(0.0, 1.0),
+        ],
+        extra: [MODE_COPY, look.saturation, 0.0, 0.0],
+    }
+}
+
+/// The numbers for a soft shadow filling `physical`, which already includes the spread.
+fn shadow_params(
+    physical: Rectangle,
+    frame_size: (u32, u32),
+    corner_radius: f32,
+    spread: f32,
+    opacity: f32,
+    scale: f32,
+) -> Params {
+    Params {
+        dest: to_clip(physical, frame_size),
+        src: WHOLE_PICTURE,
+        shape: [
+            physical.width,
+            physical.height,
+            corner_radius * scale,
+            opacity.clamp(0.0, 1.0),
+        ],
+        // The shader reads the spread from the fourth number.
+        wash: [0.0, 0.0, 0.0, spread * scale],
+        extra: [MODE_SHADOW, 1.0, 0.0, 0.0],
+    }
+}
+
+/// Where a draw covering `physical` may touch a frame whose drawable part is `clip`: what
+/// the toolkit would have given that draw as its own clip. `None` when nothing is left.
+fn clip_within(physical: Rectangle, clip: &Rectangle<u32>) -> Option<Rectangle<u32>> {
+    physical
+        .intersection(&Rectangle::<f32>::from(*clip))
+        .and_then(Rectangle::snap)
+}
+
 /// Converts a rectangle in physical pixels to clip space for a target of `size`.
 fn to_clip(rect: Rectangle, size: (u32, u32)) -> [f32; 4] {
     let (w, h) = (size.0.max(1) as f32, size.1.max(1) as f32);
@@ -207,6 +352,9 @@ struct Picture {
 struct Setting {
     buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    /// For a draw in a [`Pictures`] list: the area it covers in physical pixels, which it is
+    /// clipped to.
+    area: Rectangle,
     used: Instant,
 }
 
@@ -470,6 +618,7 @@ impl Gpu {
             Setting {
                 buffer,
                 bind_group,
+                area: Rectangle::default(),
                 used: Instant::now(),
             }
         });
@@ -564,6 +713,58 @@ impl Gpu {
         pass.set_bind_group(0, &source.bind_group, &[]);
         pass.set_bind_group(1, &setting.bind_group, &[]);
         pass.draw(0..6, 0..1);
+    }
+
+    /// Draws a [`Pictures`] list onto the frame in one pass. Every draw is exactly what
+    /// [`Gpu::draw_on_frame`] would do for it on its own: same pipeline, settings and clip,
+    /// skipped in the same cases. The pass is only begun once there is something to draw.
+    fn draw_pictures(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &wgpu::TextureView,
+        clip: &Rectangle<u32>,
+        draws: &[Draw],
+    ) {
+        let ready: Vec<_> = draws
+            .iter()
+            .filter_map(|draw| {
+                let source = match draw {
+                    Draw::Picture { slot, .. } => slot.0,
+                    Draw::Shadow { .. } => BLANK,
+                };
+                let source = self.pictures.get(&source)?;
+                let setting = self.settings.get(&draw.key())?;
+                let scissor = clip_within(setting.area, clip)?;
+                Some((&source.bind_group, &setting.bind_group, scissor))
+            })
+            .collect();
+        if ready.is_empty() {
+            return;
+        }
+        // Counted for `--bench`; does nothing otherwise.
+        iced_wgpu::bench::pass();
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("homeview compositor pictures pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: frame,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+        pass.set_pipeline(&self.blend);
+        for (source, setting, scissor) in ready {
+            iced_wgpu::bench::draw();
+            pass.set_scissor_rect(scissor.x, scissor.y, scissor.width, scissor.height);
+            pass.set_bind_group(0, source, &[]);
+            pass.set_bind_group(1, setting, &[]);
+            pass.draw(0..6, 0..1);
+        }
     }
 }
 
@@ -669,45 +870,40 @@ impl Primitive for Op {
                 if let Some(picture) = gpu.pictures.get_mut(&slot.0) {
                     picture.used = Instant::now();
                 }
-                let params = Params {
-                    dest: to_clip(physical, frame_size),
-                    src: look.crop,
-                    shape: [
-                        physical.width,
-                        physical.height,
-                        look.corner_radius.max(0.0) * scale,
-                        look.opacity.clamp(0.0, 1.0),
-                    ],
-                    wash: [
-                        look.wash.r,
-                        look.wash.g,
-                        look.wash.b,
-                        look.wash_amount.clamp(0.0, 1.0),
-                    ],
-                    extra: [MODE_COPY, look.saturation, 0.0, 0.0],
-                };
+                let params = composite_params(physical, frame_size, look, scale);
                 gpu.set(device, queue, *key, params);
             }
-            Op::Shadow {
-                corner_radius,
-                spread,
-                opacity,
-                key,
-            } => {
-                let params = Params {
-                    dest: to_clip(physical, frame_size),
-                    src: WHOLE_PICTURE,
-                    shape: [
-                        physical.width,
-                        physical.height,
-                        corner_radius * scale,
-                        opacity.clamp(0.0, 1.0),
-                    ],
-                    // The shader reads the spread from the fourth number.
-                    wash: [0.0, 0.0, 0.0, spread * scale],
-                    extra: [MODE_SHADOW, 1.0, 0.0, 0.0],
-                };
-                gpu.set(device, queue, *key, params);
+            Op::Pictures { area, draws } => {
+                // The layer may have moved the whole list; each draw moves with it.
+                let shift = Vector::new(bounds.x - area.x, bounds.y - area.y);
+                for draw in draws {
+                    let physical = to_physical(draw.bounds() + shift, scale);
+                    let params = match draw {
+                        Draw::Picture { slot, look, .. } => {
+                            if let Some(picture) = gpu.pictures.get_mut(&slot.0) {
+                                picture.used = Instant::now();
+                            }
+                            composite_params(physical, frame_size, look, scale)
+                        }
+                        Draw::Shadow {
+                            corner_radius,
+                            spread,
+                            opacity,
+                            ..
+                        } => shadow_params(
+                            physical,
+                            frame_size,
+                            *corner_radius,
+                            *spread,
+                            *opacity,
+                            scale,
+                        ),
+                    };
+                    gpu.set(device, queue, draw.key(), params);
+                    if let Some(setting) = gpu.settings.get_mut(&draw.key()) {
+                        setting.area = physical;
+                    }
+                }
             }
         }
     }
@@ -766,8 +962,8 @@ impl Primitive for Op {
             Op::Composite { slot, key, .. } => {
                 gpu.draw_on_frame(encoder, target, clip_bounds, slot.0, *key);
             }
-            Op::Shadow { key, .. } => {
-                gpu.draw_on_frame(encoder, target, clip_bounds, BLANK, *key);
+            Op::Pictures { draws, .. } => {
+                gpu.draw_pictures(encoder, target, clip_bounds, draws);
             }
         }
     }
@@ -824,5 +1020,59 @@ mod tests {
             );
         }
         assert!(!seen.contains(&base));
+    }
+
+    #[test]
+    fn a_pictures_list_keeps_the_order_and_skips_what_a_single_call_would_skip() {
+        let window = Rectangle::new((0.0, 0.0).into(), (1920.0, 1200.0).into());
+        let card = Rectangle::new((400.0, 200.0).into(), (1100.0, 800.0).into());
+        let mut pictures = Pictures::new();
+        pictures.composite(window, Slot(1), 10, Look::default());
+        pictures.composite(
+            window,
+            Slot(1),
+            11,
+            Look {
+                opacity: 0.0,
+                ..Look::default()
+            },
+        );
+        pictures.shadow(card, 24.0, 40.0, 0.3, 12);
+        pictures.shadow(card, 24.0, 40.0, 0.0, 13);
+        pictures.shadow(card, 24.0, 0.0, 0.3, 14);
+        pictures.composite(
+            Rectangle::new((5.0, 5.0).into(), (0.0, 10.0).into()),
+            Slot(2),
+            15,
+            Look::default(),
+        );
+        pictures.composite(card, Slot(2), 16, Look::default());
+        let keys: Vec<u64> = pictures.draws.iter().map(Draw::key).collect();
+        assert_eq!(keys, vec![10, 12, 16]);
+        assert_eq!(pictures.draws[1].bounds(), card.expand(40.0));
+    }
+
+    #[test]
+    fn a_draw_in_a_list_is_clipped_exactly_as_the_toolkit_clips_it_alone() {
+        use iced::Transformation;
+        let scale = 1.25_f32;
+        let frame = (2400_u32, 1500_u32);
+        let layer = Rectangle::<f32>::from(Rectangle::<u32>::with_size(frame.into()));
+        let clip = layer.snap().expect("the frame is not empty");
+        for rect in [
+            Rectangle::new((400.3, 200.7).into(), (1100.2, 800.9).into()),
+            Rectangle::new((-30.5, 1100.25).into(), (300.0, 400.0).into()),
+            Rectangle::new((1900.0, -12.0).into(), (64.4, 64.4).into()),
+            Rectangle::new((3000.0, 10.0).into(), (10.0, 10.0).into()),
+        ] {
+            let alone = (rect * Transformation::scale(scale))
+                .intersection(&layer)
+                .and_then(Rectangle::snap);
+            assert_eq!(
+                clip_within(to_physical(rect, scale), &clip),
+                alone,
+                "{rect:?}"
+            );
+        }
     }
 }
