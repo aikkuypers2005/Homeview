@@ -30,7 +30,7 @@ use homeview_core::prefs_store::PersistedPrefs;
 use iced::{window, Size};
 use tracing_subscriber::EnvFilter;
 
-use crate::app::{ActiveScreen, HomeviewApp, RunFlags, ScriptKind, SmokeTestPlan};
+use crate::app::{ActiveScreen, BenchPlan, HomeviewApp, RunFlags, ScriptKind, SmokeTestPlan};
 
 fn main() -> iced::Result {
     tracing_subscriber::fmt()
@@ -97,7 +97,20 @@ fn main() -> iced::Result {
     };
     let script = value_of("--filmstrip")
         .map(ScriptKind::Filmstrip)
-        .or_else(|| value_of("--bench").map(ScriptKind::Bench));
+        .or_else(|| {
+            value_of("--bench").map(|path| {
+                let mut plan = BenchPlan::new(path);
+                // `--repeat N` and `--rest SECS` shape the benchmark; nothing else reads them.
+                if let Some(repeat) = value_of("--repeat").and_then(|n| n.parse().ok()) {
+                    plan.repeat = repeat;
+                }
+                if let Some(secs) = value_of("--rest").and_then(|n| n.parse().ok()) {
+                    plan.rest_secs = secs;
+                }
+                plan.graphics = value_of("--graphics").and_then(|name| app::graphics_level(&name));
+                ScriptKind::Bench(plan)
+            })
+        });
 
     let flags = RunFlags {
         start_screen,
@@ -122,7 +135,14 @@ fn main() -> iced::Result {
 
     // Whether drawn edges are smoothed is fixed when the window is made, so it follows the
     // graphics level that was saved the last time. Screenshot and scripted runs use defaults.
-    let saved_level = if smoke_test.enabled || flags.script.is_some() {
+    // A benchmark asked to run at a given level sets it here too.
+    let saved_level = if let Some(ScriptKind::Bench(BenchPlan {
+        graphics: Some(level),
+        ..
+    })) = &flags.script
+    {
+        *level
+    } else if smoke_test.enabled || flags.script.is_some() {
         Default::default()
     } else {
         PersistedPrefs::load(std::path::Path::new(PersistedPrefs::DEFAULT_PATH))
@@ -134,29 +154,34 @@ fn main() -> iced::Result {
     let win_size = Size::new(cfg.display.width as f32, cfg.display.height as f32);
     let decorations = !cfg.display.fullscreen;
 
-    iced::application(HomeviewApp::title, HomeviewApp::update, HomeviewApp::view)
-        .subscription(HomeviewApp::subscription)
-        .theme(HomeviewApp::theme)
-        .font(include_bytes!("../assets/fonts/Inter-Light.ttf").as_slice())
-        .font(include_bytes!("../assets/fonts/Inter-Regular.ttf").as_slice())
-        .font(include_bytes!("../assets/fonts/Inter-SemiBold.ttf").as_slice())
-        .font(include_bytes!("../assets/fonts/Inter-Bold.ttf").as_slice())
-        // Handwriting, for the greetings on Hello only.
-        .font(include_bytes!("../assets/fonts/Borel-Regular.ttf").as_slice())
-        .default_font(theme::FONT_REGULAR)
-        .antialiasing(smooth_edges)
-        .window(window::Settings {
-            size: win_size,
-            // The logo, for the title bar and the taskbar on a desktop.
-            icon: window::icon::from_file_data(
-                include_bytes!("../../../assets/logo/homeview-256.png"),
-                None,
-            )
-            .ok(),
-            min_size: Some(Size::new(1024.0, 600.0)),
-            decorations,
-            resizable: true,
-            ..window::Settings::default()
-        })
-        .run_with(move || HomeviewApp::boot(cfg, smoke_test, flags))
+    // The measured forms time update and view for `--bench`, and are the plain ones otherwise.
+    iced::application(
+        HomeviewApp::title,
+        HomeviewApp::measured_update,
+        HomeviewApp::measured_view,
+    )
+    .subscription(HomeviewApp::subscription)
+    .theme(HomeviewApp::theme)
+    .font(include_bytes!("../assets/fonts/Inter-Light.ttf").as_slice())
+    .font(include_bytes!("../assets/fonts/Inter-Regular.ttf").as_slice())
+    .font(include_bytes!("../assets/fonts/Inter-SemiBold.ttf").as_slice())
+    .font(include_bytes!("../assets/fonts/Inter-Bold.ttf").as_slice())
+    // Handwriting, for the greetings on Hello only.
+    .font(include_bytes!("../assets/fonts/Borel-Regular.ttf").as_slice())
+    .default_font(theme::FONT_REGULAR)
+    .antialiasing(smooth_edges)
+    .window(window::Settings {
+        size: win_size,
+        // The logo, for the title bar and the taskbar on a desktop.
+        icon: window::icon::from_file_data(
+            include_bytes!("../../../assets/logo/homeview-256.png"),
+            None,
+        )
+        .ok(),
+        min_size: Some(Size::new(1024.0, 600.0)),
+        decorations,
+        resizable: true,
+        ..window::Settings::default()
+    })
+    .run_with(move || HomeviewApp::boot(cfg, smoke_test, flags))
 }

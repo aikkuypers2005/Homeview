@@ -31,7 +31,7 @@ mod script;
 mod setup;
 mod system;
 
-pub use script::ScriptKind;
+pub use script::{graphics_level, BenchPlan, ScriptKind};
 use setup::opens_something_else;
 pub use setup::{Page, Room, SetupAssistant, SetupMessage, SetupStep, TimeZone};
 pub use system::{SystemMessage, SystemUi};
