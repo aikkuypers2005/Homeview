@@ -32,11 +32,29 @@ use tracing_subscriber::EnvFilter;
 
 use crate::app::{ActiveScreen, BenchPlan, HomeviewApp, RunFlags, ScriptKind, SmokeTestPlan};
 
+fn build_log_filter(rust_log: Option<&str>) -> EnvFilter {
+    let mut filter = match rust_log {
+        Some(spec) => EnvFilter::new(spec),
+        None => EnvFilter::new(
+            "info,wgpu_hal=off,wgpu_core=warn,iced_wgpu=warn,iced_winit::program=warn,homeview=debug",
+        ),
+    };
+    // `iced_winit::program` logs `WindowAttributes` with `{:#?}` at INFO when opening the
+    // window, which prints all 262,144 RGBA bytes of our 256x256 icon one number per line
+    // (~245k dropped lines in journald on the Pi under `RUST_LOG=info,homeview=debug`).
+    // Silence that target unless the caller explicitly asked for `iced_winit` logs.
+    if !rust_log.is_some_and(|spec| spec.contains("iced_winit")) {
+        if let Ok(directive) = "iced_winit::program=warn".parse() {
+            filter = filter.add_directive(directive);
+        }
+    }
+    filter
+}
+
 fn main() -> iced::Result {
+    let rust_log = std::env::var("RUST_LOG").ok();
     tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-            EnvFilter::new("info,wgpu_hal=off,wgpu_core=warn,iced_wgpu=warn,homeview=debug")
-        }))
+        .with_env_filter(build_log_filter(rust_log.as_deref()))
         .init();
 
     let mut cfg = HomeviewConfig::load_or_default();
@@ -182,4 +200,23 @@ fn main() -> iced::Result {
         ..window::Settings::default()
     })
     .run_with(move || HomeviewApp::boot(cfg, smoke_test, flags))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_log_filter;
+
+    #[test]
+    fn startup_log_filter_silences_window_icon_dump_while_keeping_homeview_debug() {
+        let from_pi_env = build_log_filter(Some("info,homeview=debug")).to_string();
+        assert!(from_pi_env.contains("iced_winit::program=warn"));
+        assert!(from_pi_env.contains("homeview=debug"));
+
+        let default = build_log_filter(None).to_string();
+        assert!(default.contains("iced_winit::program=warn"));
+        assert!(default.contains("homeview=debug"));
+
+        let explicit = build_log_filter(Some("info,iced_winit=debug")).to_string();
+        assert!(!explicit.contains("iced_winit::program=warn"));
+    }
 }
