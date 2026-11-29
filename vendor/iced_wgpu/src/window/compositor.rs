@@ -204,6 +204,12 @@ impl Compositor {
                         "Granted wgpu device limits ({label}): max_texture_dimension_2d={}",
                         device.limits().max_texture_dimension_2d
                     );
+                    // Homeview: note what draws, for the `--bench` report.
+                    let info = adapter.get_info();
+                    crate::bench::set_adapter(
+                        format!("{} ({})", info.name, info.driver_info),
+                        format!("{:?}", info.backend),
+                    );
                     let engine = Engine::new(
                         &adapter,
                         &device,
@@ -251,7 +257,11 @@ pub fn present<T: AsRef<str>>(
     background_color: Color,
     overlay: &[T],
 ) -> Result<(), compositor::SurfaceError> {
-    match surface.get_current_texture() {
+    // Homeview: time acquiring, submitting and presenting for `--bench`.
+    let started = crate::bench::start();
+    let texture = surface.get_current_texture();
+    crate::bench::finish(crate::bench::Phase::Acquire, started);
+    match texture {
         Ok(frame) => {
             let mut encoder = compositor.device.create_command_encoder(
                 &wgpu::CommandEncoderDescriptor {
@@ -278,10 +288,15 @@ pub fn present<T: AsRef<str>>(
                 overlay,
             );
 
+            let started = crate::bench::start();
             let _ = compositor.engine.submit(&compositor.queue, encoder);
+            crate::bench::finish(crate::bench::Phase::Submit, started);
 
             // Present the frame
+            let started = crate::bench::start();
             frame.present();
+            crate::bench::finish(crate::bench::Phase::Present, started);
+            crate::bench::presented();
 
             Ok(())
         }
@@ -373,6 +388,13 @@ impl graphics::Compositor for Compositor {
                 .usages
                 .contains(wgpu::TextureUsages::TEXTURE_BINDING);
         crate::frame::set_window_frames_readable(self.surface_readable);
+        // Homeview: note the surface, for the `--bench` report.
+        crate::bench::set_surface(format!(
+            "{width}x{height} {:?} {:?}{}",
+            self.format,
+            self.settings.present_mode,
+            if self.surface_readable { " readable" } else { "" }
+        ));
 
         surface.configure(
             &self.device,

@@ -319,6 +319,7 @@ fn render<'a>(
             (target, None, wgpu::LoadOp::Load)
         };
 
+        crate::bench::pass(); // Homeview: counted for `--bench`.
         let mut render_pass =
             encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("iced_wgpu.triangle.render_pass"),
@@ -573,6 +574,7 @@ impl Layer {
                 wgpu::IndexFormat::Uint32,
             );
 
+            crate::bench::draw(); // Homeview: counted for `--bench`.
             render_pass.draw_indexed(0..self.index_strides[index], 0, 0..1);
         }
     }
