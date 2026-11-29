@@ -264,6 +264,8 @@ impl Renderer {
         // is ended for meshes or primitives and opened again costs two full-frame passes,
         // and one opened after the last drawing costs one for nothing.
         let mut steps = Vec::new();
+        // Homeview: a measuring run may leave kinds of drawing out (never in normal use).
+        let skip = passbench::skip();
 
         for (index, layer) in self.layers.iter().enumerate() {
             let Some(physical_bounds) =
@@ -283,11 +285,11 @@ impl Renderer {
                 part,
             };
 
-            if !layer.quads.is_empty() {
+            if !layer.quads.is_empty() && !skip.quads {
                 steps.push(step(Part::Quads));
             }
 
-            if !layer.triangles.is_empty() {
+            if !layer.triangles.is_empty() && !skip.meshes {
                 steps.push(step(
                     if engine.triangle_pipeline.draws_in_frame_pass() {
                         Part::Meshes
@@ -298,6 +300,9 @@ impl Renderer {
             }
 
             for (i, instance) in layer.primitives.iter().enumerate() {
+                if skip.primitives {
+                    break;
+                }
                 if let Some(clip_bounds) = (instance.bounds * scale)
                     .intersection(&physical_bounds)
                     .and_then(Rectangle::snap)
@@ -311,11 +316,11 @@ impl Renderer {
             }
 
             #[cfg(any(feature = "svg", feature = "image"))]
-            if !layer.images.is_empty() {
+            if !layer.images.is_empty() && !skip.images {
                 steps.push(step(Part::Images));
             }
 
-            if !layer.text.is_empty() {
+            if !layer.text.is_empty() && !skip.text {
                 steps.push(step(Part::Text));
             }
         }
