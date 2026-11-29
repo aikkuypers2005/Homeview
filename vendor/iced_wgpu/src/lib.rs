@@ -35,6 +35,7 @@ pub mod geometry;
 mod buffer;
 mod color;
 mod engine;
+mod passbench;
 mod quad;
 mod text;
 mod triangle;
@@ -248,49 +249,7 @@ impl Renderer {
         clear_color: Option<Color>,
         viewport: &Viewport,
     ) {
-        use std::mem::ManuallyDrop;
-
-        // Homeview: count render passes for `--bench`.
-        bench::pass_named("iced first");
-        let mut render_pass = ManuallyDrop::new(encoder.begin_render_pass(
-            &wgpu::RenderPassDescriptor {
-                label: Some("iced_wgpu render pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: frame,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: match clear_color {
-                            Some(background_color) => wgpu::LoadOp::Clear({
-                                let [r, g, b, a] =
-                                    graphics::color::pack(background_color)
-                                        .components();
-
-                                wgpu::Color {
-                                    r: f64::from(r),
-                                    g: f64::from(g),
-                                    b: f64::from(b),
-                                    a: f64::from(a),
-                                }
-                            }),
-                            None => wgpu::LoadOp::Load,
-                        },
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            },
-        ));
-
-        let mut quad_layer = 0;
-        let mut mesh_layer = 0;
-        let mut text_layer = 0;
-
-        #[cfg(any(feature = "svg", feature = "image"))]
-        let mut image_layer = 0;
-        #[cfg(any(feature = "svg", feature = "image"))]
-        let image_cache = self.image_cache.borrow();
+        let engine = &*engine;
 
         let scale_factor = viewport.scale_factor() as f32;
         let physical_bounds = Rectangle::<f32>::from(Rectangle::with_size(
@@ -299,7 +258,14 @@ impl Renderer {
 
         let scale = Transformation::scale(scale_factor);
 
-        for layer in self.layers.iter() {
+        // Homeview: first list what each layer draws, in iced's order, marking what needs a
+        // pass of its own. A render pass is then opened only where something is drawn into
+        // it: on a tile-based chip every pass loads and stores the whole frame, so a pass that
+        // is ended for meshes or primitives and opened again costs two full-frame passes,
+        // and one opened after the last drawing costs one for nothing.
+        let mut steps = Vec::new();
+
+        for (index, layer) in self.layers.iter().enumerate() {
             let Some(physical_bounds) =
                 physical_bounds.intersection(&(layer.bounds * scale))
             else {
@@ -310,114 +276,209 @@ impl Renderer {
                 continue;
             };
 
-            if !layer.quads.is_empty() {
-                engine.quad_pipeline.render(
-                    quad_layer,
-                    scissor_rect,
-                    &layer.quads,
-                    &mut render_pass,
-                );
+            let step = |part| Step {
+                layer: index,
+                physical_bounds,
+                scissor_rect,
+                part,
+            };
 
-                quad_layer += 1;
+            if !layer.quads.is_empty() {
+                steps.push(step(Part::Quads));
             }
 
             if !layer.triangles.is_empty() {
-                let _ = ManuallyDrop::into_inner(render_pass);
-
-                mesh_layer += engine.triangle_pipeline.render(
-                    encoder,
-                    frame,
-                    &self.triangle_storage,
-                    mesh_layer,
-                    &layer.triangles,
-                    physical_bounds,
-                    scale,
-                );
-
-                bench::pass_named("iced after meshes"); // Homeview
-                render_pass = ManuallyDrop::new(encoder.begin_render_pass(
-                    &wgpu::RenderPassDescriptor {
-                        label: Some("iced_wgpu render pass"),
-                        color_attachments: &[Some(
-                            wgpu::RenderPassColorAttachment {
-                                view: frame,
-                                resolve_target: None,
-                                ops: wgpu::Operations {
-                                    load: wgpu::LoadOp::Load,
-                                    store: wgpu::StoreOp::Store,
-                                },
-                            },
-                        )],
-                        depth_stencil_attachment: None,
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
+                steps.push(step(
+                    if engine.triangle_pipeline.draws_in_frame_pass() {
+                        Part::Meshes
+                    } else {
+                        Part::MeshesApart
                     },
                 ));
             }
 
-            if !layer.primitives.is_empty() {
-                let _ = ManuallyDrop::into_inner(render_pass);
+            for (i, instance) in layer.primitives.iter().enumerate() {
+                if let Some(clip_bounds) = (instance.bounds * scale)
+                    .intersection(&physical_bounds)
+                    .and_then(Rectangle::snap)
+                {
+                    steps.push(step(if instance.primitive.draws_in_pass() {
+                        Part::Primitive(i, clip_bounds)
+                    } else {
+                        Part::PrimitiveApart(i, clip_bounds)
+                    }));
+                }
+            }
 
-                for instance in &layer.primitives {
-                    if let Some(clip_bounds) = (instance.bounds * scale)
-                        .intersection(&physical_bounds)
-                        .and_then(Rectangle::snap)
-                    {
-                        instance.primitive.render(
+            #[cfg(any(feature = "svg", feature = "image"))]
+            if !layer.images.is_empty() {
+                steps.push(step(Part::Images));
+            }
+
+            if !layer.text.is_empty() {
+                steps.push(step(Part::Text));
+            }
+        }
+
+        // Homeview: primitives' own offscreen work, before the first pass on the frame.
+        let layers = self.layers.as_slice();
+        for step in &steps {
+            if let Part::Primitive(i, _) | Part::PrimitiveApart(i, _) = step.part
+            {
+                layers[step.layer].primitives[i]
+                    .primitive
+                    .encode_before(encoder, &engine.primitive_storage);
+            }
+        }
+
+        let mut quad_layer = 0;
+        let mut mesh_layer = 0;
+        let mut text_layer = 0;
+
+        #[cfg(any(feature = "svg", feature = "image"))]
+        let mut image_layer = 0;
+        #[cfg(any(feature = "svg", feature = "image"))]
+        let image_cache = self.image_cache.borrow();
+
+        let mut next = 0;
+        let mut opened_after = None;
+
+        // The first pass is always opened, because it clears the frame.
+        while opened_after.is_none() || next < steps.len() {
+            let in_pass = steps
+                .get(next)
+                .is_some_and(|step: &Step| step.part.in_pass());
+
+            if opened_after.is_some() && !in_pass {
+                let step = &steps[next];
+                let layer = &layers[step.layer];
+
+                match step.part {
+                    Part::MeshesApart => {
+                        mesh_layer += engine.triangle_pipeline.render(
+                            encoder,
+                            frame,
+                            &self.triangle_storage,
+                            mesh_layer,
+                            &layer.triangles,
+                            step.physical_bounds,
+                            scale,
+                        );
+                        opened_after = Some("iced after meshes");
+                    }
+                    Part::PrimitiveApart(i, clip_bounds) => {
+                        layer.primitives[i].primitive.render(
                             encoder,
                             &engine.primitive_storage,
                             frame,
                             &clip_bounds,
                         );
+                        opened_after = Some("iced after primitives");
+                    }
+                    _ => unreachable!("only steps apart are drawn here"),
+                }
+
+                next += 1;
+                continue;
+            }
+
+            let load = match (opened_after, clear_color) {
+                (None, Some(background_color)) => wgpu::LoadOp::Clear({
+                    let [r, g, b, a] =
+                        graphics::color::pack(background_color).components();
+
+                    wgpu::Color {
+                        r: f64::from(r),
+                        g: f64::from(g),
+                        b: f64::from(b),
+                        a: f64::from(a),
+                    }
+                }),
+                _ => wgpu::LoadOp::Load,
+            };
+
+            // Homeview: count render passes for `--bench`.
+            bench::pass_named(opened_after.unwrap_or("iced first"));
+            opened_after = Some("iced");
+
+            let mut render_pass =
+                encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("iced_wgpu render pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: frame,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+
+            while let Some(step) =
+                steps.get(next).filter(|step| step.part.in_pass())
+            {
+                let layer = &layers[step.layer];
+
+                match step.part {
+                    Part::Quads => {
+                        engine.quad_pipeline.render(
+                            quad_layer,
+                            step.scissor_rect,
+                            &layer.quads,
+                            &mut render_pass,
+                        );
+
+                        quad_layer += 1;
+                    }
+                    Part::Meshes => {
+                        mesh_layer += engine.triangle_pipeline.render_in_pass(
+                            &self.triangle_storage,
+                            mesh_layer,
+                            &layer.triangles,
+                            step.physical_bounds,
+                            scale,
+                            &mut render_pass,
+                        );
+                    }
+                    Part::Primitive(i, clip_bounds) => {
+                        layer.primitives[i].primitive.draw(
+                            &engine.primitive_storage,
+                            &mut render_pass,
+                            &clip_bounds,
+                        );
+                    }
+                    #[cfg(any(feature = "svg", feature = "image"))]
+                    Part::Images => {
+                        engine.image_pipeline.render(
+                            &image_cache,
+                            image_layer,
+                            step.scissor_rect,
+                            &mut render_pass,
+                        );
+
+                        image_layer += 1;
+                    }
+                    Part::Text => {
+                        text_layer += engine.text_pipeline.render(
+                            &self.text_viewport,
+                            &self.text_storage,
+                            text_layer,
+                            &layer.text,
+                            step.scissor_rect,
+                            &mut render_pass,
+                        );
+                    }
+                    Part::MeshesApart | Part::PrimitiveApart(..) => {
+                        unreachable!("steps apart end the pass")
                     }
                 }
 
-                bench::pass_named("iced after primitives"); // Homeview
-                render_pass = ManuallyDrop::new(encoder.begin_render_pass(
-                    &wgpu::RenderPassDescriptor {
-                        label: Some("iced_wgpu render pass"),
-                        color_attachments: &[Some(
-                            wgpu::RenderPassColorAttachment {
-                                view: frame,
-                                resolve_target: None,
-                                ops: wgpu::Operations {
-                                    load: wgpu::LoadOp::Load,
-                                    store: wgpu::StoreOp::Store,
-                                },
-                            },
-                        )],
-                        depth_stencil_attachment: None,
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                    },
-                ));
-            }
-
-            #[cfg(any(feature = "svg", feature = "image"))]
-            if !layer.images.is_empty() {
-                engine.image_pipeline.render(
-                    &image_cache,
-                    image_layer,
-                    scissor_rect,
-                    &mut render_pass,
-                );
-
-                image_layer += 1;
-            }
-
-            if !layer.text.is_empty() {
-                text_layer += engine.text_pipeline.render(
-                    &self.text_viewport,
-                    &self.text_storage,
-                    text_layer,
-                    &layer.text,
-                    scissor_rect,
-                    &mut render_pass,
-                );
+                next += 1;
             }
         }
-
-        let _ = ManuallyDrop::into_inner(render_pass);
     }
 
     fn draw_overlay(
@@ -462,6 +523,40 @@ impl Renderer {
                 }
             },
         );
+    }
+}
+
+/// Homeview: one thing a layer draws, in the order iced draws it (see `Renderer::render`).
+#[derive(Debug, Clone, Copy)]
+struct Step {
+    layer: usize,
+    physical_bounds: Rectangle,
+    scissor_rect: Rectangle<u32>,
+    part: Part,
+}
+
+/// Homeview: what a [`Step`] draws.
+#[derive(Debug, Clone, Copy)]
+enum Part {
+    Quads,
+    /// Meshes drawn in the open pass (no edge smoothing).
+    Meshes,
+    /// Meshes with edge smoothing: drawn into a multisampled texture and blitted onto the
+    /// frame, in passes of their own.
+    MeshesApart,
+    /// A primitive drawn in the open pass, with its clip bounds.
+    Primitive(usize, Rectangle<u32>),
+    /// A primitive that records passes of its own, with its clip bounds.
+    PrimitiveApart(usize, Rectangle<u32>),
+    #[cfg(any(feature = "svg", feature = "image"))]
+    Images,
+    Text,
+}
+
+impl Part {
+    /// Whether this is drawn inside the frame's open render pass.
+    fn in_pass(self) -> bool {
+        !matches!(self, Part::MeshesApart | Part::PrimitiveApart(..))
     }
 }
 

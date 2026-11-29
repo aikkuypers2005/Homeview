@@ -147,6 +147,12 @@ impl Pipeline {
     pub fn end_frame(&mut self) {
         self.prepare_layer = 0;
     }
+
+    /// Homeview: how many quad layers have been prepared this frame, so the pass bench can
+    /// prepare one more after them.
+    pub(crate) fn prepared_layers(&self) -> usize {
+        self.prepare_layer
+    }
 }
 
 #[derive(Debug)]
