@@ -23,19 +23,13 @@ fn distance_alg(
         return rounded_box_sdf(frag_coord - position - half_size, half_size, 0.0);
     }
     let extent = clamp(min(size.x, size.y) / 2.0, radius, radius * 1.528);
+    let power = -0.6931472 / log(1.0 - 0.2928932 * radius / extent);
     let inner_half_size = (size - vec2<f32>(extent, extent) * 2.0) / 2.0;
     let top_left = position + vec2<f32>(extent, extent);
     let corner = max(
         abs(frag_coord - top_left - inner_half_size) - inner_half_size,
         vec2<f32>(0.0, 0.0)
     );
-    // Homeview: away from the corners and edges (most of every panel) both parts are exactly
-    // 0, and so is the curve below, so skip its three powers and the logarithm. The answer is
-    // the same: (0 - extent) + radius, which every caller turns into "fully inside".
-    if corner.x == 0.0 && corner.y == 0.0 {
-        return 0.0 - extent + radius;
-    }
-    let power = -0.6931472 / log(1.0 - 0.2928932 * radius / extent);
     let along = pow(pow(corner.x, power) + pow(corner.y, power), 1.0 / power);
     // Callers compare the result with `radius`: the edge of the shape is where they are equal.
     return along - extent + radius;
