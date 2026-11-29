@@ -502,6 +502,9 @@ impl Gpu {
         else {
             return;
         };
+        // Counted for `--bench`; does nothing otherwise. One pass, one draw.
+        iced_wgpu::bench::pass();
+        iced_wgpu::bench::draw();
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("homeview compositor picture pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -539,6 +542,9 @@ impl Gpu {
         if clip.width == 0 || clip.height == 0 {
             return;
         }
+        // Counted for `--bench`; does nothing otherwise. One pass, one draw.
+        iced_wgpu::bench::pass();
+        iced_wgpu::bench::draw();
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("homeview compositor frame pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {

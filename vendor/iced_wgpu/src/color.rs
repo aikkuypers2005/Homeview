@@ -168,6 +168,7 @@ pub fn convert(
             }],
         });
 
+    crate::bench::pass(); // Homeview: counted for `--bench`.
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("iced_wgpu.offscreen.blit.render_pass"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -186,6 +187,7 @@ pub fn convert(
     pass.set_pipeline(&pipeline);
     pass.set_bind_group(0, &constant_bind_group, &[]);
     pass.set_bind_group(1, &texture_bind_group, &[]);
+    crate::bench::draw(); // Homeview: counted for `--bench`.
     pass.draw(0..6, 0..1);
 
     texture

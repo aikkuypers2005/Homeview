@@ -397,6 +397,7 @@ impl Pipeline {
                 Item::Group { .. } => {
                     let renderer = &self.renderers[start + layer_count];
 
+                    crate::bench::draw(); // Homeview: counted for `--bench`.
                     renderer
                         .render(&self.atlas, &viewport.0, render_pass)
                         .expect("Render text");
@@ -405,6 +406,7 @@ impl Pipeline {
                 }
                 Item::Cached { cache, .. } => {
                     if let Some((atlas, upload)) = storage.get(cache) {
+                        crate::bench::draw(); // Homeview: counted for `--bench`.
                         upload
                             .renderer
                             .render(atlas, &viewport.0, render_pass)

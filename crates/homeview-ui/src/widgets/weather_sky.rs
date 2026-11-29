@@ -217,6 +217,9 @@ impl shader::Primitive for WeatherSkyPrimitive {
 
         if pipe.drawn_small {
             let drawn = compositor::with_picture(storage, SKY_PICTURE, |picture| {
+                // Counted for `--bench`; does nothing otherwise. One pass, one draw.
+                iced_wgpu::bench::pass();
+                iced_wgpu::bench::draw();
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("homeview_weather_sky_small_pass"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -241,6 +244,9 @@ impl shader::Primitive for WeatherSkyPrimitive {
             }
         }
 
+        // Counted for `--bench`; does nothing otherwise. One pass, one draw.
+        iced_wgpu::bench::pass();
+        iced_wgpu::bench::draw();
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("homeview_weather_sky_pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
