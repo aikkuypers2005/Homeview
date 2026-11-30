@@ -422,20 +422,28 @@ if (-not $CompareOnly) {
     $t = Get-Date
     $code = Cargo $src 'build -q -p homeview-ui' "$Out\build.log"
     if ($code -ne 0) { Fail "cargo build -p homeview-ui: exit $code (see build.log)" }
-    foreach ($set in $Sets) {
-        if ($code -ne 0) { break }
-        $dir = Join-Path $Out $set
-        if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
-        New-Item -ItemType Directory -Force -Path $dir | Out-Null
-        $arguments = @($runArgs[$set] | ForEach-Object { $_ -f $dir })
-        if ($Graphics -ne '') { $arguments += @('--graphics', $Graphics) }
-        $ts = Get-Date
-        $exit = Run-Homeview $exe $src $arguments "$Out\$set.log"
-        $n = (Get-ChildItem $dir -Filter *.png).Count
-        $bad = (Select-String -Path "$Out\$set.log" -Pattern ' (WARN|ERROR) ' | Measure-Object).Count
-        $took = ((Get-Date) - $ts).TotalSeconds
-        if ("$exit" -ne '0') { Fail ("pictures {0}: exit {1} after {2:N0} s, {3} pictures (see {0}.log)" -f $set, $exit, $took, $n) }
-        else { Say ("ok   pictures {0}: {1} in {2:N0} s, {3} WARN/ERROR lines in {0}.log" -f $set, $n, $took, $bad) }
+    # Avoid Windows lock-screen DWM throttling of AutoVsync during PC picture captures.
+    $hadPresentMode = Test-Path Env:ICED_PRESENT_MODE
+    $prevPresentMode = $env:ICED_PRESENT_MODE
+    $env:ICED_PRESENT_MODE = 'immediate'
+    try {
+        foreach ($set in $Sets) {
+            if ($code -ne 0) { break }
+            $dir = Join-Path $Out $set
+            if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            $arguments = @($runArgs[$set] | ForEach-Object { $_ -f $dir })
+            if ($Graphics -ne '') { $arguments += @('--graphics', $Graphics) }
+            $ts = Get-Date
+            $exit = Run-Homeview $exe $src $arguments "$Out\$set.log"
+            $n = (Get-ChildItem $dir -Filter *.png).Count
+            $bad = (Select-String -Path "$Out\$set.log" -Pattern ' (WARN|ERROR) ' | Measure-Object).Count
+            $took = ((Get-Date) - $ts).TotalSeconds
+            if ("$exit" -ne '0') { Fail ("pictures {0}: exit {1} after {2:N0} s, {3} pictures (see {0}.log)" -f $set, $exit, $took, $n) }
+            else { Say ("ok   pictures {0}: {1} in {2:N0} s, {3} WARN/ERROR lines in {0}.log" -f $set, $n, $took, $bad) }
+        }
+    } finally {
+        if ($hadPresentMode) { $env:ICED_PRESENT_MODE = $prevPresentMode } else { Remove-Item Env:ICED_PRESENT_MODE -ErrorAction SilentlyContinue }
     }
     Say ("     pictures took {0:N0} s" -f ((Get-Date) - $t).TotalSeconds)
 }
