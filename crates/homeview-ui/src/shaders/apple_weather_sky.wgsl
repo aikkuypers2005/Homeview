@@ -4,10 +4,14 @@
 // never carry the register pressure of starfield, rain, snow, or lightning code on the
 // Raspberry Pi's V3D 4.2 chip:
 //   fs_day_clear    daytime gradient + sun corona/rays (also used for the bottom 20% below clouds)
-//   fs_day_clouds   daytime gradient + sun + volumetric clouds (top 80% only)
+//   fs_day_clouds   daytime gradient + sun + cached scrolling clouds (top 80% only)
 //   fs_night_clear  night gradient + stars + moon (also used for the bottom 20% below clouds)
-//   fs_night_clouds night gradient + stars + moon + volumetric clouds (top 80% only)
+//   fs_night_clouds night gradient + stars + moon + cached scrolling clouds (top 80% only)
 //   fs_full         precipitation (rain/snow) and/or thunderstorm lightning
+//
+// The two 5-octave cloud `fbm` fields (`cloud_n1`, `cloud_n2`) only scroll horizontally over
+// time; they are cached in `R16Float` ring buffers (updated incrementally column-by-column in
+// `weather_cloud_noise.wgsl`) and sampled here with linear filtering.
 
 struct WeatherSkyUniforms {
     // (resolution.x, resolution.y, aspect, animated time t)
@@ -22,10 +26,21 @@ struct WeatherSkyUniforms {
     cloud_lit: vec4<f32>,
     // Pre-blended cloud base colour in .rgb.
     cloud_base: vec4<f32>,
+    // (s1_mod_texels, s2_mod_texels, inv_ring_width, v_scale = full_height / cloud_height)
+    cloud_cache: vec4<f32>,
 };
 
 @group(0) @binding(0)
 var<uniform> u: WeatherSkyUniforms;
+
+@group(0) @binding(1)
+var cloud_n1: texture_2d<f32>;
+
+@group(0) @binding(2)
+var cloud_n2: texture_2d<f32>;
+
+@group(0) @binding(3)
+var cloud_sampler: sampler;
 
 struct VertexOut {
     @builtin(position) position: vec4<f32>,
@@ -58,38 +73,6 @@ fn hash12(p: vec2<f32>) -> f32 {
     let p3 = fract2(p * vec2<f32>(0.1031, 0.1030));
     let d = dot(p3, p3.yx + vec2<f32>(33.33, 33.33));
     return fract1((p3.x + p3.y) * d);
-}
-
-fn value_noise(p: vec2<f32>) -> f32 {
-    let i = floor(p);
-    let f = p - i;
-    let s = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-    // The four lattice corners share x and y coordinates, so compute each axis's hash input once.
-    let px = vec2<f32>(i.x, i.x + 1.0) * 0.1031;
-    let px_f = px - floor(px);
-    let py = vec2<f32>(i.y, i.y + 1.0) * 0.1030;
-    let py_f = py - floor(py);
-    let x33 = px_f + vec2<f32>(33.33, 33.33);
-    let y33 = py_f + vec2<f32>(33.33, 33.33);
-    let a = fract1((px_f.x + py_f.x) * (px_f.x * y33.x + py_f.x * x33.x));
-    let b = fract1((px_f.y + py_f.x) * (px_f.y * y33.x + py_f.x * x33.y));
-    let c = fract1((px_f.x + py_f.y) * (px_f.x * y33.y + py_f.y * x33.x));
-    let d = fract1((px_f.y + py_f.y) * (px_f.y * y33.y + py_f.y * x33.y));
-    return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
-}
-
-fn fbm(mut_p: vec2<f32>) -> f32 {
-    var p = mut_p + vec2<f32>(100.0, 100.0);
-    var val = 0.0;
-    var amp = 0.52;
-    // Rotation matrix `mat2x2(0.80, -0.60, 0.60, 0.80)` pre-multiplied by lacunarity 2.02.
-    let rot_scaled = mat2x2<f32>(1.616, -1.212, 1.212, 1.616);
-    for (var i = 0; i < 4; i = i + 1) {
-        val = val + amp * value_noise(p);
-        p = rot_scaled * p + vec2<f32>(17.3, 29.1);
-        amp = amp * 0.50;
-    }
-    return val + amp * value_noise(p);
 }
 
 fn day_base(uv: vec2<f32>) -> vec3<f32> {
@@ -158,18 +141,13 @@ fn add_clouds(col: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     if (uv.y >= 0.80) {
         return col;
     }
-    let aspect = u.frame.z;
+    let px_x = uv.x * u.frame.x;
+    let v = uv.y * u.cloud_cache.w;
+    let u1 = (px_x - u.cloud_cache.x) * u.cloud_cache.z;
+    let u2 = (px_x - u.cloud_cache.y) * u.cloud_cache.z;
+    let n1 = textureSampleLevel(cloud_n1, cloud_sampler, vec2<f32>(u1, v), 0.0).r;
+    let n2 = textureSampleLevel(cloud_n2, cloud_sampler, vec2<f32>(u2, v), 0.0).r;
     let threshold = u.sky.w;
-    let cloud_uv1 = vec2<f32>(uv.x * aspect * 1.85 - u.anim.x, uv.y * 2.8);
-    let n1 = fbm(cloud_uv1);
-    // `fbm` is bounded above by `0.52 + 0.26 + 0.13 + 0.065 + 0.0325 = 1.0075`, so `n2 * 0.35`
-    // can contribute at most `0.352625`. When even that cannot reach `threshold`, `density` is
-    // identically zero and the second 5-octave `fbm` can be skipped.
-    if (n1 * 0.65 + 0.352625 <= threshold) {
-        return col;
-    }
-    let cloud_uv2 = vec2<f32>(uv.x * aspect * 3.10 - u.anim.y + 5.4, uv.y * 4.2 + 2.1);
-    let n2 = fbm(cloud_uv2);
     let vertical_mask = 1.0 - smoothstep(0.16, 0.80, uv.y);
     let density = smoothstep(threshold, threshold + 0.38, n1 * 0.65 + n2 * 0.35) * vertical_mask;
     let lit = smoothstep(0.32, 0.80, n2 + (1.0 - uv.y) * 0.24);
