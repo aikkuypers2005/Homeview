@@ -6,7 +6,7 @@
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use homeview_core::weather::{range_bar_fractions, PressureTrend};
-use homeview_i18n::{current as current_language, tr, tr_as};
+use homeview_i18n::{tr, tr_as};
 use iced::alignment::{Horizontal, Vertical};
 use iced::mouse;
 use iced::widget::canvas::{self, Frame, Geometry, LineCap, Path, Stroke, Text};
@@ -384,7 +384,7 @@ pub struct WindCompassGauge {
 }
 
 impl<Message> canvas::Program<Message> for WindCompassGauge {
-    type State = Cached<(WindCompassGauge, &'static str)>;
+    type State = Cached<(u16, f32)>;
 
     fn draw(
         &self,
@@ -395,127 +395,137 @@ impl<Message> canvas::Program<Message> for WindCompassGauge {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let gauge = *self;
-        let key = (gauge, current_language().code);
-        vec![state.draw(renderer, bounds.size(), key, |frame| {
-            let side = bounds.width.min(bounds.height).max(80.0);
-            let center = Point::new(bounds.width * 0.5, bounds.height * 0.5);
-            let outer = side * 0.47;
-            let hub = side * 0.21;
-            let cardinal_size = (side * 0.085).max(MIN_LABEL) * gauge.text_scale;
-            let on = |angle: f32, radius: f32| {
-                Point::new(
-                    center.x + angle.cos() * radius,
-                    center.y + angle.sin() * radius,
-                )
-            };
+        let side = bounds.width.min(bounds.height).max(80.0);
+        let center = Point::new(bounds.width * 0.5, bounds.height * 0.5);
+        let outer = side * 0.47;
+        let hub = side * 0.21;
+        let cardinal_size = (side * 0.085).max(MIN_LABEL) * gauge.text_scale;
+        let on = |angle: f32, radius: f32| {
+            Point::new(
+                center.x + angle.cos() * radius,
+                center.y + angle.sin() * radius,
+            )
+        };
 
-            // A tick every 5 degrees, longer every 30, leaving room for the cardinal letters.
-            for i in 0..72 {
-                let deg = i * 5;
-                if deg % 90 == 0 {
-                    continue;
+        // Keep vector paths cached while drawing the 6 short labels in a live Frame so they
+        // share the main retained glyph atlas instead of allocating and dropping a private
+        // singleton `TextAtlas` on every Weather open/close.
+        let paths = state.draw(
+            renderer,
+            bounds.size(),
+            (gauge.direction_deg, gauge.text_scale),
+            |frame| {
+                // A tick every 5 degrees, longer every 30, leaving room for the cardinal letters.
+                for i in 0..72 {
+                    let deg = i * 5;
+                    if deg % 90 == 0 {
+                        continue;
+                    }
+                    let angle = (deg as f32).to_radians() - FRAC_PI_2;
+                    let major = deg % 30 == 0;
+                    let len = side * if major { 0.050 } else { 0.030 };
+                    frame.stroke(
+                        &Path::line(on(angle, outer - len), on(angle, outer)),
+                        Stroke::default()
+                            .with_color(Color::from_rgba(
+                                1.0,
+                                1.0,
+                                1.0,
+                                if major { 0.60 } else { 0.30 },
+                            ))
+                            .with_width(if major { 1.6 } else { 1.1 }),
+                    );
                 }
-                let angle = (deg as f32).to_radians() - FRAC_PI_2;
-                let major = deg % 30 == 0;
-                let len = side * if major { 0.050 } else { 0.030 };
+
+                // The arrow runs from the upwind side, through the hub, to the downwind side.
+                let from = (gauge.direction_deg as f32).to_radians() - FRAC_PI_2;
+                let to = from + PI;
+                let reach = outer - cardinal_size * 1.25;
+                let shaft = (side * 0.018).max(2.2);
+                let white = Color::WHITE;
+
                 frame.stroke(
-                    &Path::line(on(angle, outer - len), on(angle, outer)),
-                    Stroke::default()
-                        .with_color(Color::from_rgba(
-                            1.0,
-                            1.0,
-                            1.0,
-                            if major { 0.60 } else { 0.30 },
-                        ))
-                        .with_width(if major { 1.6 } else { 1.1 }),
+                    &Path::line(on(from, hub + 3.0), on(from, reach)),
+                    round_stroke(white, shaft),
                 );
-            }
+                frame.fill(&Path::circle(on(from, reach), shaft * 1.6), white);
 
-            for (letter, deg, is_north) in [
-                (tr_as("compass", "N"), 0.0_f32, true),
-                (tr_as("compass", "E"), 90.0, false),
-                (tr_as("compass", "S"), 180.0, false),
-                (tr_as("compass", "W"), 270.0, false),
-            ] {
-                let at = on(deg.to_radians() - FRAC_PI_2, outer - cardinal_size * 0.55);
-                frame.fill_text(label(
-                    letter.to_string(),
-                    at,
-                    cardinal_size,
-                    theme::FONT_BOLD,
-                    if is_north {
-                        Color::from_rgb8(255, 105, 97)
-                    } else {
-                        Color::from_rgba(1.0, 1.0, 1.0, 0.90)
-                    },
-                ));
-            }
+                let tip = on(to, reach + shaft * 2.0);
+                frame.stroke(
+                    &Path::line(on(to, hub + 3.0), on(to, reach - shaft * 2.0)),
+                    round_stroke(white, shaft),
+                );
+                let head = shaft * 4.2;
+                let normal = to + FRAC_PI_2;
+                let base = on(to, reach + shaft * 2.0 - head);
+                frame.fill(
+                    &Path::new(|b| {
+                        b.move_to(tip);
+                        b.line_to(Point::new(
+                            base.x + normal.cos() * head * 0.55,
+                            base.y + normal.sin() * head * 0.55,
+                        ));
+                        b.line_to(Point::new(
+                            base.x - normal.cos() * head * 0.55,
+                            base.y - normal.sin() * head * 0.55,
+                        ));
+                        b.close();
+                    }),
+                    white,
+                );
 
-            // The arrow runs from the upwind side, through the hub, to the downwind side.
-            let from = (gauge.direction_deg as f32).to_radians() - FRAC_PI_2;
-            let to = from + PI;
-            let reach = outer - cardinal_size * 1.25;
-            let shaft = (side * 0.018).max(2.2);
-            let white = Color::WHITE;
+                frame.fill(
+                    &Path::circle(center, hub),
+                    Color::from_rgba(0.03, 0.10, 0.22, 0.70),
+                );
+                frame.stroke(
+                    &Path::circle(center, hub),
+                    Stroke::default()
+                        .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.20))
+                        .with_width(1.0),
+                );
+            },
+        );
 
-            frame.stroke(
-                &Path::line(on(from, hub + 3.0), on(from, reach)),
-                round_stroke(white, shaft),
-            );
-            frame.fill(&Path::circle(on(from, reach), shaft * 1.6), white);
-
-            let tip = on(to, reach + shaft * 2.0);
-            frame.stroke(
-                &Path::line(on(to, hub + 3.0), on(to, reach - shaft * 2.0)),
-                round_stroke(white, shaft),
-            );
-            let head = shaft * 4.2;
-            let normal = to + FRAC_PI_2;
-            let base = on(to, reach + shaft * 2.0 - head);
-            frame.fill(
-                &Path::new(|b| {
-                    b.move_to(tip);
-                    b.line_to(Point::new(
-                        base.x + normal.cos() * head * 0.55,
-                        base.y + normal.sin() * head * 0.55,
-                    ));
-                    b.line_to(Point::new(
-                        base.x - normal.cos() * head * 0.55,
-                        base.y - normal.sin() * head * 0.55,
-                    ));
-                    b.close();
-                }),
-                white,
-            );
-
-            frame.fill(
-                &Path::circle(center, hub),
-                Color::from_rgba(0.03, 0.10, 0.22, 0.70),
-            );
-            frame.stroke(
-                &Path::circle(center, hub),
-                Stroke::default()
-                    .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.20))
-                    .with_width(1.0),
-            );
-
-            let unit_size = MIN_LABEL * gauge.text_scale;
-            let speed_size = (hub * 0.80).max(18.0) * gauge.text_scale.min(1.08);
-            frame.fill_text(label(
-                format!("{:.0}", gauge.wind_kph),
-                Point::new(center.x, center.y - unit_size * 0.45),
-                speed_size,
-                theme::FONT_SEMIBOLD,
-                white,
+        let mut labels = Frame::new(renderer, bounds.size());
+        for (letter, deg, is_north) in [
+            (tr_as("compass", "N"), 0.0_f32, true),
+            (tr_as("compass", "E"), 90.0, false),
+            (tr_as("compass", "S"), 180.0, false),
+            (tr_as("compass", "W"), 270.0, false),
+        ] {
+            let at = on(deg.to_radians() - FRAC_PI_2, outer - cardinal_size * 0.55);
+            labels.fill_text(label(
+                letter.to_string(),
+                at,
+                cardinal_size,
+                theme::FONT_BOLD,
+                if is_north {
+                    Color::from_rgb8(255, 105, 97)
+                } else {
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.90)
+                },
             ));
-            frame.fill_text(label(
-                tr("km/h").to_string(),
-                Point::new(center.x, center.y + speed_size * 0.50),
-                unit_size,
-                theme::FONT_REGULAR,
-                Color::from_rgba(1.0, 1.0, 1.0, 0.82),
-            ));
-        })]
+        }
+
+        let unit_size = MIN_LABEL * gauge.text_scale;
+        let speed_size = (hub * 0.80).max(18.0) * gauge.text_scale.min(1.08);
+        labels.fill_text(label(
+            format!("{:.0}", gauge.wind_kph),
+            Point::new(center.x, center.y - unit_size * 0.45),
+            speed_size,
+            theme::FONT_SEMIBOLD,
+            Color::WHITE,
+        ));
+        labels.fill_text(label(
+            tr("km/h").to_string(),
+            Point::new(center.x, center.y + speed_size * 0.50),
+            unit_size,
+            theme::FONT_REGULAR,
+            Color::from_rgba(1.0, 1.0, 1.0, 0.82),
+        ));
+
+        vec![paths, labels.into_geometry()]
     }
 }
 
@@ -534,7 +544,7 @@ impl PressureDialGauge {
 }
 
 impl<Message> canvas::Program<Message> for PressureDialGauge {
-    type State = Cached<(PressureDialGauge, &'static str)>;
+    type State = Cached<f32>;
 
     fn draw(
         &self,
@@ -545,12 +555,14 @@ impl<Message> canvas::Program<Message> for PressureDialGauge {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let gauge = *self;
-        let key = (gauge, current_language().code);
-        vec![state.draw(renderer, bounds.size(), key, |frame| {
-            let side = bounds.width.min(bounds.height).max(80.0);
-            let center = Point::new(bounds.width * 0.5, bounds.height * 0.5 + side * 0.06);
-            let r = side * 0.45;
-            let start = 150.0_f32.to_radians();
+        let side = bounds.width.min(bounds.height).max(80.0);
+        let center = Point::new(bounds.width * 0.5, bounds.height * 0.5 + side * 0.06);
+        let r = side * 0.45;
+        let start = 150.0_f32.to_radians();
+
+        // Keep ticks and needle cached while drawing the 5 short labels in a live Frame so
+        // they share the main retained glyph atlas instead of a private singleton `TextAtlas`.
+        let paths = state.draw(renderer, bounds.size(), gauge.pressure_hpa, |frame| {
             let sweep = 240.0_f32.to_radians();
             let (lo, hi) = Self::RANGE;
             let norm = ((gauge.pressure_hpa - lo) / (hi - lo)).clamp(0.0, 1.0);
@@ -584,52 +596,55 @@ impl<Message> canvas::Program<Message> for PressureDialGauge {
                 ),
                 round_stroke(Color::WHITE, (side * 0.026).max(3.4)),
             );
+        });
 
-            let value_size = (side * 0.17).max(18.0) * gauge.text_scale.min(1.08);
-            let small = MIN_LABEL * gauge.text_scale;
-            let trend = match gauge.trend {
-                PressureTrend::Rising => tr("Rising"),
-                PressureTrend::Falling => tr("Falling"),
-                PressureTrend::Steady => tr("Steady"),
-            };
-            frame.fill_text(label(
-                trend.to_string(),
-                Point::new(center.x, center.y - value_size * 0.80),
-                small,
-                theme::FONT_SEMIBOLD,
-                Color::from_rgba(1.0, 1.0, 1.0, 0.86),
-            ));
-            frame.fill_text(label(
-                format!("{:.0}", gauge.pressure_hpa),
-                center,
-                value_size,
-                theme::FONT_SEMIBOLD,
-                Color::WHITE,
-            ));
-            frame.fill_text(label(
-                "hPa".to_string(),
-                Point::new(center.x, center.y + value_size * 0.78),
-                small,
-                theme::FONT_REGULAR,
-                Color::from_rgba(1.0, 1.0, 1.0, 0.82),
-            ));
+        let mut labels = Frame::new(renderer, bounds.size());
+        let value_size = (side * 0.17).max(18.0) * gauge.text_scale.min(1.08);
+        let small = MIN_LABEL * gauge.text_scale;
+        let trend = match gauge.trend {
+            PressureTrend::Rising => tr("Rising"),
+            PressureTrend::Falling => tr("Falling"),
+            PressureTrend::Steady => tr("Steady"),
+        };
+        labels.fill_text(label(
+            trend.to_string(),
+            Point::new(center.x, center.y - value_size * 0.80),
+            small,
+            theme::FONT_SEMIBOLD,
+            Color::from_rgba(1.0, 1.0, 1.0, 0.86),
+        ));
+        labels.fill_text(label(
+            format!("{:.0}", gauge.pressure_hpa),
+            center,
+            value_size,
+            theme::FONT_SEMIBOLD,
+            Color::WHITE,
+        ));
+        labels.fill_text(label(
+            "hPa".to_string(),
+            Point::new(center.x, center.y + value_size * 0.78),
+            small,
+            theme::FONT_REGULAR,
+            Color::from_rgba(1.0, 1.0, 1.0, 0.82),
+        ));
 
-            // "Low" and "High" at the two ends of the dial.
-            let end_y = center.y + (start.sin() * r) + small * 1.2;
-            frame.fill_text(label(
-                tr_as("pressure", "Low").to_string(),
-                Point::new(center.x - r * 0.72, end_y),
-                small,
-                theme::FONT_REGULAR,
-                Color::from_rgba(1.0, 1.0, 1.0, 0.78),
-            ));
-            frame.fill_text(label(
-                tr_as("pressure", "High").to_string(),
-                Point::new(center.x + r * 0.72, end_y),
-                small,
-                theme::FONT_REGULAR,
-                Color::from_rgba(1.0, 1.0, 1.0, 0.78),
-            ));
-        })]
+        // "Low" and "High" at the two ends of the dial.
+        let end_y = center.y + (start.sin() * r) + small * 1.2;
+        labels.fill_text(label(
+            tr_as("pressure", "Low").to_string(),
+            Point::new(center.x - r * 0.72, end_y),
+            small,
+            theme::FONT_REGULAR,
+            Color::from_rgba(1.0, 1.0, 1.0, 0.78),
+        ));
+        labels.fill_text(label(
+            tr_as("pressure", "High").to_string(),
+            Point::new(center.x + r * 0.72, end_y),
+            small,
+            theme::FONT_REGULAR,
+            Color::from_rgba(1.0, 1.0, 1.0, 0.78),
+        ));
+
+        vec![paths, labels.into_geometry()]
     }
 }
