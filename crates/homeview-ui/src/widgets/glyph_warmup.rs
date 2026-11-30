@@ -20,54 +20,56 @@ use iced_wgpu::primitive::Renderer as _;
 
 use crate::theme::{self, UiAccessSettings};
 
-/// Core ASCII letters, digits, and punctuation used across Home, Spotify, Weather, Settings,
-/// Lights, Sonos, and Cameras. Kept lean so startup warm-up fits comfortably inside T1b's
-/// pre-grown 2048x2048 atlas (and <10% of the Pi 4's 4096x4096 limit).
-const CHARSET_TEXT: &str =
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 .,:-/%·°";
-
-/// On-screen keyboard labels (lowercase + digits at 22 px Regular).
-const CHARSET_KEYS: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+/// Core ASCII letters, digits, and common UI punctuation used across Home, Spotify, Weather,
+/// Settings, Lights, Sonos, and Cameras. Kept compact so startup warm-up stays under ~15% of
+/// T1b's pre-grown 2048x2048 atlas, leaving plenty of headroom for all 20 screens plus Setup's
+/// 220 px Borel greetings without growing to 4096x4096 or hitting `AtlasFull`.
+const CHARSET_TEXT: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,:-/%°";
 
 /// Uppercase section headers (e.g. Weather bento 12 px Bold).
-const CHARSET_CAPS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -";
-
-/// Large metric readings and units (e.g. Weather bento 40 px Regular).
-const CHARSET_READINGS: &str = "0123456789°–-.%kmhPa /";
-
-/// Large display temperatures (e.g. Weather hero 84 px Light).
-const CHARSET_DIGITS: &str = "0123456789°–-.%";
+const CHARSET_CAPS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-";
 
 /// `cosmic-text` bins horizontal glyph positions into 4 subpixel quarters (`0.0, 0.25, 0.5, 0.75`);
 /// Y positions are truncated to integers (`SubpixelBin::Zero`).
-const SUBPIXEL_OFFSETS: [f32; 4] = [0.0, 0.25, 0.5, 0.75];
+const ALL_BINS: &[f32] = &[0.0, 0.25, 0.5, 0.75];
+/// Half-pixel bins for secondary/headline sizes to halve their atlas footprint while warming
+/// the most common alignments.
+const HALF_BINS: &[f32] = &[0.0, 0.5];
 
-/// Hot `(font, base_sizes, charset)` pairs warmed once on the first prepared frame.
-const WARMUP_SPECS: &[(Font, &[f32], &str)] = &[
-    (theme::FONT_REGULAR, &[13.0, 14.0, 16.0], CHARSET_TEXT),
-    (theme::FONT_REGULAR, &[22.0], CHARSET_KEYS),
-    (theme::FONT_REGULAR, &[40.0], CHARSET_READINGS),
+/// Hot `<= 20 px` `(font, base_sizes, charset, subpixel_offsets)` runs warmed once on the first
+/// prepared frame. Large display sizes (28/40/84 px) only draw a handful of glyphs per screen
+/// and would occupy tall atlas shelves disproportionate to their ~1-2 ms first-use cost.
+const WARMUP_SPECS: &[(Font, &[f32], &str, &[f32])] = &[
+    // Core body & list text (highest glyph count across Spotify, Settings, Weather, Wi-Fi):
+    (theme::FONT_REGULAR, &[14.0, 16.0], CHARSET_TEXT, ALL_BINS),
     (
         theme::FONT_SEMIBOLD,
-        &[13.0, 14.0, 15.0, 16.0, 18.0, 20.0],
+        &[14.0, 15.0, 16.0],
         CHARSET_TEXT,
+        ALL_BINS,
     ),
-    (theme::FONT_BOLD, &[12.0], CHARSET_CAPS),
-    (theme::FONT_BOLD, &[16.0, 20.0, 28.0], CHARSET_TEXT),
-    (theme::FONT_LIGHT, &[84.0], CHARSET_DIGITS),
+    // Secondary captions, section headers, and headlines (2 bins to keep atlas lean):
+    (theme::FONT_REGULAR, &[13.0], CHARSET_TEXT, HALF_BINS),
+    (theme::FONT_SEMIBOLD, &[18.0, 20.0], CHARSET_TEXT, HALF_BINS),
+    (theme::FONT_BOLD, &[12.0], CHARSET_CAPS, HALF_BINS),
+    (theme::FONT_BOLD, &[16.0, 20.0], CHARSET_TEXT, HALF_BINS),
 ];
 
-/// Returns the deduplicated `(font, pixel_size, text)` runs to warm for `access`.
-fn warmup_runs(access: UiAccessSettings) -> Vec<(Font, f32, &'static str)> {
-    let mut runs = Vec::new();
-    for &(font, base_sizes, chars) in WARMUP_SPECS {
+/// Returns the deduplicated `(font, pixel_size, text, offsets)` runs to warm for `access`.
+fn warmup_runs(access: UiAccessSettings) -> Vec<(Font, f32, &'static str, &'static [f32])> {
+    let mut runs: Vec<(Font, f32, &'static str, &'static [f32])> = Vec::new();
+    for &(font, base_sizes, chars, offsets) in WARMUP_SPECS {
         for &base in base_sizes {
             let px = access.px(base);
-            if !runs
-                .iter()
-                .any(|&(f, s, c): &(Font, f32, &str)| f == font && s == px && c == chars)
+            if let Some(existing) = runs
+                .iter_mut()
+                .find(|(f, s, c, _)| *f == font && *s == px && *c == chars)
             {
-                runs.push((font, px, chars));
+                if offsets.len() > existing.3.len() {
+                    existing.3 = offsets;
+                }
+            } else {
+                runs.push((font, px, chars, offsets));
             }
         }
     }
@@ -172,8 +174,8 @@ impl<Message> Widget<Message, Theme, Renderer> for GlyphWarmup {
         let bounds = Size::new(100_000.0, 200.0);
         let runs = warmup_runs(self.access);
 
-        for &(font, px, chars) in &runs {
-            for offset in SUBPIXEL_OFFSETS {
+        for &(font, px, chars, offsets) in &runs {
+            for &offset in offsets {
                 renderer.fill_text(
                     text::Text {
                         content: chars.to_string(),
@@ -213,10 +215,10 @@ mod tests {
     #[test]
     fn warmup_runs_scale_with_text_size_and_stay_compact() {
         let default = warmup_runs(UiAccessSettings::default());
-        assert_eq!(default.len(), 16);
+        assert_eq!(default.len(), 11);
         for (i, a) in default.iter().enumerate() {
             for b in &default[i + 1..] {
-                assert_ne!(a, b);
+                assert_ne!((a.0, a.1, a.2), (b.0, b.1, b.2));
             }
         }
 
@@ -224,6 +226,6 @@ mod tests {
             text_size: TextSize::Large,
             ..UiAccessSettings::default()
         });
-        assert!(large.iter().any(|(_, px, _)| *px > 28.0 && *px < 84.0));
+        assert!(large.iter().any(|(_, px, _, _)| *px > 20.0));
     }
 }
