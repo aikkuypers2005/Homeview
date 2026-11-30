@@ -168,20 +168,402 @@ impl Cache {
     }
 }
 
+/// Homeview: starting mesh indices of one cached canvas inside a shared GPU slab.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct MeshRange {
+    index_start: usize,
+    solid_start: usize,
+    gradient_start: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct SlabId(usize);
+
+fn add_attribute_counts(
+    total: &mut mesh::AttributeCount,
+    delta: &mesh::AttributeCount,
+) {
+    total.indices += delta.indices;
+    total.solid_vertices += delta.solid_vertices;
+    total.solids += delta.solids;
+    total.gradient_vertices += delta.gradient_vertices;
+    total.gradients += delta.gradients;
+}
+
+/// Homeview: abstracts the GPU backing layer of a shared cached-mesh slab so the full
+/// batching, in-place update, transform-only update, and slab recycling logic is tested
+/// directly without requiring a GPU device.
+trait SlabLayer: Sized {
+    type Ctx<'a>;
+
+    fn new_for_count(
+        ctx: &mut Self::Ctx<'_>,
+        count: &mesh::AttributeCount,
+    ) -> Self;
+
+    fn caps(&self) -> LayerCaps;
+
+    fn prepare_batch(
+        &mut self,
+        ctx: &mut Self::Ctx<'_>,
+        entries: &[(&[Mesh], Transformation)],
+        total_count: &mesh::AttributeCount,
+    ) -> Vec<MeshRange>;
+
+    fn update_uniforms(
+        &mut self,
+        ctx: &mut Self::Ctx<'_>,
+        meshes: &[Mesh],
+        transformation: Transformation,
+        range: MeshRange,
+    );
+}
+
+#[derive(Debug)]
+struct Slab<L> {
+    layer: L,
+    /// Number of tracked `Upload` entries currently referencing this slab.
+    /// Recycled into `spare_layers` when this reaches 0.
+    live_count: usize,
+}
+
 #[derive(Debug)]
 struct Upload {
-    layer: Layer,
+    slab: SlabId,
+    range: MeshRange,
     transformation: Transformation,
     version: usize,
     batch: rc::Weak<[Mesh]>,
 }
 
+#[derive(Debug)]
+struct PendingUpload {
+    cache: Cache,
+    transformation: Transformation,
+}
+
+#[derive(Debug)]
+struct SlabStorage<L> {
+    uploads: FxHashMap<Id, Upload>,
+    // Homeview: shared slabs holding one or more cached canvases uploaded together,
+    // indexed by SlabId and reused through `free_slab_ids`.
+    slabs: Vec<Option<Slab<L>>>,
+    free_slab_ids: Vec<usize>,
+    // Homeview: newly seen or detached cached canvases queued during a frame's `prepare`
+    // passes and flushed once into a single slab (1 copy per GPU buffer instead of 3 per canvas).
+    pending: Vec<PendingUpload>,
+    pending_index: FxHashMap<Id, usize>,
+    // Homeview: recycled layers from dropped cached slabs, capped by count and bytes.
+    spare_layers: Vec<L>,
+    spare_bytes: u64,
+}
+
+impl<L> Default for SlabStorage<L> {
+    fn default() -> Self {
+        Self {
+            uploads: FxHashMap::default(),
+            slabs: Vec::new(),
+            free_slab_ids: Vec::new(),
+            pending: Vec::new(),
+            pending_index: FxHashMap::default(),
+            spare_layers: Vec::new(),
+            spare_bytes: 0,
+        }
+    }
+}
+
+impl<L: SlabLayer> SlabStorage<L> {
+    fn get(&self, cache: &Cache) -> Option<(&L, MeshRange)> {
+        if cache.batch.is_empty() {
+            return None;
+        }
+
+        let upload = self.uploads.get(&cache.id)?;
+        let slab = self.slabs.get(upload.slab.0)?.as_ref()?;
+        Some((&slab.layer, upload.range))
+    }
+
+    fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    fn take_or_create_layer(
+        &mut self,
+        ctx: &mut L::Ctx<'_>,
+        total_count: &mesh::AttributeCount,
+    ) -> L {
+        let needed = LayerCaps::for_counts(total_count);
+        let spare_caps: Vec<LayerCaps> =
+            self.spare_layers.iter().map(L::caps).collect();
+        if let Some(idx) = pick_spare_index(&spare_caps, needed) {
+            let layer = self.spare_layers.swap_remove(idx);
+            self.spare_bytes =
+                self.spare_bytes.saturating_sub(layer.caps().total_bytes());
+            layer
+        } else {
+            L::new_for_count(ctx, total_count)
+        }
+    }
+
+    fn insert_slab(&mut self, layer: L, live_count: usize) -> SlabId {
+        let slab = Slab { layer, live_count };
+        if let Some(idx) = self.free_slab_ids.pop() {
+            self.slabs[idx] = Some(slab);
+            SlabId(idx)
+        } else {
+            let idx = self.slabs.len();
+            self.slabs.push(Some(slab));
+            SlabId(idx)
+        }
+    }
+
+    fn release_slab_ref(&mut self, slab_id: SlabId) {
+        let became_empty = self
+            .slabs
+            .get_mut(slab_id.0)
+            .and_then(Option::as_mut)
+            .is_some_and(|slab| {
+                slab.live_count = slab.live_count.saturating_sub(1);
+                slab.live_count == 0
+            });
+
+        if became_empty {
+            if let Some(slab) = self.slabs[slab_id.0].take() {
+                self.free_slab_ids.push(slab_id.0);
+                let bytes = slab.layer.caps().total_bytes();
+                if should_pool_spare(
+                    self.spare_layers.len(),
+                    self.spare_bytes,
+                    bytes,
+                ) {
+                    self.spare_bytes += bytes;
+                    self.spare_layers.push(slab.layer);
+                }
+            }
+        }
+    }
+
+    fn queue_pending(
+        &mut self,
+        cache: &Cache,
+        transformation: Transformation,
+    ) {
+        if let Some(&idx) = self.pending_index.get(&cache.id) {
+            self.pending[idx] = PendingUpload {
+                cache: cache.clone(),
+                transformation,
+            };
+        } else {
+            let idx = self.pending.len();
+            self.pending.push(PendingUpload {
+                cache: cache.clone(),
+                transformation,
+            });
+            let _ = self.pending_index.insert(cache.id, idx);
+        }
+    }
+
+    fn prepare(
+        &mut self,
+        ctx: &mut L::Ctx<'_>,
+        cache: &Cache,
+        new_transformation: Transformation,
+    ) {
+        if cache.batch.is_empty() {
+            return;
+        }
+
+        if let Some(upload) = self.uploads.get_mut(&cache.id) {
+            if upload.version == cache.version
+                && upload.transformation == new_transformation
+            {
+                return;
+            }
+
+            let slab_id = upload.slab;
+
+            if upload.version == cache.version {
+                // Homeview: transform-only change — geometry in the slab is unchanged, so
+                // overwrite only this cache's uniform slot(s) instead of re-uploading vertices.
+                let range = upload.range;
+                if let Some(slab) = self.slabs[slab_id.0].as_mut() {
+                    slab.layer.update_uniforms(
+                        ctx,
+                        &cache.batch,
+                        new_transformation,
+                        range,
+                    );
+                }
+                upload.batch = Rc::downgrade(&cache.batch);
+                upload.transformation = new_transformation;
+                return;
+            }
+
+            let sole_occupant = self.slabs[slab_id.0]
+                .as_ref()
+                .is_some_and(|slab| slab.live_count == 1);
+
+            if sole_occupant {
+                // Homeview: single-occupant slab (e.g. a live-updating dial or gauge) updates
+                // in place without churning slabs.
+                let count = mesh::attribute_count_of(&cache.batch);
+                if let Some(slab) = self.slabs[slab_id.0].as_mut() {
+                    let ranges = slab.layer.prepare_batch(
+                        ctx,
+                        &[(&cache.batch, new_transformation)],
+                        &count,
+                    );
+                    upload.range = ranges[0];
+                }
+                upload.batch = Rc::downgrade(&cache.batch);
+                upload.version = cache.version;
+                upload.transformation = new_transformation;
+                return;
+            }
+
+            // Homeview: geometry changed on a canvas packed inside a multi-occupant slab —
+            // detach it from the shared slab and batch its new geometry with this frame's flush.
+            let _ = self.uploads.remove(&cache.id);
+            self.release_slab_ref(slab_id);
+        }
+
+        self.queue_pending(cache, new_transformation);
+    }
+
+    fn flush_pending(&mut self, ctx: &mut L::Ctx<'_>) {
+        if self.pending.is_empty() {
+            return;
+        }
+
+        let pending = std::mem::take(&mut self.pending);
+        self.pending_index.clear();
+
+        let mut total_count = mesh::AttributeCount {
+            indices: 0,
+            solid_vertices: 0,
+            solids: 0,
+            gradient_vertices: 0,
+            gradients: 0,
+        };
+        for item in &pending {
+            let count = mesh::attribute_count_of(&item.cache.batch);
+            add_attribute_counts(&mut total_count, &count);
+        }
+
+        let mut layer = self.take_or_create_layer(ctx, &total_count);
+        let entries: Vec<(&[Mesh], Transformation)> = pending
+            .iter()
+            .map(|item| (&*item.cache.batch, item.transformation))
+            .collect();
+        let ranges = layer.prepare_batch(ctx, &entries, &total_count);
+
+        let batch_len = pending.len();
+        let slab_id = self.insert_slab(layer, batch_len);
+
+        for (item, range) in pending.into_iter().zip(ranges) {
+            let _ = self.uploads.insert(
+                item.cache.id,
+                Upload {
+                    slab: slab_id,
+                    range,
+                    transformation: item.transformation,
+                    version: item.cache.version,
+                    batch: Rc::downgrade(&item.cache.batch),
+                },
+            );
+        }
+
+        log::debug!(
+            "Batched mesh upload: {} caches in slab {} (total uploads: {}, spares: {})",
+            batch_len,
+            slab_id.0,
+            self.uploads.len(),
+            self.spare_layers.len(),
+        );
+    }
+
+    fn trim(&mut self) {
+        // Homeview: remove dropped cached entries and recycle any slab whose live count
+        // drops to 0 up to MAX_SPARE_LAYERS / MAX_SPARE_BYTES.
+        let dead: Vec<Id> = self
+            .uploads
+            .iter()
+            .filter_map(|(&id, upload)| {
+                (upload.batch.strong_count() == 0).then_some(id)
+            })
+            .collect();
+
+        for id in dead {
+            if let Some(upload) = self.uploads.remove(&id) {
+                self.release_slab_ref(upload.slab);
+            }
+        }
+    }
+}
+
+struct GpuCtx<'a> {
+    device: &'a wgpu::Device,
+    encoder: &'a mut wgpu::CommandEncoder,
+    belt: &'a mut wgpu::util::StagingBelt,
+    solid: &'a solid::Pipeline,
+    gradient: &'a gradient::Pipeline,
+}
+
+impl SlabLayer for Layer {
+    type Ctx<'a> = GpuCtx<'a>;
+
+    fn new_for_count(
+        ctx: &mut Self::Ctx<'_>,
+        count: &mesh::AttributeCount,
+    ) -> Self {
+        Layer::new(ctx.device, cached_capacity(count.indices))
+    }
+
+    fn caps(&self) -> LayerCaps {
+        Layer::caps(self)
+    }
+
+    fn prepare_batch(
+        &mut self,
+        ctx: &mut Self::Ctx<'_>,
+        entries: &[(&[Mesh], Transformation)],
+        total_count: &mesh::AttributeCount,
+    ) -> Vec<MeshRange> {
+        Layer::prepare_batch(
+            self,
+            ctx.device,
+            ctx.encoder,
+            ctx.belt,
+            ctx.solid,
+            ctx.gradient,
+            entries,
+            total_count,
+            true,
+        )
+    }
+
+    fn update_uniforms(
+        &mut self,
+        ctx: &mut Self::Ctx<'_>,
+        meshes: &[Mesh],
+        transformation: Transformation,
+        range: MeshRange,
+    ) {
+        Layer::update_uniforms(
+            self,
+            ctx.device,
+            ctx.encoder,
+            ctx.belt,
+            meshes,
+            transformation,
+            range,
+        );
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Storage {
-    uploads: FxHashMap<Id, Upload>,
-    // Homeview: recycled layers from dropped cached canvases, capped by count and bytes.
-    spare_layers: Vec<Layer>,
-    spare_bytes: u64,
+    core: SlabStorage<Layer>,
 }
 
 impl Storage {
@@ -189,31 +571,12 @@ impl Storage {
         Self::default()
     }
 
-    fn get(&self, cache: &Cache) -> Option<&Upload> {
-        if cache.batch.is_empty() {
-            return None;
-        }
-
-        self.uploads.get(&cache.id)
+    fn get(&self, cache: &Cache) -> Option<(&Layer, MeshRange)> {
+        self.core.get(cache)
     }
 
-    fn take_or_create_layer(
-        &mut self,
-        device: &wgpu::Device,
-        meshes: &[Mesh],
-    ) -> Layer {
-        let count = mesh::attribute_count_of(meshes);
-        let needed = LayerCaps::for_counts(&count);
-        let spare_caps: Vec<LayerCaps> =
-            self.spare_layers.iter().map(Layer::caps).collect();
-        if let Some(idx) = pick_spare_index(&spare_caps, needed) {
-            let layer = self.spare_layers.swap_remove(idx);
-            self.spare_bytes =
-                self.spare_bytes.saturating_sub(layer.caps().total_bytes());
-            layer
-        } else {
-            Layer::new(device, cached_capacity(count.indices))
-        }
+    pub(crate) fn has_pending(&self) -> bool {
+        self.core.has_pending()
     }
 
     fn prepare(
@@ -226,87 +589,36 @@ impl Storage {
         cache: &Cache,
         new_transformation: Transformation,
     ) {
-        if self.uploads.contains_key(&cache.id) {
-            let upload = self.uploads.get_mut(&cache.id).unwrap();
+        let mut ctx = GpuCtx {
+            device,
+            encoder,
+            belt,
+            solid,
+            gradient,
+        };
+        self.core.prepare(&mut ctx, cache, new_transformation);
+    }
 
-            if !cache.batch.is_empty()
-                && (upload.version != cache.version
-                    || upload.transformation != new_transformation)
-            {
-                upload.layer.prepare(
-                    device,
-                    encoder,
-                    belt,
-                    solid,
-                    gradient,
-                    &cache.batch,
-                    new_transformation,
-                    true,
-                );
-
-                upload.batch = Rc::downgrade(&cache.batch);
-                upload.version = cache.version;
-                upload.transformation = new_transformation;
-            }
-        } else {
-            let mut layer = self.take_or_create_layer(device, &cache.batch);
-
-            if !cache.batch.is_empty() {
-                layer.prepare(
-                    device,
-                    encoder,
-                    belt,
-                    solid,
-                    gradient,
-                    &cache.batch,
-                    new_transformation,
-                    true,
-                );
-            }
-
-            let _ = self.uploads.insert(
-                cache.id,
-                Upload {
-                    layer,
-                    transformation: new_transformation,
-                    version: 0,
-                    batch: Rc::downgrade(&cache.batch),
-                },
-            );
-
-            log::debug!(
-                "New mesh upload: {} (total: {}, spares: {})",
-                cache.id.0,
-                self.uploads.len(),
-                self.spare_layers.len(),
-            );
-        }
+    fn flush_pending(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        belt: &mut wgpu::util::StagingBelt,
+        solid: &solid::Pipeline,
+        gradient: &gradient::Pipeline,
+    ) {
+        let mut ctx = GpuCtx {
+            device,
+            encoder,
+            belt,
+            solid,
+            gradient,
+        };
+        self.core.flush_pending(&mut ctx);
     }
 
     pub fn trim(&mut self) {
-        // Homeview: recycle dropped cached layers up to MAX_SPARE_LAYERS / MAX_SPARE_BYTES
-        // instead of destroying and re-allocating Vulkan buffers when screens reopen.
-        let dead: Vec<Id> = self
-            .uploads
-            .iter()
-            .filter_map(|(&id, upload)| {
-                (upload.batch.strong_count() == 0).then_some(id)
-            })
-            .collect();
-
-        for id in dead {
-            if let Some(upload) = self.uploads.remove(&id) {
-                let bytes = upload.layer.caps().total_bytes();
-                if should_pool_spare(
-                    self.spare_layers.len(),
-                    self.spare_bytes,
-                    bytes,
-                ) {
-                    self.spare_bytes += bytes;
-                    self.spare_layers.push(upload.layer);
-                }
-            }
-        }
+        self.core.trim();
     }
 }
 
@@ -363,14 +675,15 @@ impl Pipeline {
                     }
 
                     let layer = &mut self.layers[self.prepare_layer];
-                    layer.prepare(
+                    let count = mesh::attribute_count_of(meshes);
+                    let _ = layer.prepare_batch(
                         device,
                         encoder,
                         belt,
                         &self.solid,
                         &self.gradient,
-                        meshes,
-                        projection * *transformation,
+                        &[(meshes.as_slice(), projection * *transformation)],
+                        &count,
                         false,
                     );
 
@@ -394,6 +707,24 @@ impl Pipeline {
         }
     }
 
+    /// Homeview: uploads all cached canvases queued across the frame's layers into a single
+    /// shared slab so a screen open issues 1 copy per GPU buffer instead of 3 per canvas.
+    pub fn flush_cached(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        belt: &mut wgpu::util::StagingBelt,
+        storage: &mut Storage,
+    ) {
+        storage.flush_pending(
+            device,
+            encoder,
+            belt,
+            &self.solid,
+            &self.gradient,
+        );
+    }
+
     pub fn render(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -404,6 +735,7 @@ impl Pipeline {
         bounds: Rectangle,
         screen_transformation: Transformation,
     ) -> usize {
+        debug_assert!(!storage.has_pending());
         let mut layer_count = 0;
 
         let items = batch.iter().filter_map(|item| match item {
@@ -418,18 +750,20 @@ impl Pipeline {
                     layer,
                     meshes.as_slice(),
                     screen_transformation * *transformation,
+                    MeshRange::default(),
                 ))
             }
             Item::Cached {
                 transformation,
                 cache,
             } => {
-                let upload = storage.get(cache)?;
+                let (layer, range) = storage.get(cache)?;
 
                 Some((
-                    &upload.layer,
-                    &cache.batch,
+                    layer,
+                    &*cache.batch,
                     screen_transformation * *transformation,
+                    range,
                 ))
             }
         });
@@ -468,46 +802,56 @@ impl Pipeline {
         render_pass: &mut wgpu::RenderPass<'a>,
     ) -> usize {
         debug_assert!(self.draws_in_frame_pass());
+        debug_assert!(!storage.has_pending());
         let mut layer_count = 0;
+        let mut last_is_solid = None;
 
         for item in batch {
-            let (layer, meshes, transformation): (&'a Layer, &[Mesh], _) =
-                match item {
-                    Item::Group {
-                        transformation,
-                        meshes,
-                    } => {
-                        let layer = &self.layers[start + layer_count];
-                        layer_count += 1;
+            let (layer, meshes, transformation, range): (
+                &'a Layer,
+                &[Mesh],
+                _,
+                MeshRange,
+            ) = match item {
+                Item::Group {
+                    transformation,
+                    meshes,
+                } => {
+                    let layer = &self.layers[start + layer_count];
+                    layer_count += 1;
 
-                        (
-                            layer,
-                            meshes.as_slice(),
-                            screen_transformation * *transformation,
-                        )
-                    }
-                    Item::Cached {
-                        transformation,
-                        cache,
-                    } => {
-                        let Some(upload) = storage.get(cache) else {
-                            continue;
-                        };
+                    (
+                        layer,
+                        meshes.as_slice(),
+                        screen_transformation * *transformation,
+                        MeshRange::default(),
+                    )
+                }
+                Item::Cached {
+                    transformation,
+                    cache,
+                } => {
+                    let Some((layer, range)) = storage.get(cache) else {
+                        continue;
+                    };
 
-                        (
-                            &upload.layer,
-                            &cache.batch,
-                            screen_transformation * *transformation,
-                        )
-                    }
-                };
+                    (
+                        layer,
+                        &cache.batch,
+                        screen_transformation * *transformation,
+                        range,
+                    )
+                }
+            };
 
-            layer.render(
+            layer.render_range(
                 &self.solid,
                 &self.gradient,
                 meshes,
                 bounds,
                 transformation,
+                range,
+                &mut last_is_solid,
                 render_pass,
             );
         }
@@ -527,7 +871,7 @@ fn render<'a>(
     solid: &solid::Pipeline,
     gradient: &gradient::Pipeline,
     bounds: Rectangle,
-    group: impl Iterator<Item = (&'a Layer, &'a [Mesh], Transformation)>,
+    group: impl Iterator<Item = (&'a Layer, &'a [Mesh], Transformation, MeshRange)>,
 ) {
     {
         let (attachment, resolve_target, load) = if let Some(blit) = blit {
@@ -559,13 +903,16 @@ fn render<'a>(
                 occlusion_query_set: None,
             });
 
-        for (layer, meshes, transformation) in group {
-            layer.render(
+        let mut last_is_solid = None;
+        for (layer, meshes, transformation, range) in group {
+            layer.render_range(
                 solid,
                 gradient,
                 meshes,
                 bounds,
                 transformation,
+                range,
+                &mut last_is_solid,
                 &mut render_pass,
             );
         }
@@ -623,38 +970,49 @@ impl Layer {
         }
     }
 
-    fn prepare(
+    /// Homeview: uploads one or more mesh slices into this layer's GPU buffers in a single
+    /// contiguous StagingBelt write per buffer (1 copy for indices, 1 for vertices, 1 for
+    /// uniforms), returning each entry's starting indices inside the layer.
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_batch(
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         belt: &mut wgpu::util::StagingBelt,
         solid: &solid::Pipeline,
         gradient: &gradient::Pipeline,
-        meshes: &[Mesh],
-        transformation: Transformation,
+        entries: &[(&[Mesh], Transformation)],
+        count: &mesh::AttributeCount,
         cached: bool,
-    ) {
-        // Count the total amount of vertices & indices we need to handle
-        let count = mesh::attribute_count_of(meshes);
-
-        let index_cap = if cached {
+    ) -> Vec<MeshRange> {
+        let index_alloc = if cached {
             cached_capacity(count.indices)
         } else {
-            count.indices
+            count.indices.max(INITIAL_INDEX_COUNT)
         };
-        let _ = self.index_buffer.resize(device, index_cap);
+        let _ = self
+            .index_buffer
+            .ensure_capacity(device, count.indices, index_alloc);
 
         if count.solids > 0 {
-            let vertex_cap = if cached {
+            let vertex_alloc = if cached {
                 cached_capacity(count.solid_vertices)
             } else {
                 count.solid_vertices.max(INITIAL_VERTEX_COUNT)
             };
-            let uniform_cap = count.solids.max(1);
+            let uniform_alloc = count.solids.max(1);
             match &mut self.solid {
                 Some(layer) => {
-                    let _ = layer.vertices.resize(device, vertex_cap);
-                    if layer.uniforms.resize(device, uniform_cap) {
+                    let _ = layer.vertices.ensure_capacity(
+                        device,
+                        count.solid_vertices,
+                        vertex_alloc,
+                    );
+                    if layer.uniforms.ensure_capacity(
+                        device,
+                        count.solids,
+                        uniform_alloc,
+                    ) {
                         layer.constants = solid::Layer::bind_group(
                             device,
                             &layer.uniforms.raw,
@@ -668,8 +1026,8 @@ impl Layer {
                     self.solid = Some(solid::Layer::new(
                         device,
                         &solid.constants_layout,
-                        vertex_cap,
-                        uniform_cap,
+                        vertex_alloc,
+                        uniform_alloc,
                     ));
                 }
             }
@@ -679,16 +1037,24 @@ impl Layer {
         }
 
         if count.gradients > 0 {
-            let vertex_cap = if cached {
+            let vertex_alloc = if cached {
                 cached_capacity(count.gradient_vertices)
             } else {
                 count.gradient_vertices.max(INITIAL_VERTEX_COUNT)
             };
-            let uniform_cap = count.gradients.max(1);
+            let uniform_alloc = count.gradients.max(1);
             match &mut self.gradient {
                 Some(layer) => {
-                    let _ = layer.vertices.resize(device, vertex_cap);
-                    if layer.uniforms.resize(device, uniform_cap) {
+                    let _ = layer.vertices.ensure_capacity(
+                        device,
+                        count.gradient_vertices,
+                        vertex_alloc,
+                    );
+                    if layer.uniforms.ensure_capacity(
+                        device,
+                        count.gradients,
+                        uniform_alloc,
+                    ) {
                         layer.constants = gradient::Layer::bind_group(
                             device,
                             &layer.uniforms.raw,
@@ -702,8 +1068,8 @@ impl Layer {
                     self.gradient = Some(gradient::Layer::new(
                         device,
                         &gradient.constants_layout,
-                        vertex_cap,
-                        uniform_cap,
+                        vertex_alloc,
+                        uniform_alloc,
                     ));
                 }
             }
@@ -715,87 +1081,199 @@ impl Layer {
         self.index_strides.clear();
         self.index_buffer.clear();
 
-        let mut solid_vertex_offset = 0;
-        let mut solid_uniform_offset = 0;
-        let mut gradient_vertex_offset = 0;
-        let mut gradient_uniform_offset = 0;
-        let mut index_offset = 0;
+        let total_meshes = count.solids + count.gradients;
+        let mut index_slices: Vec<&[u32]> = Vec::with_capacity(total_meshes);
+        let mut solid_vertex_slices: Vec<&[mesh::SolidVertex2D]> =
+            Vec::with_capacity(count.solids);
+        let mut solid_uniforms: Vec<Uniforms> =
+            Vec::with_capacity(count.solids);
+        let mut gradient_vertex_slices: Vec<&[mesh::GradientVertex2D]> =
+            Vec::with_capacity(count.gradients);
+        let mut gradient_uniforms: Vec<Uniforms> =
+            Vec::with_capacity(count.gradients);
+        let mut ranges: Vec<MeshRange> = Vec::with_capacity(entries.len());
 
-        for mesh in meshes {
-            let indices = mesh.indices();
+        for &(meshes, transformation) in entries {
+            ranges.push(MeshRange {
+                index_start: index_slices.len(),
+                solid_start: solid_vertex_slices.len(),
+                gradient_start: gradient_vertex_slices.len(),
+            });
 
-            let uniforms =
-                Uniforms::new(transformation * mesh.transformation());
+            for mesh in meshes {
+                let indices = mesh.indices();
+                index_slices.push(indices);
+                self.index_strides.push(indices.len() as u32);
 
-            index_offset += self.index_buffer.write(
-                device,
-                encoder,
-                belt,
-                index_offset,
-                indices,
-            );
+                let uniforms =
+                    Uniforms::new(transformation * mesh.transformation());
 
-            self.index_strides.push(indices.len() as u32);
+                match mesh {
+                    Mesh::Solid { buffers, .. } => {
+                        solid_vertex_slices.push(&buffers.vertices);
+                        solid_uniforms.push(uniforms);
+                    }
+                    Mesh::Gradient { buffers, .. } => {
+                        gradient_vertex_slices.push(&buffers.vertices);
+                        gradient_uniforms.push(uniforms);
+                    }
+                }
+            }
+        }
 
+        let _ = self.index_buffer.write_slices(
+            device,
+            encoder,
+            belt,
+            0,
+            &index_slices,
+        );
+
+        if let Some(layer) = &mut self.solid {
+            if !solid_vertex_slices.is_empty() {
+                let _ = layer.vertices.write_slices(
+                    device,
+                    encoder,
+                    belt,
+                    0,
+                    &solid_vertex_slices,
+                );
+                let _ = layer.uniforms.write_raw(
+                    device,
+                    encoder,
+                    belt,
+                    0,
+                    &solid_uniforms,
+                );
+            }
+        }
+
+        if let Some(layer) = &mut self.gradient {
+            if !gradient_vertex_slices.is_empty() {
+                let _ = layer.vertices.write_slices(
+                    device,
+                    encoder,
+                    belt,
+                    0,
+                    &gradient_vertex_slices,
+                );
+                let _ = layer.uniforms.write_raw(
+                    device,
+                    encoder,
+                    belt,
+                    0,
+                    &gradient_uniforms,
+                );
+            }
+        }
+
+        ranges
+    }
+
+    /// Homeview: overwrites only the uniform transform slot(s) for a cached canvas inside a
+    /// shared slab when its geometry version is unchanged.
+    fn update_uniforms(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        belt: &mut wgpu::util::StagingBelt,
+        meshes: &[Mesh],
+        transformation: Transformation,
+        range: MeshRange,
+    ) {
+        if let [mesh] = meshes {
+            let uniform = [Uniforms::new(transformation * mesh.transformation())];
             match mesh {
-                Mesh::Solid { buffers, .. } => {
+                Mesh::Solid { .. } => {
                     let layer =
                         self.solid.as_mut().expect("solid sub-layer prepared");
-                    solid_vertex_offset += layer.vertices.write(
+                    let byte_offset =
+                        range.solid_start * std::mem::size_of::<Uniforms>();
+                    let _ = layer.uniforms.write_raw(
                         device,
                         encoder,
                         belt,
-                        solid_vertex_offset,
-                        &buffers.vertices,
-                    );
-
-                    solid_uniform_offset += layer.uniforms.write(
-                        device,
-                        encoder,
-                        belt,
-                        solid_uniform_offset,
-                        &[uniforms],
+                        byte_offset,
+                        &uniform,
                     );
                 }
-                Mesh::Gradient { buffers, .. } => {
+                Mesh::Gradient { .. } => {
                     let layer = self
                         .gradient
                         .as_mut()
                         .expect("gradient sub-layer prepared");
-                    gradient_vertex_offset += layer.vertices.write(
+                    let byte_offset =
+                        range.gradient_start * std::mem::size_of::<Uniforms>();
+                    let _ = layer.uniforms.write_raw(
                         device,
                         encoder,
                         belt,
-                        gradient_vertex_offset,
-                        &buffers.vertices,
-                    );
-
-                    gradient_uniform_offset += layer.uniforms.write(
-                        device,
-                        encoder,
-                        belt,
-                        gradient_uniform_offset,
-                        &[uniforms],
+                        byte_offset,
+                        &uniform,
                     );
                 }
             }
+            return;
+        }
+
+        let mut solid_uniforms = Vec::new();
+        let mut gradient_uniforms = Vec::new();
+
+        for mesh in meshes {
+            let uniform = Uniforms::new(transformation * mesh.transformation());
+            match mesh {
+                Mesh::Solid { .. } => solid_uniforms.push(uniform),
+                Mesh::Gradient { .. } => gradient_uniforms.push(uniform),
+            }
+        }
+
+        if !solid_uniforms.is_empty() {
+            let layer = self.solid.as_mut().expect("solid sub-layer prepared");
+            let byte_offset =
+                range.solid_start * std::mem::size_of::<Uniforms>();
+            let _ = layer.uniforms.write_raw(
+                device,
+                encoder,
+                belt,
+                byte_offset,
+                &solid_uniforms,
+            );
+        }
+
+        if !gradient_uniforms.is_empty() {
+            let layer = self
+                .gradient
+                .as_mut()
+                .expect("gradient sub-layer prepared");
+            let byte_offset =
+                range.gradient_start * std::mem::size_of::<Uniforms>();
+            let _ = layer.uniforms.write_raw(
+                device,
+                encoder,
+                belt,
+                byte_offset,
+                &gradient_uniforms,
+            );
         }
     }
 
-    fn render<'a>(
+    #[allow(clippy::too_many_arguments)]
+    fn render_range<'a>(
         &'a self,
         solid: &'a solid::Pipeline,
         gradient: &'a gradient::Pipeline,
         meshes: &[Mesh],
         bounds: Rectangle,
         transformation: Transformation,
+        range: MeshRange,
+        last_is_solid: &mut Option<bool>,
         render_pass: &mut wgpu::RenderPass<'a>,
     ) {
         let mut num_solids = 0;
         let mut num_gradients = 0;
-        let mut last_is_solid = None;
 
-        for (index, mesh) in meshes.iter().enumerate() {
+        for (mesh_i, mesh) in meshes.iter().enumerate() {
+            let index = range.index_start + mesh_i;
             let Some(clip_bounds) = bounds
                 .intersection(&(mesh.clip_bounds() * transformation))
                 .and_then(Rectangle::snap)
@@ -825,22 +1303,24 @@ impl Layer {
                         continue;
                     };
 
+                    let solid_index = range.solid_start + num_solids;
+
                     if !last_is_solid.unwrap_or(false) {
                         render_pass.set_pipeline(&solid.pipeline);
 
-                        last_is_solid = Some(true);
+                        *last_is_solid = Some(true);
                     }
 
                     render_pass.set_bind_group(
                         0,
                         &layer.constants,
-                        &[(num_solids * std::mem::size_of::<Uniforms>())
+                        &[(solid_index * std::mem::size_of::<Uniforms>())
                             as u32],
                     );
 
                     render_pass.set_vertex_buffer(
                         0,
-                        layer.vertices.slice_from_index(num_solids),
+                        layer.vertices.slice_from_index(solid_index),
                     );
 
                     num_solids += 1;
@@ -851,22 +1331,24 @@ impl Layer {
                         continue;
                     };
 
+                    let gradient_index = range.gradient_start + num_gradients;
+
                     if last_is_solid.unwrap_or(true) {
                         render_pass.set_pipeline(&gradient.pipeline);
 
-                        last_is_solid = Some(false);
+                        *last_is_solid = Some(false);
                     }
 
                     render_pass.set_bind_group(
                         0,
                         &layer.constants,
-                        &[(num_gradients * std::mem::size_of::<Uniforms>())
+                        &[(gradient_index * std::mem::size_of::<Uniforms>())
                             as u32],
                     );
 
                     render_pass.set_vertex_buffer(
                         0,
-                        layer.vertices.slice_from_index(num_gradients),
+                        layer.vertices.slice_from_index(gradient_index),
                     );
 
                     num_gradients += 1;
@@ -1403,5 +1885,364 @@ mod tests {
             MAX_SPARE_BYTES - 4_096,
             4_096
         ));
+    }
+
+    #[derive(Default)]
+    struct MockCtx {
+        allocs: usize,
+        resizes: usize,
+        prepare_batch_calls: usize,
+        uniform_updates: Vec<(MeshRange, Transformation)>,
+    }
+
+    struct MockLayer {
+        caps: LayerCaps,
+    }
+
+    fn pow2_bytes(elem_size: usize, count: usize) -> u64 {
+        let align_mask = wgpu::COPY_BUFFER_ALIGNMENT - 1;
+        (((elem_size * count).next_power_of_two() as u64 + align_mask)
+            & !align_mask)
+            .max(wgpu::COPY_BUFFER_ALIGNMENT)
+    }
+
+    fn mock_caps_for(count: &mesh::AttributeCount) -> LayerCaps {
+        LayerCaps {
+            index_bytes: pow2_bytes(
+                std::mem::size_of::<u32>(),
+                cached_capacity(count.indices),
+            ),
+            solid_vertex_bytes: if count.solids > 0 {
+                pow2_bytes(
+                    std::mem::size_of::<mesh::SolidVertex2D>(),
+                    cached_capacity(count.solid_vertices),
+                )
+            } else {
+                0
+            },
+            solid_uniform_bytes: if count.solids > 0 {
+                pow2_bytes(std::mem::size_of::<Uniforms>(), count.solids.max(1))
+            } else {
+                0
+            },
+            gradient_vertex_bytes: if count.gradients > 0 {
+                pow2_bytes(
+                    std::mem::size_of::<mesh::GradientVertex2D>(),
+                    cached_capacity(count.gradient_vertices),
+                )
+            } else {
+                0
+            },
+            gradient_uniform_bytes: if count.gradients > 0 {
+                pow2_bytes(
+                    std::mem::size_of::<Uniforms>(),
+                    count.gradients.max(1),
+                )
+            } else {
+                0
+            },
+        }
+    }
+
+    impl SlabLayer for MockLayer {
+        type Ctx<'a> = MockCtx;
+
+        fn new_for_count(
+            ctx: &mut Self::Ctx<'_>,
+            count: &mesh::AttributeCount,
+        ) -> Self {
+            ctx.allocs += 1;
+            Self {
+                caps: LayerCaps {
+                    index_bytes: pow2_bytes(
+                        std::mem::size_of::<u32>(),
+                        cached_capacity(count.indices),
+                    ),
+                    solid_vertex_bytes: 0,
+                    solid_uniform_bytes: 0,
+                    gradient_vertex_bytes: 0,
+                    gradient_uniform_bytes: 0,
+                },
+            }
+        }
+
+        fn caps(&self) -> LayerCaps {
+            self.caps
+        }
+
+        fn prepare_batch(
+            &mut self,
+            ctx: &mut Self::Ctx<'_>,
+            entries: &[(&[Mesh], Transformation)],
+            total_count: &mesh::AttributeCount,
+        ) -> Vec<MeshRange> {
+            ctx.prepare_batch_calls += 1;
+            let needed = LayerCaps::for_counts(total_count);
+            let grown = mock_caps_for(total_count);
+            if self.caps.index_bytes < needed.index_bytes {
+                ctx.resizes += 1;
+                self.caps.index_bytes = grown.index_bytes;
+            }
+            if total_count.solids > 0 {
+                if self.caps.solid_vertex_bytes == 0 {
+                    self.caps.solid_vertex_bytes = grown.solid_vertex_bytes;
+                    self.caps.solid_uniform_bytes = grown.solid_uniform_bytes;
+                } else {
+                    if self.caps.solid_vertex_bytes < needed.solid_vertex_bytes {
+                        ctx.resizes += 1;
+                        self.caps.solid_vertex_bytes = grown.solid_vertex_bytes;
+                    }
+                    if self.caps.solid_uniform_bytes
+                        < needed.solid_uniform_bytes
+                    {
+                        ctx.resizes += 1;
+                        self.caps.solid_uniform_bytes =
+                            grown.solid_uniform_bytes;
+                    }
+                }
+            }
+            if total_count.gradients > 0 {
+                if self.caps.gradient_vertex_bytes == 0 {
+                    self.caps.gradient_vertex_bytes =
+                        grown.gradient_vertex_bytes;
+                    self.caps.gradient_uniform_bytes =
+                        grown.gradient_uniform_bytes;
+                } else {
+                    if self.caps.gradient_vertex_bytes
+                        < needed.gradient_vertex_bytes
+                    {
+                        ctx.resizes += 1;
+                        self.caps.gradient_vertex_bytes =
+                            grown.gradient_vertex_bytes;
+                    }
+                    if self.caps.gradient_uniform_bytes
+                        < needed.gradient_uniform_bytes
+                    {
+                        ctx.resizes += 1;
+                        self.caps.gradient_uniform_bytes =
+                            grown.gradient_uniform_bytes;
+                    }
+                }
+            }
+
+            let mut index_start = 0;
+            let mut solid_start = 0;
+            let mut gradient_start = 0;
+            entries
+                .iter()
+                .map(|&(meshes, _)| {
+                    let range = MeshRange {
+                        index_start,
+                        solid_start,
+                        gradient_start,
+                    };
+                    for m in meshes {
+                        index_start += 1;
+                        match m {
+                            Mesh::Solid { .. } => solid_start += 1,
+                            Mesh::Gradient { .. } => gradient_start += 1,
+                        }
+                    }
+                    range
+                })
+                .collect()
+        }
+
+        fn update_uniforms(
+            &mut self,
+            ctx: &mut Self::Ctx<'_>,
+            _meshes: &[Mesh],
+            transformation: Transformation,
+            range: MeshRange,
+        ) {
+            ctx.uniform_updates.push((range, transformation));
+        }
+    }
+
+    fn solid_mesh(vertex_count: usize, index_count: usize) -> Mesh {
+        let vertices = vec![
+            mesh::SolidVertex2D {
+                position: [0.0, 0.0],
+                color: crate::graphics::color::pack(crate::core::Color::WHITE),
+            };
+            vertex_count
+        ];
+        let indices = vec![0u32; index_count];
+        Mesh::Solid {
+            buffers: mesh::Indexed { vertices, indices },
+            transformation: Transformation::IDENTITY,
+            clip_bounds: Rectangle::with_size(Size::new(100.0, 100.0)),
+        }
+    }
+
+    #[test]
+    fn batched_slab_packs_many_caches_into_one_slab_with_distinct_ranges() {
+        let mut storage: SlabStorage<MockLayer> = SlabStorage::default();
+        let mut ctx = MockCtx::default();
+
+        let caches: Vec<Cache> = (0..50)
+            .map(|_| Cache::new(vec![solid_mesh(12, 18)]).unwrap())
+            .collect();
+
+        for cache in &caches {
+            storage.prepare(&mut ctx, cache, Transformation::IDENTITY);
+        }
+        // Duplicate of cache 0 in the same frame overwrites pending entry, no duplicate slot.
+        storage.prepare(&mut ctx, &caches[0], Transformation::scale(2.0));
+        assert!(storage.has_pending());
+        assert_eq!(storage.pending.len(), 50);
+
+        storage.flush_pending(&mut ctx);
+        assert!(!storage.has_pending());
+        assert_eq!(ctx.allocs, 1);
+        assert_eq!(ctx.prepare_batch_calls, 1);
+        assert_eq!(storage.uploads.len(), 50);
+        assert_eq!(storage.slabs.len(), 1);
+        assert_eq!(storage.slabs[0].as_ref().unwrap().live_count, 50);
+
+        for (i, cache) in caches.iter().enumerate() {
+            let (_, range) = storage.get(cache).expect("uploaded cache");
+            assert_eq!(
+                range,
+                MeshRange {
+                    index_start: i,
+                    solid_start: i,
+                    gradient_start: 0,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn transform_only_update_writes_only_uniforms_at_slot_without_reuploading_geometry()
+    {
+        let mut storage: SlabStorage<MockLayer> = SlabStorage::default();
+        let mut ctx = MockCtx::default();
+
+        let c0 = Cache::new(vec![solid_mesh(8, 12)]).unwrap();
+        let c1 = Cache::new(vec![solid_mesh(8, 12)]).unwrap();
+        let c2 = Cache::new(vec![solid_mesh(8, 12)]).unwrap();
+
+        for c in [&c0, &c1, &c2] {
+            storage.prepare(&mut ctx, c, Transformation::IDENTITY);
+        }
+        storage.flush_pending(&mut ctx);
+        assert_eq!(ctx.prepare_batch_calls, 1);
+
+        let moved = Transformation::translate(10.0, 20.0);
+        storage.prepare(&mut ctx, &c1, moved);
+        assert!(!storage.has_pending());
+        assert_eq!(ctx.prepare_batch_calls, 1);
+        assert_eq!(ctx.uniform_updates.len(), 1);
+        assert_eq!(
+            ctx.uniform_updates[0],
+            (
+                MeshRange {
+                    index_start: 1,
+                    solid_start: 1,
+                    gradient_start: 0,
+                },
+                moved
+            )
+        );
+        assert_eq!(storage.slabs[0].as_ref().unwrap().live_count, 3);
+
+        // Same transform on the next frame is a no-op.
+        storage.prepare(&mut ctx, &c1, moved);
+        assert_eq!(ctx.uniform_updates.len(), 1);
+    }
+
+    #[test]
+    fn version_update_detaches_from_shared_slab_and_updates_single_occupant_slab_in_place()
+    {
+        let mut storage: SlabStorage<MockLayer> = SlabStorage::default();
+        let mut ctx = MockCtx::default();
+
+        let c0 = Cache::new(vec![solid_mesh(8, 12)]).unwrap();
+        let mut c1 = Cache::new(vec![solid_mesh(8, 12)]).unwrap();
+        let c2 = Cache::new(vec![solid_mesh(8, 12)]).unwrap();
+
+        for c in [&c0, &c1, &c2] {
+            storage.prepare(&mut ctx, c, Transformation::IDENTITY);
+        }
+        storage.flush_pending(&mut ctx);
+        assert_eq!(ctx.allocs, 1);
+
+        // Geometry change on a multi-occupant slab detaches c1 into a fresh single-occupant slab.
+        c1.update(vec![solid_mesh(16, 24)]);
+        storage.prepare(&mut ctx, &c1, Transformation::IDENTITY);
+        assert!(storage.has_pending());
+        assert_eq!(storage.slabs[0].as_ref().unwrap().live_count, 2);
+
+        storage.flush_pending(&mut ctx);
+        assert_eq!(ctx.allocs, 2);
+        assert_eq!(ctx.prepare_batch_calls, 2);
+        assert_eq!(storage.uploads[&c1.id].version, 1);
+        assert_eq!(storage.slabs[1].as_ref().unwrap().live_count, 1);
+
+        // Next frame without change is a hit (verifies version=1 was stored, not 0).
+        storage.prepare(&mut ctx, &c1, Transformation::IDENTITY);
+        assert!(!storage.has_pending());
+        assert_eq!(ctx.prepare_batch_calls, 2);
+
+        // Subsequent geometry change updates the single-occupant slab in place with 0 new slabs.
+        c1.update(vec![solid_mesh(14, 21)]);
+        storage.prepare(&mut ctx, &c1, Transformation::IDENTITY);
+        assert!(!storage.has_pending());
+        assert_eq!(ctx.allocs, 2);
+        assert_eq!(ctx.prepare_batch_calls, 3);
+        assert_eq!(storage.uploads[&c1.id].version, 2);
+        assert_eq!(storage.uploads[&c1.id].slab, SlabId(1));
+    }
+
+    #[test]
+    fn slab_recycles_only_when_live_count_hits_zero_and_reuses_exact_fit_with_zero_resizes()
+    {
+        let mut storage: SlabStorage<MockLayer> = SlabStorage::default();
+        let mut ctx = MockCtx::default();
+
+        // 50 canvases x 70 solid vertices -> total 3,500 vertices (tests non-pow2 SolidVertex2D
+        // exact-fit check where cached_capacity(3500) = 4096).
+        let mut caches: Vec<Cache> = (0..50)
+            .map(|_| Cache::new(vec![solid_mesh(70, 90)]).unwrap())
+            .collect();
+        for c in &caches {
+            storage.prepare(&mut ctx, c, Transformation::IDENTITY);
+        }
+        storage.flush_pending(&mut ctx);
+        assert_eq!(ctx.allocs, 1);
+        assert_eq!(ctx.resizes, 0);
+        assert_eq!(storage.spare_layers.len(), 0);
+
+        // Drop 49 of 50 caches: slab stays alive for the 1 survivor.
+        let survivor = caches.pop().unwrap();
+        drop(caches);
+        storage.trim();
+        assert_eq!(storage.uploads.len(), 1);
+        assert_eq!(storage.slabs[0].as_ref().unwrap().live_count, 1);
+        assert_eq!(storage.spare_layers.len(), 0);
+        assert!(storage.get(&survivor).is_some());
+
+        // Drop the last survivor: slab recycles into spare_layers and SlabId(0) is freed.
+        drop(survivor);
+        storage.trim();
+        assert!(storage.uploads.is_empty());
+        assert!(storage.slabs[0].is_none());
+        assert_eq!(storage.free_slab_ids, vec![0]);
+        assert_eq!(storage.spare_layers.len(), 1);
+
+        // Reopen 50 new canvases of the same size: reuses recycled slab with 0 allocs & 0 resizes.
+        let reopened: Vec<Cache> = (0..50)
+            .map(|_| Cache::new(vec![solid_mesh(70, 90)]).unwrap())
+            .collect();
+        for c in &reopened {
+            storage.prepare(&mut ctx, c, Transformation::IDENTITY);
+        }
+        storage.flush_pending(&mut ctx);
+        assert_eq!(ctx.allocs, 1);
+        assert_eq!(ctx.resizes, 0);
+        assert_eq!(storage.spare_layers.len(), 0);
+        assert_eq!(storage.slabs.len(), 1);
+        assert_eq!(storage.slabs[0].as_ref().unwrap().live_count, 50);
     }
 }

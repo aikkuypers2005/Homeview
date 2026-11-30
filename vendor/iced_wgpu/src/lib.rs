@@ -244,6 +244,20 @@ impl Renderer {
             }
         }
 
+        if self.triangle_storage.has_pending() {
+            // Homeview: upload all newly queued cached canvases from this frame's layers
+            // into one shared slab so screen opens issue 1 copy per GPU buffer instead of
+            // 3 per canvas.
+            let started = bench::start();
+            engine.triangle_pipeline.flush_cached(
+                device,
+                encoder,
+                &mut engine.staging_belt,
+                &mut self.triangle_storage,
+            );
+            bench::finish(bench::Phase::Meshes, started);
+        }
+
         if text_atlas_full {
             // Homeview: if the glyph atlas fills up at the device's max texture size, drop
             // Pass 1's TextRenderers (avoiding StagingBelt::recall() on the unsubmitted
