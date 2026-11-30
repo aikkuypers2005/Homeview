@@ -245,15 +245,17 @@ impl Renderer {
         }
 
         if text_atlas_full {
-            // Homeview: the glyph atlas is kept warm across frames instead of trimmed every
-            // frame. If it fills up at the device's max texture size, trim unused glyphs and
-            // re-prepare every text layer of this frame from layer 0 so no earlier layer keeps
-            // stale atlas coordinates.
+            // Homeview: if the glyph atlas fills up at the device's max texture size, drop
+            // Pass 1's TextRenderers (avoiding StagingBelt::recall() on the unsubmitted
+            // encoder), trim unused glyphs, and re-prepare every text layer from layer 0 so no
+            // layer keeps stale UV coordinates. If fragmented shelves still overflow, recreate
+            // a fresh unfragmented atlas and re-prepare cleanly.
             let started = bench::start();
             engine.text_pipeline.trim_atlas_and_reset();
+            let mut still_full = false;
             for layer in self.layers.iter() {
-                if !layer.text.is_empty() {
-                    let _ = engine.text_pipeline.prepare(
+                if !layer.text.is_empty() && !still_full {
+                    if !engine.text_pipeline.prepare(
                         device,
                         queue,
                         &self.text_viewport,
@@ -262,7 +264,26 @@ impl Renderer {
                         &layer.text,
                         layer.bounds,
                         Transformation::scale(scale_factor),
-                    );
+                    ) {
+                        still_full = true;
+                    }
+                }
+            }
+            if still_full {
+                engine.text_pipeline.recreate_atlas_and_reset(device, queue);
+                for layer in self.layers.iter() {
+                    if !layer.text.is_empty() {
+                        let _ = engine.text_pipeline.prepare(
+                            device,
+                            queue,
+                            &self.text_viewport,
+                            encoder,
+                            &mut self.text_storage,
+                            &layer.text,
+                            layer.bounds,
+                            Transformation::scale(scale_factor),
+                        );
+                    }
                 }
             }
             bench::finish(bench::Phase::Text, started);
