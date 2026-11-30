@@ -2177,6 +2177,7 @@ impl HomeviewApp {
                 }
                 self.camera_handles.clear();
                 self.open_modal(ActiveModal::Cameras);
+                self.smoke_test.wait_until_frame = self.frame_count + 40;
             }
             "sheet_camera_live" => {
                 // The sample home's cameras produce pictures while the sheet is open.
