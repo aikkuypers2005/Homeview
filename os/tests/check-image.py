@@ -262,6 +262,28 @@ def check_rootfs(rootfs: Path, repo_root: Path, artifact_dir: Path) -> None:
     assert "/usr/bin/cage -s -- /usr/local/bin/homeview --fullscreen" in launch_text
     assert "homeos-settings.txt" in launch_text
     assert "HOMEVIEW_NO_FRAME_READ=1" in launch_text
+    assert 'XCURSOR_THEME="homeos-blank"' in launch_text
+
+    # Verify the blank Xcursor theme is installed as the default cursor so cage
+    # and Homeview never show a mouse pointer on the touch display.
+    default_cursor_theme = (rootfs / "usr/share/icons/default/index.theme").read_text()
+    assert "Inherits=homeos-blank" in default_cursor_theme, (
+        f"default cursor theme must inherit homeos-blank:\n{default_cursor_theme}"
+    )
+    blank_cursors = rootfs / "usr/share/icons/homeos-blank/cursors"
+    left_ptr = blank_cursors / "left_ptr"
+    xcur_bytes = left_ptr.read_bytes()
+    assert len(xcur_bytes) == 68 and xcur_bytes[:4] == b"Xcur", (
+        f"Invalid blank Xcursor file at {left_ptr} ({len(xcur_bytes)} bytes)"
+    )
+    w, h, xhot, yhot = struct.unpack("<IIII", xcur_bytes[44:60])
+    assert (w, h, xhot, yhot) == (1, 1, 0, 0), f"Unexpected blank cursor geometry: {(w, h, xhot, yhot)}"
+    assert xcur_bytes[64:68] == b"\x00\x00\x00\x00", "Blank cursor pixel must be fully transparent"
+    for cursor_name in ("default", "pointer", "grab", "grabbing", "text"):
+        entry = blank_cursors / cursor_name
+        assert entry.is_symlink() and os.readlink(entry) == "left_ptr", (
+            f"Missing blank cursor symlink {entry} -> left_ptr"
+        )
 
     # Verify Homeview systemd unit and enabled symlink.
     svc_file = rootfs / "etc/systemd/system/homeview.service"

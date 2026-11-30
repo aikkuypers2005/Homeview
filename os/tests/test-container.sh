@@ -185,4 +185,10 @@ if ! grep -q "Granted wgpu device limits (pi4 test limits): max_texture_dimensio
 fi
 grep "Granted wgpu device limits" "$PI4_LOG"
 
+if grep -q "Failed to set cursor" "$PI4_LOG"; then
+    echo "=== Unexpected Wayland cursor warning in $PI4_LOG ===" >&2
+    grep "Failed to set cursor" "$PI4_LOG" >&2
+    exit 1
+fi
+
 echo "Container test succeeded! Artifacts saved to $ARTIFACTS"

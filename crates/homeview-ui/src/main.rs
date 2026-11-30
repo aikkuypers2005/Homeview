@@ -18,6 +18,8 @@ compile_error!(
 
 mod app;
 mod backlight;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod blank_cursor;
 mod compositor;
 mod graphics;
 mod motion;
@@ -81,6 +83,11 @@ fn main() -> iced::Result {
     }
     if args.iter().any(|a| a == "--fullscreen") {
         cfg.display.fullscreen = true;
+    }
+    // Keep the mouse pointer invisible on fullscreen touch displays (Pi kiosk)
+    // while leaving normal windowed desktop runs untouched.
+    if cfg.display.fullscreen {
+        blank_cursor::hide_cursor_for_fullscreen();
     }
 
     let mut smoke_test = SmokeTestPlan::default();

@@ -79,6 +79,9 @@ elif [ "$cfg_frame_read" = "on" ]; then
 fi
 
 export WGPU_BACKEND="$backend"
+# Keep the mouse pointer invisible in both cage and Homeview on touch displays.
+export XCURSOR_THEME="homeos-blank"
+export XCURSOR_SIZE="24"
 if [ "$frame_read" = "off" ]; then
     export HOMEVIEW_NO_FRAME_READ=1
 else
