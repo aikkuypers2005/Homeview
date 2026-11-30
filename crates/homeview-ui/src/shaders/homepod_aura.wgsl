@@ -1,14 +1,12 @@
+// Ambient layered wave glow behind the Home Screen.
+//
+// Per-frame wave drifts (`drift_a`, `drift_b`), anti-aliasing width (`px`), and the doorbell
+// emerald pulse strength (`alert_weight`) are computed once on the CPU; `fs_normal` omits the
+// doorbell perimeter pulse code completely on normal frames.
+
 struct AuraUniforms {
-    resolution: vec2<f32>,
-    time: f32,
-    energy: f32,
-    color_a: vec4<f32>,
-    color_b: vec4<f32>,
-    color_c: vec4<f32>,
-    alert_mix: f32,
-    reduce_motion: f32,
-    _pad0: f32,
-    _pad1: f32,
+    // (px, drift_a, drift_b, alert_weight)
+    params: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -38,15 +36,10 @@ fn hash12(p: vec2<f32>) -> f32 {
     return fract(sin(h) * 43758.5453123);
 }
 
-@fragment
-fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-    let uv = in.uv;
-    let px = 1.5 / max(u.resolution.y, 600.0);
-
-    // Subtle slow breathing wave drift (frozen when Reduce Motion is enabled)
-    let motion = (1.0 - clamp(u.reduce_motion, 0.0, 1.0)) * 0.014;
-    let drift_a = sin(u.time * 0.35) * motion;
-    let drift_b = cos(u.time * 0.28 + 1.2) * motion;
+fn base_aura(uv: vec2<f32>) -> vec3<f32> {
+    let px = u.params.x;
+    let drift_a = u.params.y;
+    let drift_b = u.params.z;
 
     // Layer 0 (Upper-Right Base): Vivid Sky Cyan -> Deep Azure gradient
     let sky_top = vec3<f32>(0.020, 0.785, 0.975);   // #05C8F9
@@ -62,7 +55,6 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     col = mix(col, ice_grad, in_ice);
 
     // Layer 2 (Iconic Diagonal S-Curve: Vivid Coral-Red -> Hot Magenta -> Deep Plum)
-    // Sweeps from (x=0.28, y=0.0) diagonally across center to (x=1.0, y=0.80)
     let coral_edge_y = -0.22 + uv.x * 0.86 + 0.075 * sin(uv.x * 5.0 + 0.6 + drift_a);
     let in_coral = smoothstep(coral_edge_y - px, coral_edge_y + px, uv.y);
 
@@ -73,7 +65,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // Soft internal glossy highlight ribbon inside the coral-pink wave
     let warm_mix = clamp(uv.x * 0.52 + uv.y * 0.62, 0.0, 1.0);
     var coral_col = mix(coral_top_left, hot_magenta, warm_mix);
-    let highlight = exp(-pow((uv.y - (coral_edge_y + 0.14)) * 5.0, 2.0)) * 0.12;
+    let ribbon = (uv.y - (coral_edge_y + 0.14)) * 5.0;
+    let highlight = exp(-(ribbon * ribbon)) * 0.12;
     coral_col = clamp(coral_col + vec3<f32>(highlight, highlight * 0.4, highlight * 0.5), vec3<f32>(0.0), vec3<f32>(1.0));
     coral_col = mix(coral_col, rich_berry, clamp((uv.y - 0.55) * 1.6, 0.0, 1.0));
 
@@ -87,18 +80,24 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         vec3<f32>(0.685, 0.085, 0.455), // #AF1674
         uv.x
     );
-    col = mix(col, deep_plum, in_plum * 0.92);
+    return mix(col, deep_plum, in_plum * 0.92);
+}
 
-    // Doorbell Ring Emerald Perimeter Pulse
-    if (u.alert_mix > 0.001) {
-        let edge_dist = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
-        let pulse = 0.75 + 0.25 * sin(u.time * 4.8 * (1.0 - clamp(u.reduce_motion, 0.0, 1.0)));
-        let edge_glow = exp(-edge_dist * 15.0) * pulse * u.alert_mix;
-        col = mix(col, vec3<f32>(0.20, 0.86, 0.42), edge_glow * 0.75);
-    }
+fn finish(col: vec3<f32>, pos: vec2<f32>) -> vec4<f32> {
+    let dither = (hash12(pos) - 0.5) / 255.0;
+    return vec4<f32>(clamp(col + vec3<f32>(dither), vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}
 
-    let dither = (hash12(in.position.xy) - 0.5) / 255.0;
-    col = clamp(col + vec3<f32>(dither), vec3<f32>(0.0), vec3<f32>(1.0));
+@fragment
+fn fs_normal(in: VertexOut) -> @location(0) vec4<f32> {
+    return finish(base_aura(in.uv), in.position.xy);
+}
 
-    return vec4<f32>(col, 1.0);
+@fragment
+fn fs_alert(in: VertexOut) -> @location(0) vec4<f32> {
+    var col = base_aura(in.uv);
+    let edge_dist = min(min(in.uv.x, 1.0 - in.uv.x), min(in.uv.y, 1.0 - in.uv.y));
+    let edge_glow = exp(-edge_dist * 15.0) * u.params.w;
+    col = mix(col, vec3<f32>(0.20, 0.86, 0.42), edge_glow);
+    return finish(col, in.position.xy);
 }

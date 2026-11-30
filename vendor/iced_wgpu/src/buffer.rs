@@ -133,6 +133,12 @@ impl<T: bytemuck::Pod> Buffer<T> {
         self.offsets.clear();
     }
 
+    /// Homeview: returns the allocated GPU byte capacity of this buffer, used to match
+    /// recycled mesh layers by capacity without resizing.
+    pub(crate) fn byte_size(&self) -> u64 {
+        self.size
+    }
+
     /// Returns the offset at `index`, if it exists.
     fn offset_at(&self, index: usize) -> &wgpu::BufferAddress {
         self.offsets.get(index).expect("No offset at index.")

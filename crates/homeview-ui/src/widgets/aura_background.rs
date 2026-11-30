@@ -6,25 +6,38 @@ use iced::{event, mouse, window};
 
 use crate::compositor::{self, Slot};
 use crate::motion::ambient::{self, RunningClock};
+use crate::widgets::weather_sky;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct AuraUniforms {
-    pub resolution: [f32; 2],
-    pub time: f32,
-    pub energy: f32,
-    pub color_a: [f32; 4],
-    pub color_b: [f32; 4],
-    pub color_c: [f32; 4],
-    pub alert_mix: f32,
-    pub reduce_motion: f32,
-    pub _pad: [f32; 2],
+    /// `(px, drift_a, drift_b, alert_weight)`
+    pub params: [f32; 4],
+}
+
+fn build_uniforms(height: f32, time: f32, alert_mix: f32, reduce_motion: bool) -> AuraUniforms {
+    let px = 1.5 / height.max(600.0);
+    let anim = if reduce_motion { 0.0 } else { 1.0 };
+    let motion = anim * 0.014;
+    let drift_a = (time * 0.35).sin() * motion;
+    let drift_b = (time * 0.28 + 1.2).cos() * motion;
+    let alert_weight = if alert_mix > 0.001 {
+        let pulse = 0.75 + 0.25 * (time * 4.8 * anim).sin();
+        pulse * alert_mix * 0.75
+    } else {
+        0.0
+    };
+    AuraUniforms {
+        params: [px, drift_a, drift_b, alert_weight],
+    }
 }
 
 /// The glow behind the Home Screen. It follows the colours of the album art and redraws
 /// itself a few times a second while it is on screen.
 #[derive(Debug, Clone)]
 pub struct HomePodAura {
+    /// Kept on the widget struct for callers; the wave shader does not read it.
+    #[allow(dead_code)]
     pub energy: f32,
     /// The colours to drift towards.
     pub palette: [[f32; 3]; 3],
@@ -84,17 +97,32 @@ impl AuraState {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct AuraPrimitive {
-    uniforms: AuraUniforms,
+    time: f32,
+    alert_mix: f32,
+    reduce_motion: bool,
 }
 
 struct AuraPipeline {
-    pipeline: wgpu::RenderPipeline,
+    normal: wgpu::RenderPipeline,
+    alert: wgpu::RenderPipeline,
     uniform_buf: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    last_uniforms: Option<Vec<u8>>,
+    alert_active: bool,
     /// This frame is drawn into a small picture and stretched, not straight onto the frame.
     drawn_small: bool,
+}
+
+impl AuraPipeline {
+    fn current_pipeline(&self) -> &wgpu::RenderPipeline {
+        if self.alert_active {
+            &self.alert
+        } else {
+            &self.normal
+        }
+    }
 }
 
 /// Names the small picture the glow is drawn into.
@@ -127,21 +155,12 @@ impl<Message> shader::Program<Message> for HomePodAura {
         &self,
         state: &Self::State,
         _cursor: mouse::Cursor,
-        bounds: Rectangle,
+        _bounds: Rectangle,
     ) -> Self::Primitive {
-        let [ca, cb, cc] = state.palette.unwrap_or(self.palette);
         AuraPrimitive {
-            uniforms: AuraUniforms {
-                resolution: [bounds.width.max(1.0), bounds.height.max(1.0)],
-                time: state.clock.seconds(),
-                energy: self.energy,
-                color_a: [ca[0], ca[1], ca[2], 1.0],
-                color_b: [cb[0], cb[1], cb[2], 1.0],
-                color_c: [cc[0], cc[2].max(0.15), cc[2], 1.0],
-                alert_mix: state.alert_mix,
-                reduce_motion: if self.reduce_motion { 1.0 } else { 0.0 },
-                _pad: [0.0; 2],
-            },
+            time: state.clock.seconds(),
+            alert_mix: state.alert_mix,
+            reduce_motion: self.reduce_motion,
         }
     }
 }
@@ -200,36 +219,45 @@ impl shader::Primitive for AuraPrimitive {
                 push_constant_ranges: &[],
             });
 
-            let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("homeview_aura_render_pipeline"),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader_module,
-                    entry_point: "vs_main",
-                    buffers: &[],
-                },
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader_module,
-                    entry_point: "fs_main",
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview: None,
-            });
+            let build = |label: &str, entry: &str| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader_module,
+                        entry_point: "vs_main",
+                        buffers: &[],
+                    },
+                    primitive: wgpu::PrimitiveState::default(),
+                    depth_stencil: None,
+                    multisample: wgpu::MultisampleState::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader_module,
+                        entry_point: entry,
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    multiview: None,
+                })
+            };
 
             storage.store(AuraPipeline {
-                pipeline,
+                normal: build("homeview_aura_render_pipeline", "fs_normal"),
+                alert: build("homeview_aura_alert_pipeline", "fs_alert"),
                 uniform_buf,
                 bind_group,
+                last_uniforms: None,
+                alert_active: false,
                 drawn_small: false,
             });
         }
+
+        // Warm the weather sky pipelines and small sky target once on Home's first frame so
+        // the owner's first tap on Weather never stalls compiling sky shaders.
+        weather_sky::warm(device, queue, format, storage, bounds, viewport);
 
         // The glow is all soft shapes, so it is drawn small and stretched: a fraction of
         // the work for the same picture.
@@ -244,16 +272,21 @@ impl shader::Primitive for AuraPrimitive {
             ambient::aura_divisor(),
         );
         let phys = viewport.physical_size();
-        let mut updated = self.uniforms;
-        updated.resolution = match small {
-            Some((width, height)) => [width as f32, height as f32],
-            None => [phys.width.max(1) as f32, phys.height.max(1) as f32],
+        let height = match small {
+            Some((_, height)) => height as f32,
+            None => phys.height.max(1) as f32,
         };
+        let updated = build_uniforms(height, self.time, self.alert_mix, self.reduce_motion);
 
         if let Some(pipe) = storage.get_mut::<AuraPipeline>() {
             pipe.drawn_small = small.is_some();
-            iced_wgpu::bench::upload(); // Counted for `--bench`; does nothing otherwise.
-            queue.write_buffer(&pipe.uniform_buf, 0, bytemuck::bytes_of(&updated));
+            pipe.alert_active = self.alert_mix > 0.001;
+            let bytes = bytemuck::bytes_of(&updated);
+            if pipe.last_uniforms.as_ref().map(Vec::as_slice) != Some(bytes) {
+                iced_wgpu::bench::upload(); // Counted for `--bench`; does nothing otherwise.
+                queue.write_buffer(&pipe.uniform_buf, 0, bytes);
+                pipe.last_uniforms = Some(bytes.to_vec());
+            }
         }
     }
 
@@ -298,7 +331,7 @@ impl shader::Primitive for AuraPrimitive {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            pass.set_pipeline(&pipe.pipeline);
+            pass.set_pipeline(pipe.current_pipeline());
             pass.set_bind_group(0, &pipe.bind_group, &[]);
             pass.draw(0..3, 0..1);
         });
@@ -329,9 +362,32 @@ impl shader::Primitive for AuraPrimitive {
                 clip_bounds.width,
                 clip_bounds.height,
             );
-            render_pass.set_pipeline(&pipe.pipeline);
+            render_pass.set_pipeline(pipe.current_pipeline());
             render_pass.set_bind_group(0, &pipe.bind_group, &[]);
             render_pass.draw(0..3, 0..1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_uniforms;
+
+    #[test]
+    fn reduce_motion_freezes_aura_drift_and_doorbell_pulse() {
+        let u = build_uniforms(1200.0, 7.5, 0.8, true);
+        assert!((u.params[0] - 1.5 / 1200.0).abs() < 1e-6);
+        assert_eq!(u.params[1], 0.0);
+        assert_eq!(u.params[2], 0.0);
+        assert!((u.params[3] - 0.75 * 0.8 * 0.75).abs() < 1e-6);
+    }
+
+    #[test]
+    fn small_heights_clamp_edge_smoothing_and_calm_state_zeroes_alert() {
+        let u = build_uniforms(300.0, 2.0, 0.0005, false);
+        assert!((u.params[0] - 1.5 / 600.0).abs() < 1e-6);
+        assert_ne!(u.params[1], 0.0);
+        assert_ne!(u.params[2], 0.0);
+        assert_eq!(u.params[3], 0.0);
     }
 }

@@ -7,12 +7,121 @@ use crate::graphics::Antialiasing;
 use crate::Buffer;
 
 use rustc_hash::FxHashMap;
-use std::collections::hash_map;
 use std::rc::{self, Rc};
 use std::sync::atomic::{self, AtomicU64};
 
 const INITIAL_INDEX_COUNT: usize = 1_000;
 const INITIAL_VERTEX_COUNT: usize = 1_000;
+
+/// Homeview: minimum element count for cached canvas mesh buffers (sized via power-of-two
+/// rather than unconditionally allocating 1,000 vertices / 128 KB per small icon or bar).
+const CACHED_MIN_ELEMENTS: usize = 64;
+
+/// Homeview: bounds for recycling dropped cached canvas mesh layers so re-opening screens
+/// like Weather or Settings reuses existing Vulkan buffers and bind groups with 0 allocations.
+const MAX_SPARE_LAYERS: usize = 64;
+const MAX_SPARE_BYTES: u64 = 1024 * 1024;
+
+fn cached_capacity(needed: usize) -> usize {
+    needed.next_power_of_two().max(CACHED_MIN_ELEMENTS)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct LayerCaps {
+    index_bytes: u64,
+    solid_vertex_bytes: u64,
+    solid_uniform_bytes: u64,
+    gradient_vertex_bytes: u64,
+    gradient_uniform_bytes: u64,
+}
+
+impl LayerCaps {
+    fn for_counts(count: &mesh::AttributeCount) -> Self {
+        Self {
+            index_bytes: (std::mem::size_of::<u32>() * count.indices) as u64,
+            solid_vertex_bytes: if count.solids > 0 {
+                (std::mem::size_of::<mesh::SolidVertex2D>()
+                    * count.solid_vertices)
+                    .max(1) as u64
+            } else {
+                0
+            },
+            solid_uniform_bytes: (std::mem::size_of::<Uniforms>()
+                * count.solids) as u64,
+            gradient_vertex_bytes: if count.gradients > 0 {
+                (std::mem::size_of::<mesh::GradientVertex2D>()
+                    * count.gradient_vertices)
+                    .max(1) as u64
+            } else {
+                0
+            },
+            gradient_uniform_bytes: (std::mem::size_of::<Uniforms>()
+                * count.gradients) as u64,
+        }
+    }
+
+    fn has_solid(self) -> bool {
+        self.solid_vertex_bytes > 0 || self.solid_uniform_bytes > 0
+    }
+
+    fn has_gradient(self) -> bool {
+        self.gradient_vertex_bytes > 0 || self.gradient_uniform_bytes > 0
+    }
+
+    fn total_bytes(self) -> u64 {
+        self.index_bytes
+            + self.solid_vertex_bytes
+            + self.solid_uniform_bytes
+            + self.gradient_vertex_bytes
+            + self.gradient_uniform_bytes
+    }
+
+    fn fits(self, needed: Self) -> bool {
+        self.index_bytes >= needed.index_bytes
+            && self.solid_vertex_bytes >= needed.solid_vertex_bytes
+            && self.solid_uniform_bytes >= needed.solid_uniform_bytes
+            && self.gradient_vertex_bytes >= needed.gradient_vertex_bytes
+            && self.gradient_uniform_bytes >= needed.gradient_uniform_bytes
+    }
+}
+
+fn should_pool_spare(
+    current_count: usize,
+    current_bytes: u64,
+    layer_bytes: u64,
+) -> bool {
+    current_count < MAX_SPARE_LAYERS
+        && current_bytes.saturating_add(layer_bytes) <= MAX_SPARE_BYTES
+}
+
+/// Homeview: picks the best recycled layer matching the needed solid/gradient kind.
+/// Prefers the smallest spare that already fits without resizing, then falls back to the
+/// largest spare of the same kind so solid-only and gradient-only pools stay disjoint.
+fn pick_spare_index(spares: &[LayerCaps], needed: LayerCaps) -> Option<usize> {
+    let want_solid = needed.has_solid();
+    let want_gradient = needed.has_gradient();
+
+    let mut best_fit: Option<(usize, u64)> = None;
+    let mut best_same_kind: Option<(usize, u64)> = None;
+
+    for (i, &caps) in spares.iter().enumerate() {
+        if caps.has_solid() != want_solid
+            || caps.has_gradient() != want_gradient
+        {
+            continue;
+        }
+        let bytes = caps.total_bytes();
+        if caps.fits(needed) {
+            if best_fit.is_none_or(|(_, best)| bytes < best) {
+                best_fit = Some((i, bytes));
+            }
+        } else if best_same_kind.is_none_or(|(_, best)| bytes > best) {
+            best_same_kind = Some((i, bytes));
+        }
+    }
+
+    best_fit.or(best_same_kind).map(|(i, _)| i)
+}
 
 pub type Batch = Vec<Item>;
 
@@ -70,6 +179,9 @@ struct Upload {
 #[derive(Debug, Default)]
 pub struct Storage {
     uploads: FxHashMap<Id, Upload>,
+    // Homeview: recycled layers from dropped cached canvases, capped by count and bytes.
+    spare_layers: Vec<Layer>,
+    spare_bytes: u64,
 }
 
 impl Storage {
@@ -85,6 +197,25 @@ impl Storage {
         self.uploads.get(&cache.id)
     }
 
+    fn take_or_create_layer(
+        &mut self,
+        device: &wgpu::Device,
+        meshes: &[Mesh],
+    ) -> Layer {
+        let count = mesh::attribute_count_of(meshes);
+        let needed = LayerCaps::for_counts(&count);
+        let spare_caps: Vec<LayerCaps> =
+            self.spare_layers.iter().map(Layer::caps).collect();
+        if let Some(idx) = pick_spare_index(&spare_caps, needed) {
+            let layer = self.spare_layers.swap_remove(idx);
+            self.spare_bytes =
+                self.spare_bytes.saturating_sub(layer.caps().total_bytes());
+            layer
+        } else {
+            Layer::new(device, cached_capacity(count.indices))
+        }
+    }
+
     fn prepare(
         &mut self,
         device: &wgpu::Device,
@@ -95,32 +226,32 @@ impl Storage {
         cache: &Cache,
         new_transformation: Transformation,
     ) {
-        match self.uploads.entry(cache.id) {
-            hash_map::Entry::Occupied(entry) => {
-                let upload = entry.into_mut();
+        if self.uploads.contains_key(&cache.id) {
+            let upload = self.uploads.get_mut(&cache.id).unwrap();
 
-                if !cache.batch.is_empty()
-                    && (upload.version != cache.version
-                        || upload.transformation != new_transformation)
-                {
-                    upload.layer.prepare(
-                        device,
-                        encoder,
-                        belt,
-                        solid,
-                        gradient,
-                        &cache.batch,
-                        new_transformation,
-                    );
+            if !cache.batch.is_empty()
+                && (upload.version != cache.version
+                    || upload.transformation != new_transformation)
+            {
+                upload.layer.prepare(
+                    device,
+                    encoder,
+                    belt,
+                    solid,
+                    gradient,
+                    &cache.batch,
+                    new_transformation,
+                    true,
+                );
 
-                    upload.batch = Rc::downgrade(&cache.batch);
-                    upload.version = cache.version;
-                    upload.transformation = new_transformation;
-                }
+                upload.batch = Rc::downgrade(&cache.batch);
+                upload.version = cache.version;
+                upload.transformation = new_transformation;
             }
-            hash_map::Entry::Vacant(entry) => {
-                let mut layer = Layer::new(device, solid, gradient);
+        } else {
+            let mut layer = self.take_or_create_layer(device, &cache.batch);
 
+            if !cache.batch.is_empty() {
                 layer.prepare(
                     device,
                     encoder,
@@ -129,27 +260,53 @@ impl Storage {
                     gradient,
                     &cache.batch,
                     new_transformation,
+                    true,
                 );
+            }
 
-                let _ = entry.insert(Upload {
+            let _ = self.uploads.insert(
+                cache.id,
+                Upload {
                     layer,
                     transformation: new_transformation,
                     version: 0,
                     batch: Rc::downgrade(&cache.batch),
-                });
+                },
+            );
 
-                log::debug!(
-                    "New mesh upload: {} (total: {})",
-                    cache.id.0,
-                    self.uploads.len()
-                );
-            }
+            log::debug!(
+                "New mesh upload: {} (total: {}, spares: {})",
+                cache.id.0,
+                self.uploads.len(),
+                self.spare_layers.len(),
+            );
         }
     }
 
     pub fn trim(&mut self) {
-        self.uploads
-            .retain(|_id, upload| upload.batch.strong_count() > 0);
+        // Homeview: recycle dropped cached layers up to MAX_SPARE_LAYERS / MAX_SPARE_BYTES
+        // instead of destroying and re-allocating Vulkan buffers when screens reopen.
+        let dead: Vec<Id> = self
+            .uploads
+            .iter()
+            .filter_map(|(&id, upload)| {
+                (upload.batch.strong_count() == 0).then_some(id)
+            })
+            .collect();
+
+        for id in dead {
+            if let Some(upload) = self.uploads.remove(&id) {
+                let bytes = upload.layer.caps().total_bytes();
+                if should_pool_spare(
+                    self.spare_layers.len(),
+                    self.spare_bytes,
+                    bytes,
+                ) {
+                    self.spare_bytes += bytes;
+                    self.spare_layers.push(upload.layer);
+                }
+            }
+        }
     }
 }
 
@@ -201,11 +358,8 @@ impl Pipeline {
                     meshes,
                 } => {
                     if self.layers.len() <= self.prepare_layer {
-                        self.layers.push(Layer::new(
-                            device,
-                            &self.solid,
-                            &self.gradient,
-                        ));
+                        self.layers
+                            .push(Layer::new(device, INITIAL_INDEX_COUNT));
                     }
 
                     let layer = &mut self.layers[self.prepare_layer];
@@ -217,6 +371,7 @@ impl Pipeline {
                         &self.gradient,
                         meshes,
                         projection * *transformation,
+                        false,
                     );
 
                     self.prepare_layer += 1;
@@ -425,26 +580,46 @@ fn render<'a>(
 pub struct Layer {
     index_buffer: Buffer<u32>,
     index_strides: Vec<u32>,
-    solid: solid::Layer,
-    gradient: gradient::Layer,
+    // Homeview: created lazily on first solid/gradient mesh so solid-only canvases never
+    // allocate a 128 KB gradient vertex buffer + uniform buffer + bind group (and vice versa).
+    solid: Option<solid::Layer>,
+    gradient: Option<gradient::Layer>,
 }
 
 impl Layer {
-    fn new(
-        device: &wgpu::Device,
-        solid: &solid::Pipeline,
-        gradient: &gradient::Pipeline,
-    ) -> Self {
+    fn new(device: &wgpu::Device, initial_indices: usize) -> Self {
         Self {
             index_buffer: Buffer::new(
                 device,
                 "iced_wgpu.triangle.index_buffer",
-                INITIAL_INDEX_COUNT,
+                initial_indices.max(1),
                 wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
             ),
             index_strides: Vec::new(),
-            solid: solid::Layer::new(device, &solid.constants_layout),
-            gradient: gradient::Layer::new(device, &gradient.constants_layout),
+            solid: None,
+            gradient: None,
+        }
+    }
+
+    fn caps(&self) -> LayerCaps {
+        LayerCaps {
+            index_bytes: self.index_buffer.byte_size(),
+            solid_vertex_bytes: self
+                .solid
+                .as_ref()
+                .map_or(0, |s| s.vertices.byte_size()),
+            solid_uniform_bytes: self
+                .solid
+                .as_ref()
+                .map_or(0, |s| s.uniforms.byte_size()),
+            gradient_vertex_bytes: self
+                .gradient
+                .as_ref()
+                .map_or(0, |g| g.vertices.byte_size()),
+            gradient_uniform_bytes: self
+                .gradient
+                .as_ref()
+                .map_or(0, |g| g.uniforms.byte_size()),
         }
     }
 
@@ -457,43 +632,88 @@ impl Layer {
         gradient: &gradient::Pipeline,
         meshes: &[Mesh],
         transformation: Transformation,
+        cached: bool,
     ) {
         // Count the total amount of vertices & indices we need to handle
         let count = mesh::attribute_count_of(meshes);
 
-        // Then we ensure the current attribute buffers are big enough, resizing if necessary.
-        // We are not currently using the return value of these functions as we have no system in
-        // place to calculate mesh diff, or to know whether or not that would be more performant for
-        // the majority of use cases. Therefore we will write GPU data every frame (for now).
-        let _ = self.index_buffer.resize(device, count.indices);
-        let _ = self.solid.vertices.resize(device, count.solid_vertices);
-        let _ = self
-            .gradient
-            .vertices
-            .resize(device, count.gradient_vertices);
+        let index_cap = if cached {
+            cached_capacity(count.indices)
+        } else {
+            count.indices
+        };
+        let _ = self.index_buffer.resize(device, index_cap);
 
-        if self.solid.uniforms.resize(device, count.solids) {
-            self.solid.constants = solid::Layer::bind_group(
-                device,
-                &self.solid.uniforms.raw,
-                &solid.constants_layout,
-            );
+        if count.solids > 0 {
+            let vertex_cap = if cached {
+                cached_capacity(count.solid_vertices)
+            } else {
+                count.solid_vertices.max(INITIAL_VERTEX_COUNT)
+            };
+            let uniform_cap = count.solids.max(1);
+            match &mut self.solid {
+                Some(layer) => {
+                    let _ = layer.vertices.resize(device, vertex_cap);
+                    if layer.uniforms.resize(device, uniform_cap) {
+                        layer.constants = solid::Layer::bind_group(
+                            device,
+                            &layer.uniforms.raw,
+                            &solid.constants_layout,
+                        );
+                    }
+                    layer.vertices.clear();
+                    layer.uniforms.clear();
+                }
+                None => {
+                    self.solid = Some(solid::Layer::new(
+                        device,
+                        &solid.constants_layout,
+                        vertex_cap,
+                        uniform_cap,
+                    ));
+                }
+            }
+        } else if let Some(layer) = &mut self.solid {
+            layer.vertices.clear();
+            layer.uniforms.clear();
         }
 
-        if self.gradient.uniforms.resize(device, count.gradients) {
-            self.gradient.constants = gradient::Layer::bind_group(
-                device,
-                &self.gradient.uniforms.raw,
-                &gradient.constants_layout,
-            );
+        if count.gradients > 0 {
+            let vertex_cap = if cached {
+                cached_capacity(count.gradient_vertices)
+            } else {
+                count.gradient_vertices.max(INITIAL_VERTEX_COUNT)
+            };
+            let uniform_cap = count.gradients.max(1);
+            match &mut self.gradient {
+                Some(layer) => {
+                    let _ = layer.vertices.resize(device, vertex_cap);
+                    if layer.uniforms.resize(device, uniform_cap) {
+                        layer.constants = gradient::Layer::bind_group(
+                            device,
+                            &layer.uniforms.raw,
+                            &gradient.constants_layout,
+                        );
+                    }
+                    layer.vertices.clear();
+                    layer.uniforms.clear();
+                }
+                None => {
+                    self.gradient = Some(gradient::Layer::new(
+                        device,
+                        &gradient.constants_layout,
+                        vertex_cap,
+                        uniform_cap,
+                    ));
+                }
+            }
+        } else if let Some(layer) = &mut self.gradient {
+            layer.vertices.clear();
+            layer.uniforms.clear();
         }
 
         self.index_strides.clear();
         self.index_buffer.clear();
-        self.solid.vertices.clear();
-        self.solid.uniforms.clear();
-        self.gradient.vertices.clear();
-        self.gradient.uniforms.clear();
 
         let mut solid_vertex_offset = 0;
         let mut solid_uniform_offset = 0;
@@ -519,7 +739,9 @@ impl Layer {
 
             match mesh {
                 Mesh::Solid { buffers, .. } => {
-                    solid_vertex_offset += self.solid.vertices.write(
+                    let layer =
+                        self.solid.as_mut().expect("solid sub-layer prepared");
+                    solid_vertex_offset += layer.vertices.write(
                         device,
                         encoder,
                         belt,
@@ -527,7 +749,7 @@ impl Layer {
                         &buffers.vertices,
                     );
 
-                    solid_uniform_offset += self.solid.uniforms.write(
+                    solid_uniform_offset += layer.uniforms.write(
                         device,
                         encoder,
                         belt,
@@ -536,7 +758,11 @@ impl Layer {
                     );
                 }
                 Mesh::Gradient { buffers, .. } => {
-                    gradient_vertex_offset += self.gradient.vertices.write(
+                    let layer = self
+                        .gradient
+                        .as_mut()
+                        .expect("gradient sub-layer prepared");
+                    gradient_vertex_offset += layer.vertices.write(
                         device,
                         encoder,
                         belt,
@@ -544,7 +770,7 @@ impl Layer {
                         &buffers.vertices,
                     );
 
-                    gradient_uniform_offset += self.gradient.uniforms.write(
+                    gradient_uniform_offset += layer.uniforms.write(
                         device,
                         encoder,
                         belt,
@@ -594,6 +820,11 @@ impl Layer {
 
             match mesh {
                 Mesh::Solid { .. } => {
+                    let Some(layer) = &self.solid else {
+                        num_solids += 1;
+                        continue;
+                    };
+
                     if !last_is_solid.unwrap_or(false) {
                         render_pass.set_pipeline(&solid.pipeline);
 
@@ -602,19 +833,24 @@ impl Layer {
 
                     render_pass.set_bind_group(
                         0,
-                        &self.solid.constants,
+                        &layer.constants,
                         &[(num_solids * std::mem::size_of::<Uniforms>())
                             as u32],
                     );
 
                     render_pass.set_vertex_buffer(
                         0,
-                        self.solid.vertices.slice_from_index(num_solids),
+                        layer.vertices.slice_from_index(num_solids),
                     );
 
                     num_solids += 1;
                 }
                 Mesh::Gradient { .. } => {
+                    let Some(layer) = &self.gradient else {
+                        num_gradients += 1;
+                        continue;
+                    };
+
                     if last_is_solid.unwrap_or(true) {
                         render_pass.set_pipeline(&gradient.pipeline);
 
@@ -623,14 +859,14 @@ impl Layer {
 
                     render_pass.set_bind_group(
                         0,
-                        &self.gradient.constants,
+                        &layer.constants,
                         &[(num_gradients * std::mem::size_of::<Uniforms>())
                             as u32],
                     );
 
                     render_pass.set_vertex_buffer(
                         0,
-                        self.gradient.vertices.slice_from_index(num_gradients),
+                        layer.vertices.slice_from_index(num_gradients),
                     );
 
                     num_gradients += 1;
@@ -736,18 +972,20 @@ mod solid {
         pub fn new(
             device: &wgpu::Device,
             constants_layout: &wgpu::BindGroupLayout,
+            initial_vertices: usize,
+            initial_uniforms: usize,
         ) -> Self {
             let vertices = Buffer::new(
                 device,
                 "iced_wgpu.triangle.solid.vertex_buffer",
-                triangle::INITIAL_VERTEX_COUNT,
+                initial_vertices.max(1),
                 wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             );
 
             let uniforms = Buffer::new(
                 device,
                 "iced_wgpu.triangle.solid.uniforms",
-                1,
+                initial_uniforms.max(1),
                 wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             );
 
@@ -883,18 +1121,20 @@ mod gradient {
         pub fn new(
             device: &wgpu::Device,
             constants_layout: &wgpu::BindGroupLayout,
+            initial_vertices: usize,
+            initial_uniforms: usize,
         ) -> Self {
             let vertices = Buffer::new(
                 device,
                 "iced_wgpu.triangle.gradient.vertex_buffer",
-                triangle::INITIAL_VERTEX_COUNT,
+                initial_vertices.max(1),
                 wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             );
 
             let uniforms = Buffer::new(
                 device,
                 "iced_wgpu.triangle.gradient.uniforms",
-                1,
+                initial_uniforms.max(1),
                 wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             );
 
@@ -1033,5 +1273,135 @@ mod gradient {
                 constants_layout,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_mesh_capacity_rounds_up_to_power_of_two_with_compact_floor() {
+        assert_eq!(cached_capacity(0), 64);
+        assert_eq!(cached_capacity(12), 64);
+        assert_eq!(cached_capacity(64), 64);
+        assert_eq!(cached_capacity(65), 128);
+        assert_eq!(cached_capacity(300), 512);
+    }
+
+    #[test]
+    fn layer_caps_keeps_solid_only_and_gradient_only_counts_disjoint() {
+        let solid_only = LayerCaps::for_counts(&mesh::AttributeCount {
+            indices: 60,
+            solid_vertices: 40,
+            solids: 1,
+            gradient_vertices: 0,
+            gradients: 0,
+        });
+        assert!(solid_only.has_solid());
+        assert!(!solid_only.has_gradient());
+        assert_eq!(solid_only.gradient_vertex_bytes, 0);
+        assert_eq!(solid_only.gradient_uniform_bytes, 0);
+
+        let grad_only = LayerCaps::for_counts(&mesh::AttributeCount {
+            indices: 18,
+            solid_vertices: 0,
+            solids: 0,
+            gradient_vertices: 12,
+            gradients: 1,
+        });
+        assert!(!grad_only.has_solid());
+        assert!(grad_only.has_gradient());
+        assert_eq!(grad_only.solid_vertex_bytes, 0);
+        assert_eq!(grad_only.solid_uniform_bytes, 0);
+    }
+
+    #[test]
+    fn spare_picker_matches_kind_and_chooses_tightest_fit_without_cross_polluting()
+    {
+        let small_solid = LayerCaps {
+            index_bytes: 256,
+            solid_vertex_bytes: 2_048,
+            solid_uniform_bytes: 256,
+            gradient_vertex_bytes: 0,
+            gradient_uniform_bytes: 0,
+        };
+        let big_solid = LayerCaps {
+            index_bytes: 2_048,
+            solid_vertex_bytes: 16_384,
+            solid_uniform_bytes: 256,
+            gradient_vertex_bytes: 0,
+            gradient_uniform_bytes: 0,
+        };
+        let grad_bar = LayerCaps {
+            index_bytes: 256,
+            solid_vertex_bytes: 0,
+            solid_uniform_bytes: 0,
+            gradient_vertex_bytes: 8_192,
+            gradient_uniform_bytes: 256,
+        };
+        let spares = [big_solid, grad_bar, small_solid];
+
+        // Small solid request picks tightest fitting solid spare (index 2, not 0).
+        let need_small_solid = LayerCaps {
+            index_bytes: 120,
+            solid_vertex_bytes: 960,
+            solid_uniform_bytes: 256,
+            gradient_vertex_bytes: 0,
+            gradient_uniform_bytes: 0,
+        };
+        assert_eq!(pick_spare_index(&spares, need_small_solid), Some(2));
+
+        // Medium solid request picks big_solid (index 0) because small_solid does not fit.
+        let need_med_solid = LayerCaps {
+            index_bytes: 600,
+            solid_vertex_bytes: 4_000,
+            solid_uniform_bytes: 256,
+            gradient_vertex_bytes: 0,
+            gradient_uniform_bytes: 0,
+        };
+        assert_eq!(pick_spare_index(&spares, need_med_solid), Some(0));
+
+        // Huge solid request still reuses the largest same-kind spare (index 0) over a gradient spare.
+        let need_huge_solid = LayerCaps {
+            index_bytes: 8_000,
+            solid_vertex_bytes: 40_000,
+            solid_uniform_bytes: 256,
+            gradient_vertex_bytes: 0,
+            gradient_uniform_bytes: 0,
+        };
+        assert_eq!(pick_spare_index(&spares, need_huge_solid), Some(0));
+
+        // Gradient request picks the gradient spare (index 1) and never takes a solid spare.
+        let need_grad = LayerCaps {
+            index_bytes: 72,
+            solid_vertex_bytes: 0,
+            solid_uniform_bytes: 0,
+            gradient_vertex_bytes: 1_248,
+            gradient_uniform_bytes: 256,
+        };
+        assert_eq!(pick_spare_index(&spares, need_grad), Some(1));
+
+        // Mixed solid+gradient request returns None so we do not cross-pollute single-kind spares.
+        let need_mixed = LayerCaps {
+            index_bytes: 100,
+            solid_vertex_bytes: 500,
+            solid_uniform_bytes: 256,
+            gradient_vertex_bytes: 1_000,
+            gradient_uniform_bytes: 256,
+        };
+        assert_eq!(pick_spare_index(&spares, need_mixed), None);
+    }
+
+    #[test]
+    fn spare_pool_respects_count_and_byte_caps() {
+        assert!(should_pool_spare(0, 0, 4_096));
+        assert!(!should_pool_spare(MAX_SPARE_LAYERS, 0, 4_096));
+        assert!(!should_pool_spare(0, MAX_SPARE_BYTES - 1_024, 2_048));
+        assert!(should_pool_spare(
+            MAX_SPARE_LAYERS - 1,
+            MAX_SPARE_BYTES - 4_096,
+            4_096
+        ));
     }
 }

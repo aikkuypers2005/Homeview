@@ -76,6 +76,9 @@ struct Upload {
     transformation: Transformation,
     version: usize,
     group_version: usize,
+    // Homeview: frame index when `renderer.prepare` last ran, so a same-frame re-prepare
+    // never calls `StagingBelt::recall()` on an unsubmitted command encoder.
+    last_prepared_frame: Option<u64>,
     text: rc::Weak<[Text]>,
     _atlas: rc::Weak<()>,
 }
@@ -84,6 +87,7 @@ struct Upload {
 pub struct Storage {
     groups: FxHashMap<cache::Group, Group>,
     uploads: FxHashMap<Id, Upload>,
+    frame: u64,
 }
 
 struct Group {
@@ -150,6 +154,17 @@ impl Storage {
                     || upload.transformation != new_transformation
                 {
                     if !cache.text.is_empty() {
+                        // Homeview: never call `prepare` twice on the same `TextRenderer`
+                        // before `queue.submit()`, or `StagingBelt::recall()` maps a chunk
+                        // still referenced by the open command encoder.
+                        if upload.last_prepared_frame == Some(self.frame) {
+                            upload.renderer = glyphon::TextRenderer::new(
+                                &mut group.atlas,
+                                device,
+                                wgpu::MultisampleState::default(),
+                                None,
+                            );
+                        }
                         let _ = prepare(
                             device,
                             queue,
@@ -163,6 +178,7 @@ impl Storage {
                             bounds,
                             new_transformation,
                         );
+                        upload.last_prepared_frame = Some(self.frame);
                     }
 
                     // Only trim if glyphs have changed
@@ -186,6 +202,7 @@ impl Storage {
                 );
 
                 let mut buffer_cache = BufferCache::new();
+                let mut last_prepared_frame = None;
 
                 if !cache.text.is_empty() {
                     let _ = prepare(
@@ -201,6 +218,7 @@ impl Storage {
                         bounds,
                         new_transformation,
                     );
+                    last_prepared_frame = Some(self.frame);
                 }
 
                 let _ = entry.insert(Upload {
@@ -209,6 +227,7 @@ impl Storage {
                     transformation: new_transformation,
                     version: 0,
                     group_version: group.version,
+                    last_prepared_frame,
                     text: Rc::downgrade(&cache.text),
                     _atlas: Rc::downgrade(&group.handle),
                 });
@@ -258,6 +277,8 @@ impl Storage {
 
             true
         });
+
+        self.frame = self.frame.wrapping_add(1);
     }
 }
 
@@ -345,8 +366,6 @@ impl Pipeline {
             self.pregrow_mask_atlas(device, queue, viewport, encoder);
         }
 
-        let mut ok = true;
-
         for item in batch {
             match item {
                 Item::Group {
@@ -382,7 +401,7 @@ impl Pipeline {
                             self.prepare_layer += 1;
                         }
                         Err(glyphon::PrepareError::AtlasFull) => {
-                            ok = false;
+                            return false;
                         }
                     }
                 }
@@ -406,7 +425,7 @@ impl Pipeline {
             }
         }
 
-        ok
+        true
     }
 
     /// Homeview: pre-grow the monochrome mask atlas to `TARGET_MASK_ATLAS_SIZE` before any
@@ -473,11 +492,42 @@ impl Pipeline {
     }
 
     /// Homeview: called only when `prepare` hit `AtlasFull` (at the device's max texture size).
-    /// Clears `glyphs_in_use` so LRU eviction can reclaim space and resets `prepare_layer` so
-    /// every text layer of this frame can be re-prepared cleanly against the trimmed atlas.
+    /// Drops Pass 1's `TextRenderer`s so retry allocates fresh ones and never calls
+    /// `StagingBelt::recall()` / `map_async()` on staging chunks still referenced by the open,
+    /// unsubmitted `CommandEncoder` (which would panic in `Queue::submit` with "Buffer is still
+    /// mapped"). Clears `glyphs_in_use` so LRU eviction can reclaim space and resets
+    /// `prepare_layer` so every text layer of this frame re-prepares cleanly from layer 0.
     pub(crate) fn trim_atlas_and_reset(&mut self) {
-        log::debug!("Text atlas full; trimming unused glyphs and re-preparing frame");
+        log::warn!(
+            "Text atlas full; trimming unused glyphs and re-preparing frame"
+        );
+        self.renderers.clear();
         self.atlas.trim();
+        self.swash_cache.image_cache.clear();
+        self.swash_cache.outline_command_cache.clear();
+        self.prepare_layer = 0;
+    }
+
+    /// Homeview: fallback if `trim_atlas_and_reset` still hits `AtlasFull` (e.g. fragmented
+    /// `etagere` shelves at max texture size): drops Pass 2's renderers and builds a fresh
+    /// unfragmented atlas so the frame can always render without blank text or panics.
+    pub(crate) fn recreate_atlas_and_reset(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) {
+        log::warn!(
+            "Text atlas still full after trim; recreating fresh text atlas"
+        );
+        self.renderers.clear();
+        self.atlas = glyphon::TextAtlas::with_color_mode(
+            device,
+            queue,
+            &self.state,
+            self.format,
+            COLOR_MODE,
+        );
+        self.atlas_pregrown = false;
         self.swash_cache.image_cache.clear();
         self.swash_cache.outline_command_cache.clear();
         self.prepare_layer = 0;
