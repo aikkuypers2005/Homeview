@@ -1086,27 +1086,36 @@ impl<Message> Stage<'_, Message> {
                             Role::Back,
                         );
                     }
-                } else {
+                } else if wants_blur {
                     if restore {
                         pictures.composite(window, back, Look::default(), Role::Back);
                     }
-                    if wants_blur || restore {
-                        pictures.composite(
-                            window,
-                            if wants_blur { back_blurred } else { back },
-                            Look {
-                                opacity: shown,
-                                wash_amount: backdrop_dim,
-                                saturation: if wants_blur {
-                                    tuning::BACKDROP_SATURATION
-                                } else {
-                                    1.0
-                                },
-                                ..Look::default()
-                            },
-                            Role::Dim,
-                        );
-                    }
+                    pictures.composite(
+                        window,
+                        back_blurred,
+                        Look {
+                            opacity: shown,
+                            wash_amount: backdrop_dim,
+                            saturation: tuning::BACKDROP_SATURATION,
+                            ..Look::default()
+                        },
+                        Role::Dim,
+                    );
+                } else if restore {
+                    // Without blur, drawing `back` at opacity 1 and then blending a black-washed
+                    // copy of `back` over it at opacity `shown` multiplies every channel by
+                    // `1 - backdrop_dim * shown`. Doing it in one opaque washed draw saves an
+                    // entire full-screen draw and lets the compositor disable blending and use
+                    // nearest filtering.
+                    pictures.composite(
+                        window,
+                        back,
+                        Look {
+                            wash_amount: backdrop_dim * shown,
+                            ..Look::default()
+                        },
+                        Role::Back,
+                    );
                 }
 
                 let (dest, radius, opacity) = pose(
