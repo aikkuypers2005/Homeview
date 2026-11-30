@@ -1,5 +1,6 @@
 pub mod aura_background;
 pub mod cached;
+pub mod glyph_warmup;
 pub mod glyphs;
 pub mod icon;
 pub mod logo;

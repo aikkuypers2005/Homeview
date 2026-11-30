@@ -2663,7 +2663,12 @@ impl HomeviewApp {
             Message::WakeScreen,
         );
 
-        stage.overlay(keyboard).overlay(banner).overlay(veil).into()
+        stage
+            .overlay(keyboard)
+            .overlay(banner)
+            .overlay(veil)
+            .overlay(crate::widgets::glyph_warmup::glyph_warmup(access))
+            .into()
     }
 
     /// A full-screen app, or `None` when it has nothing to show.

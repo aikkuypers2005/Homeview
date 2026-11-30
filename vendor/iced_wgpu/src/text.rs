@@ -279,6 +279,13 @@ impl Viewport {
 /// buffers stay warm across screen switches while memory stays bounded over long uptime.
 const BUFFER_CACHE_TRIM_FRAMES: u32 = 600;
 
+/// Homeview: pre-grow the monochrome mask atlas to 2048×2048 (4 MB R8Unorm) once before the
+/// first real glyph is cached. `glyphon` starts at 256×256 and doubles by re-rasterizing and
+/// re-uploading every cached glyph in `glyph_cache` (200–600 ms stalls on the Pi 4). Growing
+/// on an empty atlas with one wide, thin glyph pays zero re-rasterizations (~1–2 ms at boot)
+/// and holds every Homeview screen warm at once.
+const TARGET_MASK_ATLAS_SIZE: u32 = 2048;
+
 #[allow(missing_debug_implementations)]
 pub struct Pipeline {
     state: glyphon::Cache,
@@ -291,6 +298,8 @@ pub struct Pipeline {
     swash_cache: glyphon::SwashCache,
     // Homeview: frames since `self.cache.trim()` last ran.
     frames_since_cache_trim: u32,
+    // Homeview: whether the mask atlas has been pre-grown to `TARGET_MASK_ATLAS_SIZE`.
+    atlas_pregrown: bool,
 }
 
 impl Pipeline {
@@ -313,6 +322,7 @@ impl Pipeline {
             cache: BufferCache::new(),
             swash_cache: glyphon::SwashCache::new(),
             frames_since_cache_trim: 0,
+            atlas_pregrown: false,
         }
     }
 
@@ -330,6 +340,11 @@ impl Pipeline {
         layer_bounds: Rectangle,
         layer_transformation: Transformation,
     ) -> bool {
+        if !self.atlas_pregrown {
+            self.atlas_pregrown = true;
+            self.pregrow_mask_atlas(device, queue, viewport, encoder);
+        }
+
         let mut ok = true;
 
         for item in batch {
@@ -394,6 +409,69 @@ impl Pipeline {
         ok
     }
 
+    /// Homeview: pre-grow the monochrome mask atlas to `TARGET_MASK_ATLAS_SIZE` before any
+    /// real glyphs are cached so `InnerAtlas::grow` runs with 0 glyphs to re-rasterize.
+    fn pregrow_mask_atlas(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        viewport: &Viewport,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
+        let target = TARGET_MASK_ATLAS_SIZE
+            .min(device.limits().max_texture_dimension_2d);
+        if target <= 256 {
+            return;
+        }
+
+        let mut font_system = font_system().write().expect("Write font system");
+        let font_system = font_system.raw();
+        let Some((buffer, ch, w, h, font_size)) =
+            build_pregrow_buffer(font_system, &mut self.swash_cache, target)
+        else {
+            return;
+        };
+
+        if self.renderers.is_empty() {
+            self.renderers.push(glyphon::TextRenderer::new(
+                &mut self.atlas,
+                device,
+                wgpu::MultisampleState::default(),
+                None,
+            ));
+        }
+
+        // Clipped completely off-screen (`bounds: 0..0`, `left: -10_000`) so glyphon grows
+        // the atlas and caches the single strip, then exits with 0 vertices and 0 encoder ops.
+        let _ = self.renderers[0].prepare(
+            device,
+            queue,
+            encoder,
+            font_system,
+            &mut self.atlas,
+            &viewport.0,
+            [glyphon::TextArea {
+                buffer: &buffer,
+                left: -10_000.0,
+                top: -10_000.0,
+                scale: 1.0,
+                bounds: glyphon::TextBounds {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                },
+                default_color: glyphon::Color::rgb(0, 0, 0),
+            }],
+            &mut self.swash_cache,
+        );
+        // Mark the temporary glyph evictable so its shelf is reclaimed if the atlas ever fills.
+        self.atlas.trim();
+        log::debug!(
+            "Pre-grew text mask atlas to {target}x{target} using '{ch}' ({w}x{h} at {font_size:.1}px)"
+        );
+    }
+
     /// Homeview: called only when `prepare` hit `AtlasFull` (at the device's max texture size).
     /// Clears `glyphs_in_use` so LRU eviction can reclaim space and resets `prepare_layer` so
     /// every text layer of this frame can be re-prepared cleanly against the trimmed atlas.
@@ -455,11 +533,14 @@ impl Pipeline {
     }
 
     pub fn end_frame(&mut self) {
-        // Homeview: do NOT call `self.atlas.trim()` every frame. Trimming clears
-        // `glyphs_in_use`, which makes glyphon evict glyphs between screens instead of letting
-        // the atlas grow (up to `max_texture_dimension_2d`) to hold all screens' glyphs warm.
-        // Trimming runs only if `prepare` hits `AtlasFull` (`trim_atlas_and_reset`).
-        //
+        // Homeview: the monochrome mask atlas is pre-grown to 2048x2048 on an empty atlas
+        // before the first real glyph is cached. Calling `self.atlas.trim()` here only clears
+        // `glyphs_in_use` (never evicting cached glyphs while free space exists), so every
+        // screen stays resident in the 4 MB atlas without mid-session `grow()` re-rasterization
+        // stalls, and if 2048x2048 ever fills over long uptime, glyphon's LRU evicts only the
+        // oldest unused glyphs in microseconds.
+        self.atlas.trim();
+
         // Keep `BufferCache` warm across screen switches too, trimming periodically so memory
         // stays bounded over long uptime.
         self.frames_since_cache_trim += 1;
@@ -690,4 +771,122 @@ fn prepare(
         text_areas,
         swash_cache,
     )
+}
+
+/// Homeview: builds a single wide, thin ASCII glyph buffer whose rasterized extent lies in
+/// `(target / 2, target]`, forcing `glyphon`'s mask atlas to double straight to `target`
+/// before any real glyphs exist to re-rasterize.
+fn build_pregrow_buffer(
+    font_system: &mut glyphon::FontSystem,
+    swash_cache: &mut glyphon::SwashCache,
+    target: u32,
+) -> Option<(glyphon::Buffer, &'static str, u32, u32, f32)> {
+    let min_dim = target / 2;
+    let desired = min_dim + (target / 16).max(16);
+
+    for ch in ["_", "-", "M"] {
+        let mut probe = glyphon::Buffer::new(
+            font_system,
+            glyphon::Metrics::new(100.0, 120.0),
+        );
+        probe.set_size(font_system, Some(4096.0), Some(4096.0));
+        probe.set_text(
+            font_system,
+            ch,
+            glyphon::Attrs::new(),
+            glyphon::Shaping::Basic,
+        );
+        probe.shape_until_scroll(font_system, false);
+
+        let dim = probe
+            .layout_runs()
+            .next()
+            .and_then(|run| run.glyphs.first())
+            .and_then(|g| {
+                swash_cache.get_image_uncached(
+                    font_system,
+                    g.physical((0.0, 0.0), 1.0).cache_key,
+                )
+            })
+            .map(|img| img.placement.width.max(img.placement.height))
+            .unwrap_or(0);
+
+        if dim == 0 {
+            continue;
+        }
+
+        let mut font_size =
+            (100.0 * desired as f32 / dim as f32).clamp(1.0, 8192.0);
+        for _ in 0..3 {
+            let mut buf = glyphon::Buffer::new(
+                font_system,
+                glyphon::Metrics::new(font_size, font_size * 1.25),
+            );
+            buf.set_size(font_system, Some(8192.0), Some(8192.0));
+            buf.set_text(
+                font_system,
+                ch,
+                glyphon::Attrs::new(),
+                glyphon::Shaping::Basic,
+            );
+            buf.shape_until_scroll(font_system, false);
+
+            let dims = buf
+                .layout_runs()
+                .next()
+                .and_then(|run| run.glyphs.first())
+                .and_then(|g| {
+                    swash_cache.get_image_uncached(
+                        font_system,
+                        g.physical((0.0, 0.0), 1.0).cache_key,
+                    )
+                })
+                .map(|img| (img.placement.width, img.placement.height));
+
+            let Some((w, h)) = dims else {
+                break;
+            };
+            let biggest = w.max(h);
+            if biggest > min_dim && biggest <= target {
+                return Some((buf, ch, w, h, font_size));
+            }
+            if biggest > target {
+                font_size *= 0.85;
+            } else if biggest > 0 {
+                font_size *= desired as f32 / biggest as f32;
+            } else {
+                break;
+            }
+        }
+    }
+
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pregrow_probe_picks_a_thin_glyph_strictly_between_half_and_target_atlas_size()
+    {
+        let mut fs = glyphon::FontSystem::new();
+        let mut sc = glyphon::SwashCache::new();
+        let (_, ch, w, h, _) =
+            build_pregrow_buffer(&mut fs, &mut sc, TARGET_MASK_ATLAS_SIZE)
+                .expect("system fonts should supply a pregrow glyph");
+        let biggest = w.max(h);
+        assert!(
+            biggest > TARGET_MASK_ATLAS_SIZE / 2
+                && biggest <= TARGET_MASK_ATLAS_SIZE,
+            "'{ch}' measured {w}x{h}, outside ({}, {}]",
+            TARGET_MASK_ATLAS_SIZE / 2,
+            TARGET_MASK_ATLAS_SIZE
+        );
+        // Should stay a narrow strip (well under 500 KB) so rasterizing it at startup is ~1 ms.
+        assert!(
+            (w as u64) * (h as u64) < 500_000,
+            "'{ch}' area {w}x{h} unexpectedly large"
+        );
+    }
 }
