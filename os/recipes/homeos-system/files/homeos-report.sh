@@ -319,7 +319,7 @@ up_secs="$(awk '{print $1}' /proc/uptime 2>/dev/null || echo 'unknown')"
     fi
     echo
 
-    echo "=== 8. Backlight Control & 1-Wire Temperature Sensor ==="
+    echo "=== 8. Backlight Control & Room Climate Sensors ==="
     found_bl=0
     for bl in /sys/class/backlight/*; do
         [ -e "$bl" ] || continue
@@ -328,6 +328,23 @@ up_secs="$(awk '{print $1}' /proc/uptime 2>/dev/null || echo 'unknown')"
     done
     if [ "$found_bl" -eq 0 ]; then
         echo "Backlight control: none found in /sys/class/backlight (expected for HDMI screens without DDC/hardware backlight)"
+    fi
+
+    found_i2c=0
+    for hw in /sys/class/hwmon/hwmon*; do
+        [ -e "$hw" ] || continue
+        hw_name="$(tr -d '\r\n' < "$hw/name" 2>/dev/null || true)"
+        case "$hw_name" in
+            sht4x|sht3x|shtc1|shtc3|bme280)
+                found_i2c=1
+                t_raw="$(cat "$hw/temp1_input" 2>/dev/null || echo '?')"
+                h_raw="$(cat "$hw/humidity1_input" 2>/dev/null || echo 'n/a')"
+                echo "I2C climate sensor found: $(basename "$hw") name=$hw_name temp1_input=$t_raw humidity1_input=$h_raw"
+                ;;
+        esac
+    done
+    if [ "$found_i2c" -eq 0 ]; then
+        echo "I2C climate sensor (sht4x/sht3x/shtc3/bme280): none found under /sys/class/hwmon"
     fi
 
     found_w1=0

@@ -9,7 +9,7 @@
 "2  Then open the page" = "2  Open daarna de pagina"
 "24-Hour Time" = "24-uursnotatie"
 "5 Minutes" = "5 minuten"
-"A DS18B20 temperature sensor on the Raspberry Pi's 1-Wire pin is found by itself and its reading appears here and on the Home Screen." = "Een DS18B20-temperatuursensor op de 1-Wire-pin van de Raspberry Pi wordt vanzelf gevonden en de meting verschijnt hier en op het Beginscherm."
+"An SHT45 (I2C) or DS18B20 (1-Wire) sensor on the Raspberry Pi is found by itself and its reading appears here and on the Home Screen." = "Een SHT45- (I2C) of DS18B20-sensor (1-Wire) op de Raspberry Pi wordt vanzelf gevonden en de meting verschijnt hier en op het Beginscherm."
 "About" = "Info"
 "Accessibility" = "Toegankelijkheid"
 "Account" = "Account"

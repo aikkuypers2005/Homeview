@@ -36,6 +36,33 @@ pub struct FoundSensor {
     pub path: PathBuf,
 }
 
+/// Known Linux `hwmon` drivers for room temperature/humidity sensors (skipping CPU/board sensors).
+const HWMON_ROOM_DRIVERS: &[&str] = &["sht4x", "sht3x", "shtc1", "shtc3", "bme280"];
+
+/// The I2C hwmon room sensors under `hwmon_dir` (on a Pi: `/sys/class/hwmon`).
+pub fn hwmon_sensors_in(hwmon_dir: &Path) -> Vec<FoundSensor> {
+    let mut sensors: Vec<FoundSensor> = std::fs::read_dir(hwmon_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let root = entry.path();
+            let driver = std::fs::read_to_string(root.join("name")).ok()?;
+            let driver = driver.trim().to_string();
+            if !HWMON_ROOM_DRIVERS.contains(&driver.as_str()) {
+                return None;
+            }
+            let path = root.join("temp1_input");
+            path.exists().then_some(FoundSensor {
+                id: format!("{driver} ({})", entry.file_name().to_string_lossy()),
+                path,
+            })
+        })
+        .collect();
+    sensors.sort_by(|a, b| a.id.cmp(&b.id));
+    sensors
+}
+
 /// The DS18B20 sensors under `devices` (on a Pi: `/sys/bus/w1/devices`), by serial.
 pub fn temperature_sensors_in(devices: &Path) -> Vec<FoundSensor> {
     let mut sensors: Vec<FoundSensor> = std::fs::read_dir(devices)
@@ -53,9 +80,11 @@ pub fn temperature_sensors_in(devices: &Path) -> Vec<FoundSensor> {
     sensors
 }
 
-/// The temperature sensors this device can see.
+/// The temperature sensors this device can see (I2C hwmon room sensors and 1-Wire DS18B20s).
 pub fn temperature_sensors() -> Vec<FoundSensor> {
-    temperature_sensors_in(Path::new("/sys/bus/w1/devices"))
+    let mut sensors = hwmon_sensors_in(Path::new("/sys/class/hwmon"));
+    sensors.extend(temperature_sensors_in(Path::new("/sys/bus/w1/devices")));
+    sensors
 }
 
 /// Why the display's time zone could not be changed, in words for the screen.

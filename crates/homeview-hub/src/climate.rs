@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use chrono::Local;
 use homeview_climate::external_api::{ExternalClimateProvider, RestExternalClimateApi};
-use homeview_climate::pi_sensor::read_pi_temperature_celsius;
+use homeview_climate::pi_sensor::{read_pi_sensor, PiSensorReading, HWMON_ROOM_DRIVERS};
 use homeview_core::config::HomeviewConfig;
 use homeview_core::events::HomeEvent;
 use homeview_core::models::{HvacMode, SensorReading};
@@ -21,11 +21,13 @@ const HISTORY_POINTS: usize = 48;
 /// A new setpoint is sent once the dial has been still for this long.
 const SETPOINT_DEBOUNCE: Duration = Duration::from_secs(1);
 const API_TIMEOUT: Duration = Duration::from_secs(6);
+/// Where Linux lists hwmon I2C climate sensors (e.g. `sht4x` for Adafruit SHT45).
+const HWMON_DIR: &str = "/sys/class/hwmon";
 /// Where Linux lists 1-Wire temperature sensors.
 const ONE_WIRE_DIR: &str = "/sys/bus/w1/devices";
 
 pub(crate) enum ClimateMsg {
-    SensorRead(Result<f32, String>),
+    SensorRead(Result<PiSensorReading, String>),
     ThermostatRead(Result<Vec<SensorReading>, String>),
     SetpointSent(Result<(), String>),
 }
@@ -67,6 +69,27 @@ async fn within<T>(
     }
 }
 
+/// The first supported I2C room climate sensor (`sht4x`, `sht3x`, `shtc3`, `bme280`)
+/// under `dir` (on Linux: `/sys/class/hwmon`), skipping internal CPU/board sensors.
+pub(crate) fn find_hwmon_sensor(dir: &Path) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| {
+            let root = entry.path();
+            let name = std::fs::read_to_string(root.join("name")).ok()?;
+            let driver = name.trim();
+            if !HWMON_ROOM_DRIVERS.contains(&driver) {
+                return None;
+            }
+            let temp = root.join("temp1_input");
+            temp.exists().then_some(temp)
+        })
+        .collect();
+    candidates.sort();
+    candidates.into_iter().next()
+}
+
 /// The first DS18B20-family sensor (their ids start with "28-") under `dir`.
 pub(crate) fn find_one_wire_sensor(dir: &Path) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -94,15 +117,14 @@ impl Hub {
                 .climate
                 .configured_sensor
                 .clone()
+                .or_else(|| find_hwmon_sensor(Path::new(HWMON_DIR)))
                 .or_else(|| find_one_wire_sensor(Path::new(ONE_WIRE_DIR)));
         }
         let Some(path) = self.climate.sensor.clone() else {
             return;
         };
         self.spawn_job(async move {
-            let result = read_pi_temperature_celsius(&path)
-                .await
-                .map_err(|e| plain(&e));
+            let result = read_pi_sensor(&path).await.map_err(|e| plain(&e));
             HubMsg::Climate(ClimateMsg::SensorRead(result))
         });
     }
@@ -163,11 +185,22 @@ impl Hub {
 
     pub(crate) fn on_climate_msg(&mut self, msg: ClimateMsg) {
         match msg {
-            ClimateMsg::SensorRead(Ok(celsius)) => {
-                let rounded = (celsius * 10.0).round() / 10.0;
+            ClimateMsg::SensorRead(Ok(reading)) => {
+                let rounded_temp = (reading.temperature_c * 10.0).round() / 10.0;
+                let rounded_humidity = reading
+                    .humidity_percent
+                    .map(|rh| (rh * 10.0).round() / 10.0);
                 let sensor = &mut self.state.climate.pi_sensor;
-                let changed = !sensor.online || (sensor.temperature_c - rounded).abs() > 0.01;
-                sensor.temperature_c = rounded;
+                let humidity_changed = match (sensor.humidity_percent, rounded_humidity) {
+                    (Some(a), Some(b)) => (a - b).abs() > 0.05,
+                    (None, None) => false,
+                    _ => true,
+                };
+                let changed = !sensor.online
+                    || (sensor.temperature_c - rounded_temp).abs() > 0.01
+                    || humidity_changed;
+                sensor.temperature_c = rounded_temp;
+                sensor.humidity_percent = rounded_humidity;
                 sensor.online = true;
                 sensor.updated_at = Local::now().format("%H:%M").to_string();
 
@@ -178,7 +211,7 @@ impl Hub {
                 if history_due {
                     self.climate.last_history_point = Some(Instant::now());
                     let history = &mut self.state.climate.history_24h;
-                    history.push(rounded);
+                    history.push(rounded_temp);
                     if history.len() > HISTORY_POINTS {
                         let excess = history.len() - HISTORY_POINTS;
                         history.drain(..excess);
@@ -265,6 +298,31 @@ mod tests {
         );
 
         assert_eq!(find_one_wire_sensor(&dir.join("missing")), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finds_sht4x_hwmon_sensor_and_skips_cpu_thermal() {
+        let dir = std::env::temp_dir().join(format!("homeview-hwmon-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (slot, name, has_temp) in [
+            ("hwmon0", "cpu_thermal\n", true),
+            ("hwmon1", "rpi_volt\n", true),
+            ("hwmon2", "sht4x\n", true),
+            ("hwmon3", "sht3x\n", false),
+        ] {
+            let sub = dir.join(slot);
+            std::fs::create_dir_all(&sub).unwrap();
+            std::fs::write(sub.join("name"), name).unwrap();
+            if has_temp {
+                std::fs::write(sub.join("temp1_input"), "21350\n").unwrap();
+            }
+        }
+        assert_eq!(
+            find_hwmon_sensor(&dir),
+            Some(dir.join("hwmon2").join("temp1_input"))
+        );
+        assert_eq!(find_hwmon_sensor(&dir.join("missing")), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -116,7 +116,7 @@ def check_one_boot_partition(
     )
 
     overlays = run(["mdir", "-b", "-i", target, "::/overlays"]).stdout
-    for dtbo in ("w1-gpio.dtbo", "disable-bt.dtbo", "disable-bt-pi5.dtbo"):
+    for dtbo in ("w1-gpio.dtbo", "i2c-sensor.dtbo", "disable-bt.dtbo", "disable-bt-pi5.dtbo"):
         assert dtbo in overlays, f"Missing overlays/{dtbo} on {slot_name}"
 
     config_txt = mtype(target, "config.txt").decode()
@@ -128,6 +128,8 @@ def check_one_boot_partition(
         "dtoverlay=vc4-kms-v3d",
         "dtparam=audio=on",
         "dtoverlay=w1-gpio",
+        "dtparam=i2c_arm=on",
+        "dtoverlay=i2c-sensor,sht4x",
         "dtoverlay=disable-bt",
         "enable_uart=0",
     ):

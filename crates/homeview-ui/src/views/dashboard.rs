@@ -657,11 +657,21 @@ fn room_card<'a>(
     let sensor = &climate.pi_sensor;
     let cool_blue = Color::from_rgb8(100, 210, 255);
 
+    let has_indoor_humidity = sensor.online && sensor.humidity_percent.is_some();
+    let outside_humidity_label = if has_indoor_humidity {
+        tr("OUTSIDE HUMIDITY")
+    } else {
+        tr("HUMIDITY")
+    };
     let outside_tiles = outside.map(|weather| {
         row![
             fact_tile(tr("OUTSIDE"), unit.whole(weather.current_temp_c), access),
             fact_tile(tr("FEELS LIKE"), unit.whole(weather.feels_like_c), access),
-            fact_tile(tr("HUMIDITY"), format!("{}%", weather.humidity_pct), access),
+            fact_tile(
+                outside_humidity_label,
+                format!("{}%", weather.humidity_pct),
+                access,
+            ),
         ]
         .spacing(space::L)
         .width(Length::Fill)
@@ -692,6 +702,22 @@ fn room_card<'a>(
             .color(Color::WHITE)]
         .spacing(space::S)
         .align_x(Alignment::Center);
+        if let Some(humidity) = sensor.humidity_percent {
+            reading = reading.push(
+                row![
+                    icon(IconKind::Droplet, 22.0, cool_blue),
+                    text(trf!(
+                        "{percent}% humidity",
+                        percent = humidity.round() as i32
+                    ))
+                    .size(access.px(type_scale::TITLE))
+                    .font(theme::FONT_SEMIBOLD)
+                    .color(theme::TEXT_PRIMARY),
+                ]
+                .spacing(space::S)
+                .align_y(Alignment::Center),
+            );
+        }
         if let Some(weather) = outside {
             reading = reading.push(
                 text(outside_comparison(

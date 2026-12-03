@@ -6,7 +6,7 @@ pub mod weather_api;
 mod tests {
     use homeview_core::weather::{PressureTrend, SavedLocation, SolarEventKind, WeatherCondition};
 
-    use super::pi_sensor::parse_pi_sensor_raw;
+    use super::pi_sensor::{parse_pi_humidity_raw, parse_pi_sensor_raw, read_pi_sensor};
     use super::weather_api::parse_open_meteo_json;
 
     #[test]
@@ -20,6 +20,37 @@ mod tests {
     fn rejects_failed_crc_on_1wire_sensor() {
         let bad = "56 01 4b 46 7f ff 0a 10 e9 : crc=00 NO\n56 01 4b 46 7f ff 0a 10 e9 t=21375\n";
         assert!(parse_pi_sensor_raw(bad).is_err());
+    }
+
+    #[test]
+    fn parses_hwmon_humidity_millipercent_and_rejects_out_of_range() {
+        let rh = parse_pi_humidity_raw("47320\n").expect("valid humidity");
+        assert!((rh - 47.32).abs() < 0.01);
+        assert!(parse_pi_humidity_raw("-500").is_err());
+        assert!(parse_pi_humidity_raw("105000").is_err());
+    }
+
+    #[tokio::test]
+    async fn reads_sht4x_hwmon_temperature_and_sibling_humidity() {
+        let dir = std::env::temp_dir().join(format!("homeview-sht4x-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let temp_path = dir.join("temp1_input");
+        let hum_path = dir.join("humidity1_input");
+        std::fs::write(&temp_path, "21450\n").unwrap();
+        std::fs::write(&hum_path, "48200\n").unwrap();
+
+        let reading = read_pi_sensor(&temp_path).await.expect("sht4x reading");
+        assert!((reading.temperature_c - 21.45).abs() < 0.001);
+        assert!((reading.humidity_percent.unwrap() - 48.2).abs() < 0.01);
+
+        // Removing the humidity file still returns the temperature cleanly.
+        std::fs::remove_file(&hum_path).unwrap();
+        let temp_only = read_pi_sensor(&temp_path).await.expect("temp-only reading");
+        assert!((temp_only.temperature_c - 21.45).abs() < 0.001);
+        assert_eq!(temp_only.humidity_percent, None);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Open-Meteo payload in the shape the live API returns, for a given "now".

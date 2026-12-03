@@ -455,7 +455,7 @@ pub(super) fn climate<'a>(ctx: Context<'a>) -> Element<'a, Message> {
         } else {
             vec![note_row(
             Some(tr("No temperature sensor found")),
-            tr("A DS18B20 temperature sensor on the Raspberry Pi's 1-Wire pin is found by itself \
+            tr("An SHT45 (I2C) or DS18B20 (1-Wire) sensor on the Raspberry Pi is found by itself \
                 and its reading appears here and on the Home Screen."),
             access,
         )]
